@@ -1,11 +1,10 @@
 streamlit>=1.30,<2
 numpy
-pandas>=2.0,<3
-geopandas>=0.14,<2
-openpyxl>=3.1,<4
+pandas
+geopandas
+openpyxl
 streamlit-js-eval
-shapely>=2,<3
-pydeck
+shapelypydeck
 supabase
-psycopg[binary]>=3.2,<4
-sqlparse>=0.5,<1
+psycopg[binary]
+sqlparse
