@@ -3744,6 +3744,12 @@ def _build_spg_weekly_leaderboard(sales, shifts, scheduled_days, selected_weeks)
             Minggu_Berjadwal=("Minggu_Akhir", "nunique"),
         )
     )
+    scheduled_days_count = selected_days.groupby("SPG_Key", as_index=False).agg(
+        Hari_Berjadwal=("Tanggal", "nunique")
+    )
+    scheduled_weeks = scheduled_weeks.merge(
+        scheduled_days_count, on="SPG_Key", how="left"
+    )
     scheduled_targets = selected_days.groupby("SPG_Key", as_index=False).agg(
         Target_SPG=("Target_SPG", "sum")
     )
@@ -3763,7 +3769,10 @@ def _build_spg_weekly_leaderboard(sales, shifts, scheduled_days, selected_weeks)
     )
     daily_sales = period_sales.groupby(
         ["SPG_Key", "Tanggal"], as_index=False
-    ).agg(Omset_Bungkus_Harian=("Jumlah_Bungkus", "sum"))
+    ).agg(
+        Omset_Bungkus_Harian=("Jumlah_Bungkus", "sum"),
+        Omset_Rp_Harian=("Omset_Rp", "sum"),
+    )
     daily_performance = (
         selected_days[
             ["SPG_Key", "Tanggal", "Target_SPG"]
@@ -3772,6 +3781,9 @@ def _build_spg_weekly_leaderboard(sales, shifts, scheduled_days, selected_weeks)
     )
     daily_performance["Omset_Bungkus_Harian"] = (
         daily_performance["Omset_Bungkus_Harian"].fillna(0)
+    )
+    daily_performance["Omset_Rp_Harian"] = (
+        daily_performance["Omset_Rp_Harian"].fillna(0)
     )
     daily_performance["Pencapaian_Harian_Persen"] = (
         daily_performance["Omset_Bungkus_Harian"]
@@ -3797,6 +3809,7 @@ def _build_spg_weekly_leaderboard(sales, shifts, scheduled_days, selected_weeks)
         .merge(average_daily_achievement, on="SPG_Key", how="left")
     )
     for column in (
+        "Hari_Berjadwal",
         "Target_SPG",
         "Omset_Bungkus",
         "Omset_Rp",
@@ -3810,21 +3823,24 @@ def _build_spg_weekly_leaderboard(sales, shifts, scheduled_days, selected_weeks)
         .mul(100)
         .fillna(0)
     )
-    performance["Rata2_Bungkus_Per_Minggu"] = (
-        performance["Omset_Bungkus"] / performance["Minggu_Berjadwal"]
+    active_days = performance["Hari_Berjadwal"].where(
+        performance["Hari_Berjadwal"] > 0
     )
-    performance["Rata2_Konsumen_Per_Minggu"] = (
-        performance["Konsumen_Beli"] / performance["Minggu_Berjadwal"]
+    performance["Rata2_Bungkus_Per_Hari"] = (
+        performance["Omset_Bungkus"] / active_days
     )
-    performance["Rata2_Omset_Rp_Per_Minggu"] = (
-        performance["Omset_Rp"] / performance["Minggu_Berjadwal"]
+    performance["Rata2_Omset_Rp_Per_Hari"] = (
+        performance["Omset_Rp"] / active_days
+    )
+    performance["Rata2_Konsumen_Per_Hari"] = (
+        performance["Konsumen_Beli"] / active_days
     )
 
     ranking = performance.sort_values(
         [
             "Pencapaian_Target_Persen",
-            "Rata2_Bungkus_Per_Minggu",
-            "Rata2_Konsumen_Per_Minggu",
+            "Rata2_Bungkus_Per_Hari",
+            "Rata2_Konsumen_Per_Hari",
             "Nama_SPG",
         ],
         ascending=[False, False, False, True],
@@ -3906,16 +3922,16 @@ def _render_spg_leaderboard_podium(ranking):
         name = escape(str(entry["Nama_SPG"]))
         metrics = [
             (
-                "Rata-rata Bungkus/Minggu",
-                format_indonesian_number(entry["Rata2_Bungkus_Per_Minggu"]),
-            ),
-            (
-                "Rata-rata Konsumen Beli/Minggu",
-                format_indonesian_number(entry["Rata2_Konsumen_Per_Minggu"]),
-            ),
-            (
                 "Rata-rata Pencapaian Harian",
                 f"{format_indonesian_number(entry['Rata2_Pencapaian_Harian'])}%",
+            ),
+            (
+                "Rata-rata Omset Harian",
+                f"Rp {format_indonesian_number(entry['Rata2_Omset_Rp_Per_Hari'])}",
+            ),
+            (
+                "Rata-rata Konsumen Beli Harian",
+                format_indonesian_number(entry["Rata2_Konsumen_Per_Hari"]),
             ),
         ]
         metric_markup = "".join(
@@ -3938,9 +3954,9 @@ def render_admin_spg_leaderboard():
     st.markdown("## 🏆 Leaderboard SPG")
     st.caption(
         "Peringkat berurutan menurut % pencapaian (bungkus terjual ÷ total target "
-        "merek pada tanggal terjadwal), rata-rata bungkus/minggu, lalu konsumen/minggu. "
-        "Angka di kartu menampilkan rata-rata bungkus/minggu, konsumen/minggu, "
-        "dan pencapaian target harian."
+        "merek pada tanggal terjadwal), rata-rata bungkus/hari, lalu konsumen/hari. "
+        "Kartu menampilkan rata-rata pencapaian target, omset, dan konsumen beli per "
+        "hari jadwal aktif."
     )
 
     sales = load_database()
@@ -4016,29 +4032,31 @@ def render_admin_spg_leaderboard():
         st.markdown("### Rata-rata Tertinggi")
         summary_metrics = [
             (
-                "Rata-rata Bungkus/Minggu",
-                "Rata2_Bungkus_Per_Minggu",
-                False,
-            ),
-            (
-                "Rata-rata Konsumen Beli/Minggu",
-                "Rata2_Konsumen_Per_Minggu",
-                False,
-            ),
-            (
                 "Rata-rata Pencapaian Harian",
                 "Rata2_Pencapaian_Harian",
-                True,
+                "percent",
+            ),
+            (
+                "Rata-rata Omset Harian",
+                "Rata2_Omset_Rp_Per_Hari",
+                "currency",
+            ),
+            (
+                "Rata-rata Konsumen Beli Harian",
+                "Rata2_Konsumen_Per_Hari",
+                "number",
             ),
         ]
         summary_columns = st.columns(3)
-        for column, (label, metric, is_percentage) in zip(
+        for column, (label, metric, value_type) in zip(
             summary_columns, summary_metrics
         ):
             leader = ranking.loc[ranking[metric].idxmax()]
             value = format_indonesian_number(leader[metric])
-            if is_percentage:
+            if value_type == "percent":
                 value = f"{value}%"
+            elif value_type == "currency":
+                value = f"Rp {value}"
             card_content = (
                 f"<div><div class='card-value'>{value}</div>"
                 f"<div class='card-subtext'>👑 {escape(str(leader['Nama_SPG']))}"

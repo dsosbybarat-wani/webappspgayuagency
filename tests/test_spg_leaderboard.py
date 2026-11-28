@@ -49,10 +49,10 @@ class SpgLeaderboardTests(unittest.TestCase):
 
         self.assertEqual(ranking["Nama_SPG"].tolist(), ["Ayu"])
         self.assertEqual(ranking.iloc[0]["Pencapaian_Target_Persen"], 0)
-        self.assertEqual(ranking.iloc[0]["Rata2_Bungkus_Per_Minggu"], 0)
+        self.assertEqual(ranking.iloc[0]["Rata2_Bungkus_Per_Hari"], 0)
         self.assertEqual(ranking.iloc[0]["Rata2_Pencapaian_Harian"], 0)
 
-    def test_rank_priority_is_target_then_weekly_sales_then_consumers(self):
+    def test_rank_priority_is_target_then_daily_bundles_then_consumers(self):
         first_week = date(2026, 1, 9)
         second_week = date(2026, 1, 16)
         first_day = date(2026, 1, 3)
@@ -87,6 +87,15 @@ class SpgLeaderboardTests(unittest.TestCase):
             }
             for spg_key, name, week, workday, target, _, _, _ in profiles
         ]
+        scheduled_days.append(
+            {
+                "SPG_Key": "ayu",
+                "Nama_SPG": "Ayu",
+                "Minggu_Akhir": first_week,
+                "Tanggal": date(2026, 1, 4),
+                "Target_SPG": 25,
+            }
+        )
         scheduled_days.append(
             {
                 "SPG_Key": "ayu",
@@ -142,12 +151,13 @@ class SpgLeaderboardTests(unittest.TestCase):
             ranking["Nama_SPG"].tolist(), ["Dara", "Citra", "Bela", "Ayu"]
         )
         ayu = ranking.set_index("Nama_SPG").loc["Ayu"]
-        self.assertEqual(ayu["Pencapaian_Target_Persen"], 90)
+        self.assertEqual(ayu["Pencapaian_Target_Persen"], 72)
         self.assertEqual(ayu["Minggu_Berjadwal"], 2)
-        self.assertEqual(ayu["Rata2_Bungkus_Per_Minggu"], 45)
-        self.assertEqual(ayu["Rata2_Konsumen_Per_Minggu"], 5)
-        self.assertEqual(ayu["Rata2_Pencapaian_Harian"], 45)
-        self.assertEqual(ayu["Rata2_Omset_Rp_Per_Minggu"], 50_000_000)
+        self.assertEqual(ayu["Hari_Berjadwal"], 3)
+        self.assertEqual(ayu["Rata2_Bungkus_Per_Hari"], 30)
+        self.assertAlmostEqual(ayu["Rata2_Konsumen_Per_Hari"], 10 / 3)
+        self.assertEqual(ayu["Rata2_Pencapaian_Harian"], 60)
+        self.assertAlmostEqual(ayu["Rata2_Omset_Rp_Per_Hari"], 100_000_000 / 3)
 
     def test_shift_count_deduplicates_same_spg_and_date_across_sectors(self):
         details = {
