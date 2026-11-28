@@ -42,6 +42,23 @@ def normalize_team_label(value) -> str:
     return " ".join(str(value or "").strip().split()).casefold()
 
 
+def _is_event_team(team_name: str, team_names_map: dict) -> bool:
+    normalized_name = normalize_team_label(team_name)
+    if "event" in normalized_name:
+        return True
+    if not isinstance(team_names_map, dict):
+        return False
+    return any(
+        "event" in normalize_team_label(team_label)
+        and normalized_name
+        in {
+            normalize_team_label(slot_key),
+            normalize_team_label(team_label),
+        }
+        for slot_key, team_label in team_names_map.items()
+    )
+
+
 def _read_json_safe(path: str, fallback):
     if not os.path.exists(path):
         return fallback
@@ -122,8 +139,8 @@ def resolve_team_allowed_brands(
     prefer_keyword_match: bool = True,
 ) -> list[str]:
     """
-    Menentukan daftar brand yang boleh dibawa oleh `team_name`:
-    gabungkan alokasi manual dan brand yang cocok dengan kata kunci nama team.
+    Team dengan nama yang mengandung "event" dapat membawa semua brand aktif.
+    Team lain menggabungkan alokasi manual dan brand yang cocok dengan kata kunci.
     Jika keduanya tidak menghasilkan brand, gunakan seluruh brand aktif.
     """
     brands_pool = load_active_brands() if all_brands is None else [
@@ -131,6 +148,14 @@ def resolve_team_allowed_brands(
     ]
     if not brands_pool:
         return []
+
+    names_dict = (
+        team_names_map
+        if isinstance(team_names_map, dict)
+        else _read_json_safe(TEAM_NAMES_FILE, {})
+    )
+    if _is_event_team(team_name, names_dict):
+        return brands_pool
 
     allocations = (
         _read_json_safe(TEAM_BRANDS_FILE, {})
@@ -141,11 +166,6 @@ def resolve_team_allowed_brands(
     if isinstance(allocations, dict) and allocations:
         norm_target = normalize_team_label(team_name)
         candidate_keys = {norm_target}
-        names_dict = (
-            _read_json_safe(TEAM_NAMES_FILE, {})
-            if team_names_map is None
-            else team_names_map
-        )
         if isinstance(names_dict, dict):
             for slot_key, alias_val in names_dict.items():
                 if normalize_team_label(alias_val) == norm_target:

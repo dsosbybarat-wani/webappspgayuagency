@@ -4326,12 +4326,22 @@ def render_admin_team_brands():
         key="sb_pilih_team_master",
     )
 
-    current_assigned_brands = team_brands_dict.get(selected_team_config, [])
+    is_event_team = "event" in selected_team_config.casefold()
+    current_assigned_brands = (
+        all_available_brands
+        if is_event_team
+        else team_brands_dict.get(selected_team_config, [])
+    )
     team_brand_options = list(all_available_brands)
     valid_defaults = [b for b in current_assigned_brands if b in team_brand_options]
 
     with st.form(key=f"form_config_{selected_team_config}"):
         st.markdown(f"#### Alokasi Merek untuk `{selected_team_config}`")
+        if is_event_team:
+            st.info(
+                "Team Event dapat membawa semua brand aktif. Brand baru akan "
+                "otomatis tersedia tanpa perlu mengubah alokasi team."
+            )
         selected_brands_input = st.multiselect(
             "Pilih Brand Rokok yang Diizinkan",
             options=team_brand_options,

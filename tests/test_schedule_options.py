@@ -70,6 +70,27 @@ class ScheduleOptionTests(unittest.TestCase):
 
         self.assertEqual(allowed_brands, ["LA Bold 20"])
 
+    def test_event_team_can_bring_all_active_brands(self):
+        brands = ["LA Bold 20", "Brand Baru"]
+        team_allocations = {"Team SPG 1": ["LA Bold 20"]}
+        team_names = {"Team SPG 1": "Team Event Ibiza"}
+
+        with patch(
+            "schedule_entry.read_json",
+            side_effect=lambda path, fallback: (
+                brands
+                if path == "master_brand_rokok.json"
+                else team_allocations
+                if path == "master_team_brand.json"
+                else team_names
+                if path == "master_nama_team.json"
+                else {}
+            ),
+        ):
+            allowed_brands = brands_for_team("Team Event Ibiza")
+
+        self.assertEqual(allowed_brands, brands)
+
     @patch(
         "schedule_entry.load_master_akses",
         return_value={"supervisi_pins": {"Maya": "1234", "Rina": "5678"}},
