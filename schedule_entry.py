@@ -1794,10 +1794,6 @@ def render_today_schedule_editor(work_date: date) -> None:
         city_col, district_col = find_meta_columns(schedule)
     date_col = date_column(work_date)
     details = load_details()
-    render_today_add_schedule_form(
-        schedule, city_col, district_col, work_date, details
-    )
-    st.divider()
     st.markdown("### Jadwal yang Sudah Dibuat")
 
     teams = team_choices()
@@ -1823,9 +1819,8 @@ def render_today_schedule_editor(work_date: date) -> None:
 
     if not entries:
         st.info("Tidak ada jadwal team yang tercatat untuk hari ini.")
-        return
-
-    st.caption(f"{len(entries)} penugasan wilayah hari ini.")
+    else:
+        st.caption(f"{len(entries)} penugasan wilayah hari ini.")
     for entry in entries:
         entry_id = f"{entry['row']}_{entry['date_col']}"
         spg_caption = " & ".join(
@@ -1917,6 +1912,11 @@ def render_today_schedule_editor(work_date: date) -> None:
                 if save_schedule(schedule) and save_details(details):
                     st.success("Jadwal hari ini berhasil diperbarui.")
                     st.rerun()
+
+    st.divider()
+    render_today_add_schedule_form(
+        schedule, city_col, district_col, work_date, details
+    )
 
 
 def render_schedule_entry():
