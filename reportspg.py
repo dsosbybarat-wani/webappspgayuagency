@@ -4986,6 +4986,16 @@ def run_app():
     _qp_page = str(st.query_params.get("page", "")).strip().lower()
     _admin_portal_requested = (_qp_page == "admin")
 
+    if not _admin_portal_requested:
+        with st.sidebar:
+            if st.button(
+                "🔐 Masuk Panel Admin",
+                key="open_admin_portal",
+                use_container_width=True,
+            ):
+                st.query_params["page"] = "admin"
+                st.rerun()
+
     if not _admin_portal_requested and st.session_state.get("admin_logged_in"):
         st.session_state["admin_logged_in"] = False
 

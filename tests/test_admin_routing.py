@@ -5,6 +5,21 @@ from streamlit.testing.v1 import AppTest
 
 
 class AdminRoutingTests(unittest.TestCase):
+    def test_sidebar_admin_entry_opens_admin_login(self):
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "reportspg.py"))
+
+        app.run()
+        admin_button = next(
+            button for button in app.button if button.label == "🔐 Masuk Panel Admin"
+        )
+        admin_button.click()
+        app.run()
+
+        self.assertEqual(app.query_params["page"], "admin")
+        input_labels = [widget.label for widget in app.text_input]
+        self.assertIn("Kata Sandi Admin", input_labels)
+        self.assertFalse(app.exception)
+
     def test_admin_url_shows_admin_login_even_with_active_spg_session(self):
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "reportspg.py"))
         app.query_params["page"] = "admin"
