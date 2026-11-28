@@ -58,7 +58,10 @@ MASTER_TEAM_NAME_FILE = "master_nama_team.json"
 JADWAL_SPG_FILE = "Jadwal SPG 1.1.xlsx"
 LOCKED_LKK_POINT_FILE = "titik_lkk_aktif_team.json"
 WARKOP_VISIT_STATUS_FILE = "status_warkop_kunjungan.json"
+GEO_TAG_SETTINGS_FILE = "pengaturan_geotag.json"
 GEOJSON_INDEX_FILE = os.path.join("geojson_by_kecamatan", "_index.json")
+GEO_TAG_REQUIRE_POLYGON = "require_polygon"
+GEO_TAG_ALLOW_OUTSIDE = "allow_outside"
 
 DEFAULT_SUPERVISI_PIN = "1122"
 DEFAULT_SPG_PIN = "2233"
@@ -231,6 +234,25 @@ def _cached_read_json(path: str, mtime: int):
 
 def _read_json_safe(path: str) -> dict | list | None:
     return _cached_read_json(path, _file_mtime(path))
+
+
+def load_geo_tag_mode() -> str:
+    settings = _read_json_safe(GEO_TAG_SETTINGS_FILE)
+    if isinstance(settings, dict) and settings.get("mode") == GEO_TAG_ALLOW_OUTSIDE:
+        return GEO_TAG_ALLOW_OUTSIDE
+    return GEO_TAG_REQUIRE_POLYGON
+
+
+def save_geo_tag_mode(mode: str) -> None:
+    if mode not in {GEO_TAG_REQUIRE_POLYGON, GEO_TAG_ALLOW_OUTSIDE}:
+        raise ValueError(f"Mode geotag tidak valid: {mode}")
+    write_json_atomic(GEO_TAG_SETTINGS_FILE, {"mode": mode})
+
+
+def can_submit_spg_sale(mode: str, gps_available: bool, is_inside_geofence: bool) -> bool:
+    return gps_available and (
+        mode == GEO_TAG_ALLOW_OUTSIDE or is_inside_geofence
+    )
 
 
 @st.cache_data(show_spinner=False)
@@ -599,6 +621,7 @@ def load_supabase_backup_data():
             "jadwal_detail": read_json_file(SCHEDULE_DETAIL_FILE),
             "akses_user": read_json_file(MASTER_AKSES_FILE),
             "status_warkop": read_json_file(WARKOP_VISIT_STATUS_FILE),
+            "pengaturan_geotag": read_json_file(GEO_TAG_SETTINGS_FILE),
         },
     }
 
@@ -662,6 +685,15 @@ def restore_supabase_backup(snapshot):
         file_contents[WARKOP_VISIT_STATUS_FILE] = json.dumps(
             master_data["status_warkop"], ensure_ascii=False, indent=2
         ).encode("utf-8")
+
+    if "pengaturan_geotag" in master_data:
+        geotag_settings = master_data["pengaturan_geotag"]
+        if geotag_settings is None:
+            files_to_remove.append(GEO_TAG_SETTINGS_FILE)
+        else:
+            file_contents[GEO_TAG_SETTINGS_FILE] = json.dumps(
+                geotag_settings, ensure_ascii=False, indent=2
+            ).encode("utf-8")
 
     staged_files = {}
     try:
@@ -2038,6 +2070,47 @@ def render_admin_access():
 
     st.markdown("---")
     if st.button("⬅️ Kembali ke Dashboard", key="btn_back_master_akses"):
+        st.session_state["admin_view"] = "Dashboard"
+        st.rerun()
+    st.stop()
+
+# Source: admin geotag settings
+def render_admin_geotag():
+    st.markdown("## 📍 Pengaturan Geotag Penjualan")
+    st.caption(
+        "Atur apakah laporan penjualan SPG harus dikirim dari dalam poligon wilayah."
+    )
+    current_mode = load_geo_tag_mode()
+    options = {
+        GEO_TAG_REQUIRE_POLYGON: "Wajib sesuai poligon",
+        GEO_TAG_ALLOW_OUTSIDE: "Boleh jualan di luar poligon",
+    }
+
+    with st.form("form_pengaturan_geotag"):
+        selected_mode = st.radio(
+            "Aturan lokasi untuk mengirim laporan penjualan SPG",
+            options=list(options),
+            format_func=options.get,
+            index=list(options).index(current_mode),
+            help=(
+                "Mode wajib akan menahan laporan jika GPS tidak tersedia, posisi di luar "
+                "poligon, atau batas wilayah tidak dapat diverifikasi."
+            ),
+        )
+        st.info(
+            "GPS tetap wajib dan koordinatnya dicatat pada laporan. Mode ini hanya "
+            "mengatur validasi poligon untuk penjualan SPG, bukan laporan kontak Supervisi."
+        )
+        if st.form_submit_button(
+            "💾 Simpan Pengaturan Geotag",
+            type="primary",
+            use_container_width=True,
+        ):
+            save_geo_tag_mode(selected_mode)
+            st.success("Pengaturan geotag berhasil disimpan.")
+            st.rerun()
+
+    if st.button("⬅️ Kembali ke Dashboard", key="btn_back_admin_geotag"):
         st.session_state["admin_view"] = "Dashboard"
         st.rerun()
     st.stop()
@@ -3483,6 +3556,9 @@ def render_admin_sidebar():
             st.markdown("##### ⚙️ :red[Master Data]")
             if st.button("🔑 PIN & Hak Akses User", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Master_Akses" else "secondary"):
                 st.session_state["admin_view"] = "Master_Akses"
+                st.rerun()
+            if st.button("📍 Pengaturan Geotag", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Pengaturan_Geotag" else "secondary"):
+                st.session_state["admin_view"] = "Pengaturan_Geotag"
                 st.rerun()
             if st.button("🏷️ Master Nama Team", use_container_width=True):
                 st.session_state["admin_view"] = "Master_Nama_Team"
@@ -5232,21 +5308,41 @@ def run_app():
         st.session_state["user_spg"]
     )
     loc = get_geolocation()
+    geotag_mode = load_geo_tag_mode()
+    coords = loc.get("coords") if isinstance(loc, dict) else None
+    gps_available = isinstance(coords, dict)
+    city_geofence_result = None
+    user_lat = None
+    user_lon = None
+    akurasi_meter = 0.0
 
-    if loc is None or not isinstance(loc, dict) or "coords" not in loc:
-        user_lat = -7.2575
-        user_lon = 112.7521
-        akurasi_meter = 0.0
-        is_inside_geofence = True
-    else:
-        user_lat = float(loc["coords"]["latitude"])
-        user_lon = float(loc["coords"]["longitude"])
-        akurasi_meter = round(float(loc["coords"].get("accuracy", 0)), 1)
+    if gps_available:
+        try:
+            user_lat = float(coords["latitude"])
+            user_lon = float(coords["longitude"])
+            akurasi_meter = round(float(coords.get("accuracy", 0)), 1)
+            if (
+                not math.isfinite(user_lat)
+                or not math.isfinite(user_lon)
+                or not -90 <= user_lat <= 90
+                or not -180 <= user_lon <= 180
+            ):
+                raise ValueError("GPS coordinates are outside valid ranges")
+        except (KeyError, TypeError, ValueError):
+            gps_available = False
+            user_lat = None
+            user_lon = None
+
+    if gps_available:
         point_user = Point(user_lon, user_lat)
-        city_geofence_result = is_point_within_city(st.session_state["kota_kab"], point_user)
-        is_inside_geofence = (
-            True if city_geofence_result is None else city_geofence_result
+        city_geofence_result = is_point_within_city(
+            st.session_state["kota_kab"], point_user
         )
+
+    is_inside_geofence = city_geofence_result is True
+    can_submit_sale = can_submit_spg_sale(
+        geotag_mode, gps_available, is_inside_geofence
+    )
 
     # --- JADWAL & TITIK KUNJUNGAN TERKUNCI ---
     if not schedule_ok:
@@ -5323,7 +5419,11 @@ def run_app():
                 st.session_state["spg_authenticated_name"] = ""
                 st.rerun()
 
-        if is_inside_geofence:
+        if not gps_available:
+            st.warning("⚠️ **Info GPS:** Lokasi belum tersedia dari perangkat ini.")
+        elif city_geofence_result is None:
+            st.warning("⚠️ **Info GPS:** Batas poligon wilayah tidak dapat diverifikasi.")
+        elif is_inside_geofence:
             st.success(
                 f"📍 **GPS Aktif:** `{user_lat:.6f}`, `{user_lon:.6f}` (±{akurasi_meter}m) — **{st.session_state['kota_kab']}**"
             )
@@ -5769,7 +5869,17 @@ def run_app():
             "🔒 **Form Input SPG Terkunci:** Supervisi belum memilih dan menyimpan (**Save Titik LKK**) titik lokasi LKK hari ini. "
             "Silakan tunggu Supervisi me-lock titik LKK lalu tampilkan **📍 Titik Kunjungan Lapangan** di bawah untuk menekan **🔄 Refresh**."
         )
-    elif is_inside_geofence and str(nama_spg_manual).strip() != "":
+    elif can_submit_sale and str(nama_spg_manual).strip() != "":
+        if city_geofence_result is False:
+            st.warning(
+                f"Posisi GPS berada di luar poligon {st.session_state['kota_kab']}. "
+                "Laporan tetap dapat dikirim sesuai pengaturan admin."
+            )
+        elif city_geofence_result is None:
+            st.warning(
+                "Batas poligon tidak dapat diverifikasi. Laporan tetap dapat dikirim "
+                "sesuai pengaturan admin."
+            )
         if st.session_state.get("spg_last_saved_msg"):
             st.balloons()
             st.success(st.session_state.pop("spg_last_saved_msg"))
@@ -5947,6 +6057,21 @@ def run_app():
                         f"Laporan konsumen '{nama_konsumen.strip()}' ({jumlah_bungkus} bks {brand_entry}) berhasil disimpan!"
                     )
                     st.rerun()
+    elif not gps_available:
+        st.warning(
+            "⚠️ **Form laporan terkunci:** GPS perangkat belum tersedia. "
+            "Aktifkan izin lokasi untuk mengirim laporan."
+        )
+    elif city_geofence_result is None:
+        st.warning(
+            "⚠️ **Form laporan terkunci:** Batas poligon wilayah tidak dapat diverifikasi. "
+            "Hubungi admin untuk memeriksa data poligon."
+        )
+    elif not is_inside_geofence:
+        st.warning(
+            f"⚠️ **Form laporan terkunci:** GPS mendeteksi posisi di luar poligon zona "
+            f"{st.session_state['kota_kab']} sesuai pengaturan admin."
+        )
 
     # --- 3. BLOK TITIK KUNJUNGAN LAPANGAN (DEFAULT HIDE / UNHIDE) ---
     st.markdown("---")
@@ -6260,6 +6385,7 @@ def run_app():
 
 ADMIN_PAGES = {
     'Master_Akses': render_admin_access,
+    'Pengaturan_Geotag': render_admin_geotag,
     'Master_Nama_Team': render_admin_team_names,
     'Master_Plat': render_admin_vehicles,
     'Master_Team': render_admin_team_brands,

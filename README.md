@@ -50,6 +50,7 @@ flowchart TB
 | Aplikasi, komponen UI, halaman admin, autentikasi, penyimpanan, backup, geografi, dan aturan domain | `reportspg.py` | Seluruh alur aplikasi utama dan halaman admin dalam satu file |
 | Form dan master jadwal | `schedule_entry.py` | Entry jadwal, alokasi kendaraan/merek, dan detail penugasan beserta helper yang dibutuhkan |
 | Sinkronisasi team dan brand | `team_brand_sync.py` | Pencocokan brand dan sinkronisasi master team |
+| Pengaturan geotag | Admin → Pengaturan Geotag | Mengatur apakah laporan penjualan SPG wajib berada di dalam poligon |
 | Penyimpanan operasional | `*.csv`, `*.xlsx`, `*.json` | Menyimpan rekap laporan, kontak supervisi, jadwal, master data, dan detail penugasan |
 | Batas geografis | `Surabaya Barat.geojson`, `Gresik.geojson` | Memvalidasi posisi pengguna terhadap wilayah kerja |
 | Sinkronisasi awan | Google Apps Script + Google Spreadsheet; Supabase REST API | Backup dan pemuatan data melalui Google Sheets, serta snapshot backup ke Supabase |
