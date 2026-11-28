@@ -27,7 +27,7 @@ st.set_page_config(
     page_title="Ayu Agency | Laporan & Monitoring SPG",
     page_icon="📝",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="expanded",
 )
 
 from schedule_entry import (
@@ -1537,19 +1537,6 @@ def apply_team_theme_css(team_name: str):
 
 
 def render_global_styles():
-    if str(st.query_params.get("page", "")).strip().lower() != "admin":
-        st.markdown(
-            """
-            <style>
-            [data-testid="stSidebar"],
-            [data-testid="stSidebarNav"],
-            [data-testid="collapsedControl"] {
-                display: none !important;
-            }
-            </style>
-            """,
-            unsafe_allow_html=True,
-        )
     st.markdown(
         """
         <style>
