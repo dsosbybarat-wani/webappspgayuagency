@@ -35,6 +35,7 @@ from schedule_entry import (
     get_scheduled_personnel_for_team,
     get_scheduled_spg_names,
     get_scheduled_vehicles,
+    render_today_schedule_editor,
     render_schedule_entry,
 )
 from team_brand_sync import match_brands_by_team_name, resolve_team_allowed_brands
@@ -3616,40 +3617,7 @@ def render_admin_today_schedule():
     today = (datetime.utcnow() + timedelta(hours=7)).date()
     st.markdown("## 📅 Jadwal Hari Ini")
     st.caption(f"Jadwal team dan detail penugasan untuk {today.strftime('%d-%m-%Y')}.")
-
-    slots = get_scheduled_slots_for_date(today)
-    if not slots:
-        st.info("Tidak ada jadwal team yang tercatat untuk hari ini.")
-    else:
-        schedule_rows = []
-        for slot in slots:
-            personnel = get_scheduled_personnel_for_team(
-                slot["team"],
-                today,
-                selected_kecamatan=slot["kecamatan"],
-            )
-            schedule_rows.append(
-                {
-                    "Kota": slot["kota"],
-                    "Kecamatan": slot["kecamatan"],
-                    "Team": slot["team"],
-                    "Supervisi": ", ".join(personnel["supervisi"]) or "Belum diatur",
-                    "SPG 1": ", ".join(personnel["spg_1"]) or "Belum diatur",
-                    "SPG 2": ", ".join(personnel["spg_2"]) or "Belum diatur",
-                    "Kendaraan": ", ".join(personnel["vehicles"]) or "Belum diatur",
-                    "Brand": ", ".join(personnel["brands"]) or "Belum diatur",
-                }
-            )
-
-        st.caption(
-            f"{len(schedule_rows)} penugasan wilayah dari "
-            f"{len({row['Team'] for row in schedule_rows})} team."
-        )
-        st.dataframe(
-            pd.DataFrame(schedule_rows),
-            use_container_width=True,
-            hide_index=True,
-        )
+    render_today_schedule_editor(today)
 
     if st.button("⬅️ Kembali ke Dashboard", key="btn_back_admin_today"):
         st.session_state["admin_view"] = "Dashboard"

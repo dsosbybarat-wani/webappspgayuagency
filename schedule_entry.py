@@ -1651,6 +1651,274 @@ def store_assignment_details(details, dates, city, districts, team, vehicle, bra
     return details
 
 
+def render_today_add_schedule_form(schedule, city_col, district_col, work_date, details):
+    st.markdown("### ➕ Tambah Jadwal Mendadak Hari Ini")
+    st.caption("Isi jadwal untuk sektor yang belum memiliki penugasan pada hari ini.")
+
+    col_city, col_team = st.columns(2)
+    with col_city:
+        city = st.selectbox("Kota / Kabupaten", CITIES, key="today_add_city")
+    with col_team:
+        teams = team_choices()
+        team = st.selectbox("Master Team SPG", teams, key="today_add_team")
+
+    date_col = date_column(work_date)
+    occupied_districts = set()
+    if date_col in schedule.columns:
+        city_matches = schedule[city_col].astype(str).str.strip().str.casefold().eq(
+            city.strip().casefold()
+        )
+        occupied_districts = {
+            clean_str_cell(row.get(district_col, "")).casefold()
+            for _, row in schedule[city_matches].iterrows()
+            if is_active(row.get(date_col, ""))
+        }
+    available_districts = [
+        district
+        for district in get_geo_districts(city)
+        if district.casefold() not in occupied_districts
+    ]
+    if not available_districts:
+        st.info(f"Semua sektor di {city} sudah memiliki jadwal untuk hari ini.")
+        return
+
+    spg_options = ["", *spg_choices()]
+    vehicle_options = vehicle_choices()
+    brand_options = brands_for_team(team)
+    supervisors = supervisi_choices(details)
+    supervisor_options = ["", *supervisors, "➕ Tambah nama baru"]
+    supervisor_choice = st.selectbox(
+        "Nama Supervisi",
+        options=supervisor_options,
+        format_func=lambda value: value or "Pilih nama Supervisi",
+        key="today_add_supervisor_choice",
+    )
+    if supervisor_choice == "➕ Tambah nama baru":
+        supervisi_name = st.text_input(
+            "Nama Supervisi baru", key="today_add_supervisor_new"
+        ).strip()
+    else:
+        supervisi_name = supervisor_choice
+
+    with st.form("form_add_schedule_today"):
+        col_spg1, col_spg2 = st.columns(2)
+        with col_spg1:
+            spg1_name = st.selectbox(
+                "Nama SPG 1",
+                options=spg_options,
+                format_func=lambda name: name or "Pilih SPG",
+                key="today_add_spg1",
+            )
+        with col_spg2:
+            spg2_name = st.selectbox(
+                "Nama SPG 2",
+                options=spg_options,
+                format_func=lambda name: name or "Pilih SPG",
+                key="today_add_spg2",
+            )
+        districts = st.multiselect(
+            "Sektor / Kecamatan yang dijadwalkan",
+            available_districts,
+            key=f"today_add_districts_{city}",
+        )
+        col_vehicle, col_brands = st.columns(2)
+        with col_vehicle:
+            vehicle = st.selectbox(
+                "Kendaraan / Plat Nomor",
+                vehicle_options,
+                key="today_add_vehicle",
+            )
+        with col_brands:
+            brands = st.multiselect(
+                "Rokok yang dibawa",
+                options=brand_options,
+                default=brand_options,
+                key=f"today_add_brands_{team}",
+                help="Pilihan merek mengikuti alokasi pada Master Team & Brand.",
+            )
+        submit = st.form_submit_button(
+            "💾 Simpan Jadwal Mendadak",
+            type="primary",
+            use_container_width=True,
+        )
+
+    if not submit:
+        return
+    if not districts:
+        st.warning("Pilih minimal satu sektor/kecamatan terlebih dahulu.")
+        return
+    if not brands:
+        st.warning("Pilih minimal satu merek rokok yang dibawa.")
+        return
+
+    updated, conflicts = add_assignments(
+        schedule.copy(),
+        city_col,
+        district_col,
+        [work_date],
+        city,
+        districts,
+        team,
+    )
+    if conflicts:
+        st.error(
+            "Sektor berikut sudah memiliki jadwal hari ini: "
+            + ", ".join(conflicts)
+        )
+        return
+    if save_schedule(updated):
+        updated_details = store_assignment_details(
+            details,
+            [work_date],
+            city,
+            districts,
+            team,
+            vehicle,
+            brands,
+            spg_1=spg1_name,
+            spg_2=spg2_name,
+            supervisi=supervisi_name,
+        )
+        if save_details(updated_details):
+            st.success(
+                f"Jadwal mendadak tersimpan untuk {len(districts)} sektor."
+            )
+            st.rerun()
+
+
+def render_today_schedule_editor(work_date: date) -> None:
+    schedule = load_schedule()
+    city_col, district_col = find_meta_columns(schedule)
+    if schedule.empty or not city_col or not district_col:
+        schedule = pd.DataFrame(columns=["Kota", "Kecamatan"])
+        city_col, district_col = find_meta_columns(schedule)
+    date_col = date_column(work_date)
+    details = load_details()
+    render_today_add_schedule_form(
+        schedule, city_col, district_col, work_date, details
+    )
+    st.divider()
+    st.markdown("### Jadwal yang Sudah Dibuat")
+
+    teams = team_choices()
+    spgs = spg_choices()
+    entries = []
+    for row_index, row in schedule.iterrows():
+        team = clean_str_cell(row.get(date_col, ""))
+        if not is_active(team):
+            continue
+        city = clean_str_cell(row.get(city_col, ""))
+        district = clean_str_cell(row.get(district_col, ""))
+        saved = assignment_details(details, work_date, city, district, team)
+        entries.append(
+            {
+                "row": row_index,
+                "date_col": date_col,
+                "city": city,
+                "district": district,
+                "team": team,
+                **saved,
+            }
+        )
+
+    if not entries:
+        st.info("Tidak ada jadwal team yang tercatat untuk hari ini.")
+        return
+
+    st.caption(f"{len(entries)} penugasan wilayah hari ini.")
+    for entry in entries:
+        entry_id = f"{entry['row']}_{entry['date_col']}"
+        spg_caption = " & ".join(
+            name for name in (entry["spg_1"], entry["spg_2"]) if name
+        ) or "Belum diatur"
+        heading = (
+            f"{entry['district'] or 'Sektor belum diisi'} · {entry['team']} · "
+            f"SPV: {entry['supervisi'] or '-'} · SPG: {spg_caption}"
+        )
+        with st.expander(f"📍 {heading}", expanded=False):
+            entry_teams = teams if entry["team"] in teams else [entry["team"], *teams]
+            st.caption(f"{entry['city']} · Kendaraan: {entry['vehicle'] or 'Belum diatur'}")
+            with st.form(f"edit_today_schedule_{entry_id}"):
+                edited_team = st.selectbox(
+                    "Master Team SPG",
+                    entry_teams,
+                    index=entry_teams.index(entry["team"]),
+                    key=f"today_team_{entry_id}",
+                )
+                col_spv, col_spg1, col_spg2 = st.columns(3)
+                with col_spv:
+                    edited_supervisi = st.text_input(
+                        "Nama Supervisi",
+                        value=entry["supervisi"],
+                        key=f"today_spv_{entry_id}",
+                    )
+                spg_options = ["", *spgs]
+                for field in ("spg_1", "spg_2"):
+                    if entry[field] and entry[field] not in spg_options:
+                        spg_options.append(entry[field])
+                with col_spg1:
+                    edited_spg1 = st.selectbox(
+                        "Nama SPG 1",
+                        options=spg_options,
+                        index=spg_options.index(entry["spg_1"])
+                        if entry["spg_1"] in spg_options
+                        else 0,
+                        format_func=lambda name: name or "Pilih SPG",
+                        key=f"today_spg1_{entry_id}",
+                    )
+                with col_spg2:
+                    edited_spg2 = st.selectbox(
+                        "Nama SPG 2",
+                        options=spg_options,
+                        index=spg_options.index(entry["spg_2"])
+                        if entry["spg_2"] in spg_options
+                        else 0,
+                        format_func=lambda name: name or "Pilih SPG",
+                        key=f"today_spg2_{entry_id}",
+                    )
+
+                available_brands = brands_for_team(edited_team)
+                existing_brands = [
+                    brand for brand in entry["brands"] if brand in available_brands
+                ]
+                default_brands = existing_brands or available_brands
+                edited_brands = st.multiselect(
+                    "Rokok yang dibawa",
+                    options=available_brands,
+                    default=default_brands,
+                    key=f"today_brands_{entry_id}_{edited_team}",
+                    help="Pilihan merek mengikuti alokasi pada Master Team & Brand.",
+                )
+                save_clicked = st.form_submit_button(
+                    "💾 Simpan Perubahan",
+                    type="primary",
+                    use_container_width=True,
+                )
+
+            if save_clicked:
+                if not edited_brands:
+                    st.warning("Pilih minimal satu merek rokok yang dibawa.")
+                    continue
+                schedule.at[entry["row"], entry["date_col"]] = edited_team
+                assignment_id = assignment_key(
+                    work_date, entry["city"], entry["district"]
+                )
+                details[assignment_id] = {
+                    "tanggal": pd.Timestamp(work_date).strftime("%Y-%m-%d"),
+                    "kota": entry["city"],
+                    "kecamatan": entry["district"],
+                    "team": edited_team,
+                    "spg_1": str(edited_spg1).strip(),
+                    "spg_2": str(edited_spg2).strip(),
+                    "supervisi": str(edited_supervisi).strip(),
+                    "vehicle": entry["vehicle"],
+                    "brands": list(edited_brands),
+                }
+                if save_schedule(schedule) and save_details(details):
+                    st.success("Jadwal hari ini berhasil diperbarui.")
+                    st.rerun()
+
+
 def render_schedule_entry():
     schedule = load_schedule()
     city_col, district_col = find_meta_columns(schedule)
@@ -1854,13 +2122,43 @@ def render_schedule_entry():
         if not entries:
             st.info("Belum ada jadwal aktif. Gunakan tab **Tambah Hari Kerja**, **Tambah Minggu Kerja**, atau **Upload Excel**.")
         else:
-            weeks_by_sort = {entry["week_sort"]: entry["week"] for entry in entries}
-            week_labels = [weeks_by_sort[key] for key in sorted(weeks_by_sort, reverse=True)]
-            selected_weeks = st.multiselect(
-                "Filter periode", week_labels, default=[week_labels[0]], key="schedule_entry_weeks"
+            dates_by_label = {
+                entry["date"].isoformat(): entry["date"]
+                for entry in entries
+            }
+            date_filter_options = [
+                "Semua tanggal",
+                *sorted(dates_by_label, reverse=True),
+            ]
+            selected_date_label = st.selectbox(
+                "Filter tanggal",
+                options=date_filter_options,
+                format_func=lambda value: (
+                    value
+                    if value == "Semua tanggal"
+                    else dates_by_label[value].strftime("%d-%m-%Y")
+                ),
+                key="schedule_entry_date_filter",
             )
+            if selected_date_label != "Semua tanggal":
+                selected_date = dates_by_label[selected_date_label]
+                visible_entries = [
+                    entry for entry in entries if entry["date"] == selected_date
+                ]
+            else:
+                weeks_by_sort = {entry["week_sort"]: entry["week"] for entry in entries}
+                week_labels = [weeks_by_sort[key] for key in sorted(weeks_by_sort, reverse=True)]
+                selected_weeks = st.multiselect(
+                    "Filter periode",
+                    week_labels,
+                    default=[week_labels[0]],
+                    key="schedule_entry_weeks",
+                )
+                visible_entries = [
+                    entry for entry in entries if entry["week"] in selected_weeks
+                ]
             visible_entries = sorted(
-                [entry for entry in entries if entry["week"] in selected_weeks],
+                visible_entries,
                 key=lambda entry: (entry["date"], entry["city"], entry["district"], entry["team"]),
             )
             st.markdown(f"**{len(visible_entries)} jadwal aktif**")
