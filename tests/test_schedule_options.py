@@ -28,8 +28,8 @@ class ScheduleOptionTests(unittest.TestCase):
         self.assertEqual(super_team, ["D.Super 12", "D.Super Kretek"])
         self.assertEqual(apel_team, ["D.76 Apel", "D.76 Apel Royal"])
 
-    def test_manual_team_allocation_includes_new_brand_over_keyword_match(self):
-        brands = ["D.Super 12", "Brand Baru"]
+    def test_team_brand_choices_combine_manual_allocation_and_name_match(self):
+        brands = ["D.Super 12", "D.Super Kretek", "Brand Baru"]
         team_allocations = {"Team Super AA 1": ["Brand Baru"]}
 
         with patch(
@@ -44,7 +44,31 @@ class ScheduleOptionTests(unittest.TestCase):
         ):
             allowed_brands = brands_for_team("Team Super AA 1")
 
-        self.assertEqual(allowed_brands, ["Brand Baru"])
+        self.assertEqual(
+            allowed_brands,
+            ["Brand Baru", "D.Super 12", "D.Super Kretek"],
+        )
+
+    def test_custom_team_uses_allocation_saved_under_its_slot(self):
+        brands = ["LA Bold 20", "Brand Lain"]
+        team_allocations = {"Team SPG 1": ["LA Bold 20"]}
+        team_names = {"Team SPG 1": "Team Ibiza"}
+
+        with patch(
+            "schedule_entry.read_json",
+            side_effect=lambda path, fallback: (
+                brands
+                if path == "master_brand_rokok.json"
+                else team_allocations
+                if path == "master_team_brand.json"
+                else team_names
+                if path == "master_nama_team.json"
+                else {}
+            ),
+        ):
+            allowed_brands = brands_for_team("Team Ibiza")
+
+        self.assertEqual(allowed_brands, ["LA Bold 20"])
 
     @patch(
         "schedule_entry.load_master_akses",

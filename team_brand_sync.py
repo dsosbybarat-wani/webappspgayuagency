@@ -123,9 +123,8 @@ def resolve_team_allowed_brands(
 ) -> list[str]:
     """
     Menentukan daftar brand yang boleh dibawa oleh `team_name`:
-    1. Gunakan alokasi manual di `master_team_brand.json` jika tersedia.
-    2. Jika belum ada, cocokkan nama team dengan kata kunci brand saat diminta.
-    3. Fallback ke seluruh brand aktif agar dropdown tidak pernah kosong.
+    gabungkan alokasi manual dan brand yang cocok dengan kata kunci nama team.
+    Jika keduanya tidak menghasilkan brand, gunakan seluruh brand aktif.
     """
     brands_pool = load_active_brands() if all_brands is None else [
         str(b).strip() for b in all_brands if str(b).strip()
@@ -138,6 +137,7 @@ def resolve_team_allowed_brands(
         if team_brands_map is None
         else team_brands_map
     )
+    allocated_brands = []
     if isinstance(allocations, dict) and allocations:
         norm_target = normalize_team_label(team_name)
         candidate_keys = {norm_target}
@@ -156,23 +156,25 @@ def resolve_team_allowed_brands(
         allowed_lookup = {b.casefold(): b for b in brands_pool}
         for raw_key, assigned_list in allocations.items():
             if normalize_team_label(raw_key) in candidate_keys and isinstance(assigned_list, list):
-                resolved = [
-                    allowed_lookup[str(b).strip().casefold()]
-                    for b in assigned_list
-                    if str(b).strip().casefold() in allowed_lookup
-                ]
-                if resolved:
-                    return resolved
+                for brand in assigned_list:
+                    resolved = allowed_lookup.get(str(brand).strip().casefold())
+                    if resolved and resolved not in allocated_brands:
+                        allocated_brands.append(resolved)
 
     keywords = extract_team_brand_keywords(team_name)
+    keyword_matched = []
     if prefer_keyword_match and keywords:
         keyword_matched = [
             brand
             for brand in brands_pool
             if any(kw in brand.casefold() for kw in keywords)
         ]
-        if keyword_matched:
-            return keyword_matched
+    resolved_brands = list(allocated_brands)
+    for brand in keyword_matched:
+        if brand not in resolved_brands:
+            resolved_brands.append(brand)
+    if resolved_brands:
+        return resolved_brands
 
     return match_brands_by_team_name(team_name, brands_pool)
 

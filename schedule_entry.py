@@ -1684,6 +1684,9 @@ def render_today_add_schedule_form(schedule, city_col, district_col, work_date, 
     spg_options = ["", *spg_choices()]
     vehicle_options = vehicle_choices()
     brand_options = brands_for_team(team)
+    brand_options_key = hashlib.sha256(
+        json.dumps(brand_options, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()[:12]
     supervisors = supervisi_choices(details)
     supervisor_options = ["", *supervisors, "➕ Tambah nama baru"]
     supervisor_choice = st.selectbox(
@@ -1732,7 +1735,7 @@ def render_today_add_schedule_form(schedule, city_col, district_col, work_date, 
                 "Rokok yang dibawa",
                 options=brand_options,
                 default=brand_options,
-                key=f"today_add_brands_{team}",
+                key=f"today_add_brands_{team}_{brand_options_key}",
                 help="Pilihan merek mengikuti alokasi pada Master Team & Brand.",
             )
         submit = st.form_submit_button(
