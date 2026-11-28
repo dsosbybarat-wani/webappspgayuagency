@@ -2276,56 +2276,156 @@ def render_admin_brands_targets():
     st.stop()
 
 # Source: pages/admin/dashboard.py
+def _open_admin_view(view: str) -> None:
+    st.session_state["admin_view"] = view
+    st.rerun()
+
+
+def _set_admin_sales_range(preset: str) -> None:
+    today = (datetime.utcnow() + timedelta(hours=7)).date()
+    if preset == "7 Hari":
+        start = today - timedelta(days=6)
+    elif preset == "Bulan Ini":
+        start = today.replace(day=1)
+    else:
+        start = today
+    st.session_state["admin_sales_start"] = start
+    st.session_state["admin_sales_end"] = today
+    st.session_state["admin_sales_chart_requested"] = False
+
+
+def _render_admin_menu_card(label: str, view: str, key: str) -> None:
+    if st.button(label, key=key, use_container_width=True, type="secondary"):
+        _open_admin_view(view)
+
+
 def render_admin_dashboard():
-    st.markdown("## 📊 Dashboard Admin & Manajemen Lapangan")
-    st.caption("Pilih menu master data atau pantau rekapitulasi tim secara real-time.")
+    st.markdown("## Dashboard")
+    st.caption("Ringkasan aktivitas dan akses cepat pengelolaan lapangan.")
 
-    st.markdown("#### 📦 Master Data")
-    col_m1, col_m2, col_m3 = st.columns(3)
-    with col_m1:
-        if st.button("🔑 PIN & Hak Akses User\nAtur PIN SPG & Supervisi", use_container_width=True):
-            st.session_state["admin_view"] = "Master_Akses"
-            st.rerun()
-        if st.button("🏷️ Master Nama Team\nAtur nama team 1 - 20", use_container_width=True):
-            st.session_state["admin_view"] = "Master_Nama_Team"
-            st.rerun()
-        if st.button("👥 Master Team & Brand\nAtur brand rokok per team", use_container_width=True):
-            st.session_state["admin_view"] = "Master_Team"
-            st.rerun()
-    with col_m2:
-        if st.button("🚗 Master Plat Kendaraan\nTambah & hapus plat mobil", use_container_width=True):
-            st.session_state["admin_view"] = "Master_Plat"
-            st.rerun()
-        if st.button("🚬 Merek Rokok & Target\nKelola daftar merek & target", use_container_width=True):
-            st.session_state["admin_view"] = "Master_Brand"
-            st.rerun()
-        if st.button("💰 Harga Rokok Konsumen\nAdd & edit harga merk", use_container_width=True):
-            st.session_state["admin_view"] = "Master_Harga"
-            st.rerun()
-    with col_m3:
-        if st.button("📍 Lokasi Warkop (Excel)\nKelola dari Master Warkop", use_container_width=True):
-            st.session_state["admin_view"] = "Master_Lokasi"
-            st.rerun()
-        if st.button("📅 Entry & Monitoring Jadwal SPG\nSemua Team", use_container_width=True):
-            st.session_state["admin_view"] = "Master_Jadwal_Excel"
-            st.rerun()
+    with st.container(border=True):
+        st.markdown("### Operasional")
+        operational_columns = st.columns(2)
+        with operational_columns[0]:
+            _render_admin_menu_card(
+                "📅  Jadwal & Shift\nEntry dan monitoring jadwal SPG",
+                "Master_Jadwal_Excel",
+                "admin_card_schedule",
+            )
+            _render_admin_menu_card(
+                "🧾  Laporan\nEdit dan hapus laporan masuk",
+                "Master_Laporan",
+                "admin_card_records",
+            )
+        with operational_columns[1]:
+            _render_admin_menu_card(
+                "🛠️  Supabase SQL\nKelola database Supabase",
+                "Supabase_SQL",
+                "admin_card_sql",
+            )
+            if st.button(
+                "🔒  Keluar Admin",
+                key="admin_card_logout",
+                use_container_width=True,
+                type="secondary",
+            ):
+                st.session_state["admin_logged_in"] = False
+                st.session_state["admin_view"] = "Dashboard"
+                st.rerun()
 
-    st.markdown("---")
-    st.markdown("#### 📈 Analitik & Pemetaan")
-    col_a1, col_a2, col_a3 = st.columns(3)
-    with col_a1:
-        if st.button("📊 Analitik Lapangan\nDemografi & Kecamatan", use_container_width=True):
-            st.session_state["admin_view"] = "Analitik"
-            st.rerun()
-    with col_a2:
-        if st.button("🗺️ Peta Rute All User\nFilter Team/SPG/Tanggal", use_container_width=True):
-            st.session_state["admin_view"] = "Peta_Rute"
-            st.rerun()
-    with col_a3:
-        if st.button("⬅️ Keluar Admin", use_container_width=True):
-            st.session_state["admin_logged_in"] = False
-            st.session_state["admin_view"] = "Dashboard"
-            st.rerun()
+    with st.container(border=True):
+        st.markdown("### Master Data")
+        master_items = [
+            ("🔑  PIN & Hak Akses User", "Master_Akses", "admin_card_access"),
+            ("📍  Pengaturan Geotag", "Pengaturan_Geotag", "admin_card_geotag"),
+            ("🏷️  Nama Team", "Master_Nama_Team", "admin_card_team_names"),
+            ("👥  Team & Alokasi Brand", "Master_Team", "admin_card_team_brands"),
+            ("👩‍💼  Nama SPG", "Master_SPG", "admin_card_spgs"),
+            ("🚬  Merek Rokok & Target", "Master_Brand", "admin_card_brands"),
+            ("💰  Harga Rokok Konsumen", "Master_Harga", "admin_card_prices"),
+            ("🚗  Plat Kendaraan", "Master_Plat", "admin_card_vehicles"),
+            ("📍  Lokasi Warkop", "Master_Lokasi", "admin_card_locations"),
+        ]
+        master_columns = st.columns(2)
+        for index, (label, view, key) in enumerate(master_items):
+            with master_columns[index % 2]:
+                _render_admin_menu_card(label, view, key)
+
+    with st.container(border=True):
+        st.markdown("### Grafik Penjualan")
+        today = (datetime.utcnow() + timedelta(hours=7)).date()
+        st.session_state.setdefault("admin_sales_start", today)
+        st.session_state.setdefault("admin_sales_end", today)
+        st.session_state.setdefault("admin_sales_chart_requested", False)
+
+        preset_columns = st.columns(3)
+        for column, preset in zip(preset_columns, ("Hari Ini", "7 Hari", "Bulan Ini")):
+            with column:
+                st.button(
+                    preset,
+                    key=f"admin_sales_preset_{preset}",
+                    on_click=_set_admin_sales_range,
+                    args=(preset,),
+                    type="secondary",
+                    use_container_width=True,
+                )
+
+        with st.form("admin_sales_chart_form"):
+            date_columns = st.columns(2)
+            with date_columns[0]:
+                start_date = st.date_input("Dari", key="admin_sales_start")
+            with date_columns[1]:
+                end_date = st.date_input("Sampai", key="admin_sales_end")
+            show_sales_chart = st.form_submit_button(
+                "⌕  Tampilkan",
+                type="primary",
+                use_container_width=True,
+            )
+
+        if show_sales_chart:
+            st.session_state["admin_sales_chart_requested"] = True
+        if st.session_state["admin_sales_chart_requested"]:
+            if start_date > end_date:
+                st.warning("Tanggal mulai harus sebelum atau sama dengan tanggal akhir.")
+            else:
+                sales = load_database()
+                if sales.empty or "Waktu" not in sales.columns:
+                    st.info("Belum ada data penjualan pada rentang tanggal ini.")
+                else:
+                    sales["Tanggal_Grafik"] = pd.to_datetime(
+                        sales["Waktu"], errors="coerce"
+                    ).dt.date
+                    sales["Jumlah_Bungkus"] = pd.to_numeric(
+                        sales["Jumlah_Bungkus"], errors="coerce"
+                    ).fillna(0)
+                    sales = sales[
+                        sales["Tanggal_Grafik"].between(start_date, end_date)
+                    ]
+                    if sales.empty:
+                        st.info("Belum ada data penjualan pada rentang tanggal ini.")
+                    else:
+                        chart = (
+                            sales.groupby("Tanggal_Grafik")["Jumlah_Bungkus"]
+                            .sum()
+                            .sort_index()
+                        )
+                        st.line_chart(
+                            chart.rename("Bungkus terjual"),
+                            use_container_width=True,
+                        )
+        else:
+            st.caption("Pilih rentang tanggal untuk melihat grafik penjualan.")
+
+    with st.container(border=True):
+        st.markdown("### Analitik")
+        analytics_columns = st.columns(2)
+        analytics_items = [
+            ("📊  Demografi & Wilayah", "Analitik", "admin_card_analytics"),
+            ("📍  Peta Rute", "Peta_Rute", "admin_card_map"),
+        ]
+        for column, (label, view, key) in zip(analytics_columns, analytics_items):
+            with column:
+                _render_admin_menu_card(label, view, key)
 
     st.markdown("---")
     st.markdown("#### ☁️ Backup & Load Data")
