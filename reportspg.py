@@ -3830,6 +3830,7 @@ def render_admin_spg_leaderboard():
         sales = pd.DataFrame(
             columns=[
                 "Minggu_Akhir",
+                "Tanggal",
                 "Nama_SPG",
                 "SPG_Key",
                 "Jumlah_Bungkus",

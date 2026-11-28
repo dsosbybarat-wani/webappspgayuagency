@@ -8,6 +8,49 @@ import reportspg
 
 
 class SpgLeaderboardTests(unittest.TestCase):
+    def test_scheduled_spg_renders_with_no_sales(self):
+        week_end = date(2026, 1, 9)
+        workday = date(2026, 1, 3)
+        sales = pd.DataFrame(
+            columns=[
+                "Minggu_Akhir",
+                "Tanggal",
+                "SPG_Key",
+                "Jumlah_Bungkus",
+                "Omset_Rp",
+                "Nama_Konsumen",
+            ]
+        )
+        shifts = pd.DataFrame(
+            [
+                {
+                    "Minggu_Akhir": week_end,
+                    "SPG_Key": "ayu",
+                    "Nama_SPG": "Ayu",
+                    "Jumlah_Shift": 1,
+                }
+            ]
+        )
+        scheduled_days = pd.DataFrame(
+            [
+                {
+                    "Minggu_Akhir": week_end,
+                    "Tanggal": workday,
+                    "SPG_Key": "ayu",
+                    "Nama_SPG": "Ayu",
+                    "Target_SPG": 50,
+                }
+            ]
+        )
+
+        ranking, _ = reportspg._build_spg_weekly_leaderboard(
+            sales, shifts, scheduled_days, [week_end]
+        )
+
+        self.assertEqual(ranking["Nama_SPG"].tolist(), ["Ayu"])
+        self.assertEqual(ranking.iloc[0]["Pencapaian_Target_Persen"], 0)
+        self.assertEqual(ranking.iloc[0]["Rata2_Bungkus_Per_Minggu"], 0)
+
     def test_rank_priority_is_target_then_weekly_sales_then_consumers(self):
         first_week = date(2026, 1, 9)
         second_week = date(2026, 1, 16)
