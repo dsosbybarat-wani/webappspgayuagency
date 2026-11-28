@@ -123,26 +123,15 @@ def resolve_team_allowed_brands(
 ) -> list[str]:
     """
     Menentukan daftar brand yang boleh dibawa oleh `team_name`:
-    1. Jika `prefer_keyword_match=True` dan nama team mengandung kata kunci varian
-       (mis. Matcha, Super, Apel, Aksara), langsung filter brand yang mengandung kata kunci tsb.
-    2. Jika ada konfigurasi manual di `master_team_brand.json` untuk team tsb, gunakan daftar tsb.
-    3. Fallback ke seluruh brand aktif agar dropdown SPG tidak pernah kosong.
+    1. Gunakan alokasi manual di `master_team_brand.json` jika tersedia.
+    2. Jika belum ada, cocokkan nama team dengan kata kunci brand saat diminta.
+    3. Fallback ke seluruh brand aktif agar dropdown tidak pernah kosong.
     """
     brands_pool = load_active_brands() if all_brands is None else [
         str(b).strip() for b in all_brands if str(b).strip()
     ]
     if not brands_pool:
         return []
-
-    keywords = extract_team_brand_keywords(team_name)
-    if prefer_keyword_match and keywords:
-        keyword_matched = [
-            brand
-            for brand in brands_pool
-            if any(kw in brand.casefold() for kw in keywords)
-        ]
-        if keyword_matched:
-            return keyword_matched
 
     allocations = (
         _read_json_safe(TEAM_BRANDS_FILE, {})
@@ -174,6 +163,16 @@ def resolve_team_allowed_brands(
                 ]
                 if resolved:
                     return resolved
+
+    keywords = extract_team_brand_keywords(team_name)
+    if prefer_keyword_match and keywords:
+        keyword_matched = [
+            brand
+            for brand in brands_pool
+            if any(kw in brand.casefold() for kw in keywords)
+        ]
+        if keyword_matched:
+            return keyword_matched
 
     return match_brands_by_team_name(team_name, brands_pool)
 

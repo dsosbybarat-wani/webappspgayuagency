@@ -28,6 +28,24 @@ class ScheduleOptionTests(unittest.TestCase):
         self.assertEqual(super_team, ["D.Super 12", "D.Super Kretek"])
         self.assertEqual(apel_team, ["D.76 Apel", "D.76 Apel Royal"])
 
+    def test_manual_team_allocation_includes_new_brand_over_keyword_match(self):
+        brands = ["D.Super 12", "Brand Baru"]
+        team_allocations = {"Team Super AA 1": ["Brand Baru"]}
+
+        with patch(
+            "schedule_entry.read_json",
+            side_effect=lambda path, fallback: (
+                brands
+                if path == "master_brand_rokok.json"
+                else team_allocations
+                if path == "master_team_brand.json"
+                else {}
+            ),
+        ):
+            allowed_brands = brands_for_team("Team Super AA 1")
+
+        self.assertEqual(allowed_brands, ["Brand Baru"])
+
     @patch(
         "schedule_entry.load_master_akses",
         return_value={"supervisi_pins": {"Maya": "1234", "Rina": "5678"}},

@@ -4327,7 +4327,7 @@ def render_admin_team_brands():
     )
 
     current_assigned_brands = team_brands_dict.get(selected_team_config, [])
-    team_brand_options = match_brands_by_team_name(selected_team_config, all_available_brands)
+    team_brand_options = list(all_available_brands)
     valid_defaults = [b for b in current_assigned_brands if b in team_brand_options]
 
     with st.form(key=f"form_config_{selected_team_config}"):
