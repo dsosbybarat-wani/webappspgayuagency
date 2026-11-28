@@ -50,6 +50,7 @@ class SpgLeaderboardTests(unittest.TestCase):
         self.assertEqual(ranking["Nama_SPG"].tolist(), ["Ayu"])
         self.assertEqual(ranking.iloc[0]["Pencapaian_Target_Persen"], 0)
         self.assertEqual(ranking.iloc[0]["Rata2_Bungkus_Per_Minggu"], 0)
+        self.assertEqual(ranking.iloc[0]["Rata2_Pencapaian_Harian"], 0)
 
     def test_rank_priority_is_target_then_weekly_sales_then_consumers(self):
         first_week = date(2026, 1, 9)
@@ -145,6 +146,7 @@ class SpgLeaderboardTests(unittest.TestCase):
         self.assertEqual(ayu["Minggu_Berjadwal"], 2)
         self.assertEqual(ayu["Rata2_Bungkus_Per_Minggu"], 45)
         self.assertEqual(ayu["Rata2_Konsumen_Per_Minggu"], 5)
+        self.assertEqual(ayu["Rata2_Pencapaian_Harian"], 45)
         self.assertEqual(ayu["Rata2_Omset_Rp_Per_Minggu"], 50_000_000)
 
     def test_shift_count_deduplicates_same_spg_and_date_across_sectors(self):

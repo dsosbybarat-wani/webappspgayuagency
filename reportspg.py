@@ -10,6 +10,7 @@ import threading
 import uuid
 from datetime import date, datetime, timedelta
 from functools import lru_cache
+from html import escape
 from io import BytesIO
 from textwrap import dedent
 
@@ -3760,11 +3761,48 @@ def _build_spg_weekly_leaderboard(sales, shifts, scheduled_days, selected_weeks)
             Konsumen_Beli=("Nama_Konsumen", "count"),
         )
     )
+    daily_sales = period_sales.groupby(
+        ["SPG_Key", "Tanggal"], as_index=False
+    ).agg(Omset_Bungkus_Harian=("Jumlah_Bungkus", "sum"))
+    daily_performance = (
+        selected_days[
+            ["SPG_Key", "Tanggal", "Target_SPG"]
+        ].drop_duplicates(["SPG_Key", "Tanggal"])
+        .merge(daily_sales, on=["SPG_Key", "Tanggal"], how="left")
+    )
+    daily_performance["Omset_Bungkus_Harian"] = (
+        daily_performance["Omset_Bungkus_Harian"].fillna(0)
+    )
+    daily_performance["Pencapaian_Harian_Persen"] = (
+        daily_performance["Omset_Bungkus_Harian"]
+        .div(
+            daily_performance["Target_SPG"].where(
+                daily_performance["Target_SPG"] > 0
+            )
+        )
+        .mul(100)
+        .fillna(0)
+    )
+    average_daily_achievement = daily_performance.groupby(
+        "SPG_Key", as_index=False
+    ).agg(
+        Rata2_Pencapaian_Harian=(
+            "Pencapaian_Harian_Persen",
+            "mean",
+        )
+    )
     performance = (
         scheduled_weeks.merge(scheduled_targets, on="SPG_Key", how="left")
         .merge(sales_totals, on="SPG_Key", how="left")
+        .merge(average_daily_achievement, on="SPG_Key", how="left")
     )
-    for column in ("Target_SPG", "Omset_Bungkus", "Omset_Rp", "Konsumen_Beli"):
+    for column in (
+        "Target_SPG",
+        "Omset_Bungkus",
+        "Omset_Rp",
+        "Konsumen_Beli",
+        "Rata2_Pencapaian_Harian",
+    ):
         performance[column] = performance[column].fillna(0)
     performance["Pencapaian_Target_Persen"] = (
         performance["Omset_Bungkus"]
@@ -3795,12 +3833,114 @@ def _build_spg_weekly_leaderboard(sales, shifts, scheduled_days, selected_weeks)
     return ranking, weekly_shifts
 
 
+def _render_spg_leaderboard_podium(ranking):
+    st.markdown(
+        """
+        <style>
+        .spg-podium-card {
+            min-height: 218px;
+            padding: 1rem;
+            border: 1px solid;
+            border-radius: 17px;
+            box-shadow: 0 8px 20px rgba(22, 34, 51, 0.07);
+        }
+        .spg-podium-card.rank-1 {
+            border-color: #d7bd55;
+            background: linear-gradient(145deg, #fffbea, #fff3c9);
+        }
+        .spg-podium-card.rank-2 {
+            border-color: #c8d0dc;
+            background: linear-gradient(145deg, #fbfcfe, #edf1f7);
+        }
+        .spg-podium-card.rank-3 {
+            border-color: #e2a06b;
+            background: linear-gradient(145deg, #fff8f1, #ffead8);
+        }
+        .spg-podium-badge {
+            display: inline-block;
+            margin-bottom: 0.65rem;
+            padding: 0.22rem 0.62rem;
+            border-radius: 999px;
+            background: #182033;
+            color: #fff;
+            font-size: 0.7rem;
+            font-weight: 750;
+        }
+        .spg-podium-name {
+            margin: 0 0 0.8rem;
+            color: #172033;
+            font-size: 1rem;
+            font-weight: 750;
+            overflow-wrap: anywhere;
+        }
+        .spg-podium-metrics {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.7rem 0.8rem;
+        }
+        .spg-podium-metric span {
+            display: block;
+            color: #667085;
+            font-size: 0.7rem;
+            line-height: 1.25;
+        }
+        .spg-podium-metric strong {
+            display: block;
+            margin-top: 0.2rem;
+            color: #101828;
+            font-size: 0.94rem;
+        }
+        .spg-podium-metric:last-child {
+            grid-column: 1 / -1;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    medals = ["🥇", "🥈", "🥉"]
+    columns = st.columns(3)
+    for position, column in enumerate(columns):
+        if position >= len(ranking):
+            continue
+        entry = ranking.iloc[position]
+        name = escape(str(entry["Nama_SPG"]))
+        metrics = [
+            (
+                "Rata-rata Bungkus/Minggu",
+                format_indonesian_number(entry["Rata2_Bungkus_Per_Minggu"]),
+            ),
+            (
+                "Rata-rata Konsumen Beli/Minggu",
+                format_indonesian_number(entry["Rata2_Konsumen_Per_Minggu"]),
+            ),
+            (
+                "Rata-rata Pencapaian Harian",
+                f"{format_indonesian_number(entry['Rata2_Pencapaian_Harian'])}%",
+            ),
+        ]
+        metric_markup = "".join(
+            "<div class='spg-podium-metric'>"
+            f"<span>{label}</span><strong>{value}</strong></div>"
+            for label, value in metrics
+        )
+        card = (
+            f"<div class='spg-podium-card rank-{position + 1}'>"
+            f"<div class='spg-podium-badge'>{medals[position]} JUARA {position + 1}</div>"
+            f"<div class='spg-podium-name'>{name}</div>"
+            f"<div class='spg-podium-metrics'>{metric_markup}</div>"
+            "</div>"
+        )
+        with column:
+            st.markdown(card, unsafe_allow_html=True)
+
+
 def render_admin_spg_leaderboard():
     st.markdown("## 🏆 Leaderboard SPG")
     st.caption(
         "Peringkat berurutan menurut % pencapaian (bungkus terjual ÷ total target "
         "merek pada tanggal terjadwal), rata-rata bungkus/minggu, lalu konsumen/minggu. "
-        "Rata-rata dibagi jumlah minggu terjadwal; rupiah hanya informasi."
+        "Angka di kartu menampilkan rata-rata bungkus/minggu, konsumen/minggu, "
+        "dan pencapaian target harian."
     )
 
     sales = load_database()
@@ -3870,44 +4010,42 @@ def render_admin_spg_leaderboard():
     if ranking.empty:
         st.info("Tidak ada jadwal shift SPG pada minggu yang dipilih.")
     else:
-        st.markdown(
-            "### Peringkat: Pencapaian Target → Bungkus/Minggu → Konsumen/Minggu"
-        )
-        leaderboard_display = ranking[
-            [
-                "Peringkat",
-                "Nama_SPG",
-                "Pencapaian_Target_Persen",
+        st.markdown("### 🏆 Peringkat SPG")
+        _render_spg_leaderboard_podium(ranking)
+
+        st.markdown("### Rata-rata Tertinggi")
+        summary_metrics = [
+            (
+                "Rata-rata Bungkus/Minggu",
                 "Rata2_Bungkus_Per_Minggu",
-                "Rata2_Konsumen_Per_Minggu",
-                "Rata2_Omset_Rp_Per_Minggu",
-                "Minggu_Berjadwal",
-            ]
-        ].rename(
-            columns={
-                "Nama_SPG": "Nama SPG",
-                "Pencapaian_Target_Persen": "Pencapaian Target (%)",
-                "Rata2_Bungkus_Per_Minggu": "Rata-rata Bungkus/Minggu",
-                "Rata2_Konsumen_Per_Minggu": "Rata-rata Konsumen/Minggu",
-                "Rata2_Omset_Rp_Per_Minggu": "Rata-rata Omset Rp/Minggu",
-                "Minggu_Berjadwal": "Minggu Terjadwal",
-            }
-        )
-        st.dataframe(
-            format_sales_table(
-                leaderboard_display,
-                columns=[
-                    "Peringkat",
-                    "Pencapaian Target (%)",
-                    "Rata-rata Bungkus/Minggu",
-                    "Rata-rata Konsumen/Minggu",
-                    "Rata-rata Omset Rp/Minggu",
-                    "Minggu Terjadwal",
-                ],
+                False,
             ),
-            use_container_width=True,
-            hide_index=True,
-        )
+            (
+                "Rata-rata Konsumen Beli/Minggu",
+                "Rata2_Konsumen_Per_Minggu",
+                False,
+            ),
+            (
+                "Rata-rata Pencapaian Harian",
+                "Rata2_Pencapaian_Harian",
+                True,
+            ),
+        ]
+        summary_columns = st.columns(3)
+        for column, (label, metric, is_percentage) in zip(
+            summary_columns, summary_metrics
+        ):
+            leader = ranking.loc[ranking[metric].idxmax()]
+            value = format_indonesian_number(leader[metric])
+            if is_percentage:
+                value = f"{value}%"
+            card_content = (
+                f"<div><div class='card-value'>{value}</div>"
+                f"<div class='card-subtext'>👑 {escape(str(leader['Nama_SPG']))}"
+                "</div></div>"
+            )
+            with column:
+                render_dashboard_card(card_content, label)
 
     st.markdown("### Jumlah Shift SPG per Minggu")
     st.caption(
