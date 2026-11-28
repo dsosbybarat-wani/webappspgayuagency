@@ -3611,6 +3611,51 @@ def render_admin_schedule():
     render_schedule_entry()
     st.stop()
 
+
+def render_admin_today_schedule():
+    today = (datetime.utcnow() + timedelta(hours=7)).date()
+    st.markdown("## 📅 Jadwal Hari Ini")
+    st.caption(f"Jadwal team dan detail penugasan untuk {today.strftime('%d-%m-%Y')}.")
+
+    slots = get_scheduled_slots_for_date(today)
+    if not slots:
+        st.info("Tidak ada jadwal team yang tercatat untuk hari ini.")
+    else:
+        schedule_rows = []
+        for slot in slots:
+            personnel = get_scheduled_personnel_for_team(
+                slot["team"],
+                today,
+                selected_kecamatan=slot["kecamatan"],
+            )
+            schedule_rows.append(
+                {
+                    "Kota": slot["kota"],
+                    "Kecamatan": slot["kecamatan"],
+                    "Team": slot["team"],
+                    "Supervisi": ", ".join(personnel["supervisi"]) or "Belum diatur",
+                    "SPG 1": ", ".join(personnel["spg_1"]) or "Belum diatur",
+                    "SPG 2": ", ".join(personnel["spg_2"]) or "Belum diatur",
+                    "Kendaraan": ", ".join(personnel["vehicles"]) or "Belum diatur",
+                    "Brand": ", ".join(personnel["brands"]) or "Belum diatur",
+                }
+            )
+
+        st.caption(
+            f"{len(schedule_rows)} penugasan wilayah dari "
+            f"{len({row['Team'] for row in schedule_rows})} team."
+        )
+        st.dataframe(
+            pd.DataFrame(schedule_rows),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    if st.button("⬅️ Kembali ke Dashboard", key="btn_back_admin_today"):
+        st.session_state["admin_view"] = "Dashboard"
+        st.rerun()
+    st.stop()
+
 # Source: pages/admin/sidebar.py
 def render_admin_sidebar():
     with st.sidebar:
@@ -3637,8 +3682,8 @@ def render_admin_sidebar():
             if st.button("🏠 Dashboard Utama", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Dashboard" else "secondary"):
                 st.session_state["admin_view"] = "Dashboard"
                 st.rerun()
-            if st.button("📅 Entry & Jadwal SPG", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Master_Jadwal_Excel" else "secondary"):
-                st.session_state["admin_view"] = "Master_Jadwal_Excel"
+            if st.button("📅 Hari Ini", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Hari_Ini" else "secondary"):
+                st.session_state["admin_view"] = "Hari_Ini"
                 st.rerun()
             if st.button("📈 Analitik Lapangan", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Analitik" else "secondary"):
                 st.session_state["admin_view"] = "Analitik"
@@ -3646,13 +3691,6 @@ def render_admin_sidebar():
             if st.button("🗺️ Peta Rute & Poligon", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Peta_Rute" else "secondary"):
                 st.session_state["admin_view"] = "Peta_Rute"
                 st.rerun()
-            if st.button("🧾 Edit & Hapus Laporan", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Master_Laporan" else "secondary"):
-                st.session_state["admin_view"] = "Master_Laporan"
-                st.rerun()
-            if st.button("🛠️ SQL Editor Supabase", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Supabase_SQL" else "secondary"):
-                st.session_state["admin_view"] = "Supabase_SQL"
-                st.rerun()
-
             st.markdown("##### ⚙️ :red[Master Data]")
             if st.button("🔑 PIN & Hak Akses User", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Master_Akses" else "secondary"):
                 st.session_state["admin_view"] = "Master_Akses"
@@ -6485,6 +6523,7 @@ def run_app():
 
 ADMIN_PAGES = {
     'Master_Akses': render_admin_access,
+    'Hari_Ini': render_admin_today_schedule,
     'Pengaturan_Geotag': render_admin_geotag,
     'Master_Nama_Team': render_admin_team_names,
     'Master_Plat': render_admin_vehicles,

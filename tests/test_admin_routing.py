@@ -32,6 +32,20 @@ class AdminRoutingTests(unittest.TestCase):
         self.assertIn("Kata Sandi Admin", input_labels)
         self.assertFalse(app.exception)
 
+    def test_today_schedule_menu_shows_today_assignments_page(self):
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "reportspg.py"))
+        app.query_params["page"] = "admin"
+        app.session_state["admin_logged_in"] = True
+        app.session_state["admin_view"] = "Dashboard"
+
+        app.run()
+        today_button = next(button for button in app.button if button.label == "📅 Hari Ini")
+        today_button.click()
+        app.run()
+
+        self.assertIn("Jadwal Hari Ini", [element.value for element in app.markdown])
+        self.assertFalse(app.exception)
+
 
 if __name__ == "__main__":
     unittest.main()
