@@ -2,7 +2,7 @@ import unittest
 
 from shapely.geometry import Point
 
-from geo.loader import is_point_within_city
+from reportspg import is_point_within_city
 
 
 class CityGeofenceTests(unittest.TestCase):

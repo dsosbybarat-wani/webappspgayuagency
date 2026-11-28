@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from core.supabase_sync import (
+from reportspg import (
     enqueue_supabase_entry,
     flush_supabase_entry_queue,
     pending_supabase_entry_count,
@@ -31,10 +31,10 @@ class SupabaseEntrySyncTests(unittest.TestCase):
             self.assertEqual([entry["id"] for entry in queue], [first_id, second_id])
 
     @patch(
-        "core.supabase_sync.get_supabase_config",
+        "reportspg.get_supabase_config",
         return_value=("https://example.supabase.co", "secret"),
     )
-    @patch("core.supabase_sync.requests.post")
+    @patch("reportspg.requests.post")
     def test_failed_delivery_keeps_entry_queued_and_retry_deduplicates(
         self, post, _get_supabase_config
     ):

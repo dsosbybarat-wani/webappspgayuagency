@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from core.supabase_sql import execute_supabase_sql, split_sql_statements
+from reportspg import execute_supabase_sql, split_sql_statements
 
 
 class SupabaseSqlTests(unittest.TestCase):
@@ -19,7 +19,7 @@ class SupabaseSqlTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             split_sql_statements(" -- nothing to run\n ; ")
 
-    @patch("core.supabase_sql.get_supabase_database_url", return_value="postgresql://test")
+    @patch("reportspg.get_supabase_database_url", return_value="postgresql://test")
     @patch("psycopg.connect")
     def test_executes_query_and_returns_rows(self, connect, _get_database_url):
         connection = MagicMock()

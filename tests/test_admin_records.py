@@ -2,7 +2,7 @@ import unittest
 
 import pandas as pd
 
-from pages.admin.records import (
+from reportspg import (
     _apply_record_edit,
     _delete_record,
     _row_snapshot,

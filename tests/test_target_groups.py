@@ -1,6 +1,6 @@
 import unittest
 
-from domain.target import clean_brand_target_name, get_target_for_brand
+from reportspg import clean_brand_target_name, get_target_for_brand
 
 
 class TargetGroupTests(unittest.TestCase):

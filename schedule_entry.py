@@ -1,24 +1,657 @@
-from team_brand_sync import (
-    resolve_team_allowed_brands,
-    sync_masters_from_schedule_upload,
-)
-from config.constants import DEFAULT_SPGS, JADWAL_SPG_FILE, MASTER_SPG_FILE
-from core.auth import load_master_akses
-from domain.schedule import get_schedule_team_names
-
+import hashlib
+import hmac
 import json
-import re
-from datetime import date, timedelta
-from io import BytesIO
 import os
+import re
+import tempfile
+from datetime import date, datetime, timedelta
+from io import BytesIO
 
 import openpyxl
 import pandas as pd
 import streamlit as st
 
-from core.storage import write_dataframe_atomic, write_json_atomic
+from team_brand_sync import resolve_team_allowed_brands, sync_masters_from_schedule_upload
+
+# Source: config/constants.py
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzk6tqiNonaArNjJt7X0IIhja_D7elgGLkNPE90xmDtvdHwNeq4VhZJQfUU2OE_jiA/exec"
+
+DB_FILE = "rekap_laporan_spg.csv"
+DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
+SUPABASE_ENTRY_QUEUE_FILE = "supabase_entry_sync_queue.json"
+MASTER_BRAND_FILE = "master_brand_rokok.json"
+MASTER_TARGET_FILE = "master_target_brand.json"
+MASTER_HARGA_FILE = "master_harga_konsumen.json"
+STOK_SUPERVISI_FILE = "stok_rokok_supervisi.json"
+MASTER_AKSES_FILE = "master_akses_user.json"
+MASTER_LOKASI_FILE = "Master WarkopLKK.xlsx"
+MASTER_SPG_FILE = "master_nama_spg.json"
+MASTER_TEAM_BRAND_FILE = "master_team_brand.json"
+MASTER_PLAT_FILE = "master_plat_kendaraan.json"
+MASTER_TEAM_NAME_FILE = "master_nama_team.json"
+JADWAL_SPG_FILE = "Jadwal SPG 1.1.xlsx"
+LOCKED_LKK_POINT_FILE = "titik_lkk_aktif_team.json"
+WARKOP_VISIT_STATUS_FILE = "status_warkop_kunjungan.json"
+GEOJSON_INDEX_FILE = os.path.join("geojson_by_kecamatan", "_index.json")
+
+DEFAULT_SUPERVISI_PIN = "1122"
+DEFAULT_SPG_PIN = "2233"
+
+DEFAULT_HARGA_KONSUMEN = {
+    "Black Matcha K12": 22000,
+    "D.Super 12": 24000,
+    "D.Super Kretek": 16000,
+    "D.76 Apel Royal": 18000,
+    "D.76 Apel": 16000,
+    "Djarum 76 Aksara": 16000,
+    "Black Matcha Siro": 23000,
+    "Black Matcha Kuro": 23000,
+}
+
+EXPECTED_COLUMNS = [
+    "Waktu",
+    "Promotor",
+    "Plat_Mobil",
+    "Nama_SPG",
+    "Kota_Kab",
+    "Kecamatan",
+    "Warkop_LKK",
+    "Alamat_Warkop",
+    "Brand_Rokok",
+    "Nama_Konsumen",
+    "Gender",
+    "Range_Umur",
+    "No_HP",
+    "Instagram",
+    "Jumlah_Bungkus",
+    "Rokok_Asal_BUMO",
+    "Latitude",
+    "Longitude",
+]
+
+EXPECTED_SUPERVISI_COLUMNS = [
+    "Waktu",
+    "Promotor",
+    "Plat_Mobil",
+    "Kota_Kab",
+    "Kecamatan",
+    "Warkop_LKK",
+    "Alamat_Warkop",
+    "Jumlah_Kontak_Manual",
+]
+
+VISIT_STATUS_WAJIB = "Wajib Kunjung"
+VISIT_STATUS_TIDAK_WAJIB = "Opsional"
+VISIT_STATUS_OPTIONS = [VISIT_STATUS_WAJIB, VISIT_STATUS_TIDAK_WAJIB]
+
+KECAMATAN_BY_KOTA = {
+    "Surabaya": [
+        "Asem Rowo", "Benowo", "Bubutan", "Dukuh Pakis", "Genteng",
+        "Karang Pilang", "Krembangan", "Lakarsantri", "Pabean Cantian",
+        "Pakal", "Sambikerep", "Sawahan", "Sukomanunggal", "Tandes",
+        "Tegalsari", "Wiyung",
+    ],
+    "Gresik": [
+        "Balongpanggang", "Benjeng", "Bungah", "Cerme", "Driyorejo",
+        "Duduksampeyan", "Dukun", "Gresik", "Kebomas", "Kedamean",
+        "Manyar", "Menganti", "Panceng", "Sangkapura", "Sidayu",
+        "Tambak", "Ujungpangkah", "Wringinanom",
+    ],
+}
+
+DEFAULT_BRANDS = [
+    "D.Super 12",
+    "D.Super Kretek",
+    "D.76 Apel",
+    "D.76 Apel Royal",
+    "Black Matcha K12",
+    "Djarum 76 Aksara",
+    "Black Matcha Siro",
+    "Black Matcha Kuro",
+]
+DEFAULT_SPGS = ["Nanda"]
+DEFAULT_PLATS = ["L 1234 ABC"]
+
+DEFAULT_TARGET_RULES = {
+    "Black Matcha K12": {"target_spg": 40, "target_team": 80, "group": "Black_Matcha"},
+    "D.Super 12": {"target_spg": 40, "target_team": 80, "group": "D_Super"},
+    "D.Super Kretek": {"target_spg": 40, "target_team": 80, "group": "D_Super"},
+    "D.76 Apel Royal": {"target_spg": 40, "target_team": 80, "group": "D_76_Apel"},
+    "D.76 Apel": {"target_spg": 30, "target_team": 60, "group": "D_76_Apel"},
+    "Djarum 76 Aksara": {"target_spg": 30, "target_team": 60},
+    "Black Matcha Siro": {"target_spg": 40, "target_team": 80, "group": "Black_Matcha"},
+    "Black Matcha Kuro": {"target_spg": 40, "target_team": 80, "group": "Black_Matcha"},
+}
+
+TARGET_GROUP_LABELS = {
+    "D_Super": "D. Super (Gabungan)",
+    "D_76_Apel": "D.76 Apel & Apel Royal (Gabungan)",
+    "Black_Matcha": "Black Matcha (Gabungan)",
+    "Black_Siro_Kuro": "Black Matcha (Gabungan)",
+}
+TARGET_GROUP_OPTIONS = {
+    "": "Tidak digabungkan",
+    "D_Super": TARGET_GROUP_LABELS["D_Super"],
+    "D_76_Apel": TARGET_GROUP_LABELS["D_76_Apel"],
+    "Black_Matcha": TARGET_GROUP_LABELS["Black_Matcha"],
+}
+
+# Source: core/storage.py
+def _file_mtime(path: str) -> int:
+    return os.stat(path).st_mtime_ns if os.path.exists(path) else 0
 
 
+def _write_atomically(path: str, writer) -> None:
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    descriptor, temporary_path = tempfile.mkstemp(
+        dir=directory,
+        prefix=f".{os.path.basename(path)}.",
+        suffix=os.path.splitext(path)[1] or ".tmp",
+    )
+    os.close(descriptor)
+    try:
+        writer(temporary_path)
+        os.replace(temporary_path, path)
+    finally:
+        if os.path.exists(temporary_path):
+            os.remove(temporary_path)
+
+
+def write_json_atomic(path: str, data) -> None:
+    def write(temporary_path):
+        with open(temporary_path, "w", encoding="utf-8") as file:
+            json.dump(data, file, ensure_ascii=False, indent=2)
+
+    _write_atomically(path, write)
+
+
+def write_dataframe_atomic(df: pd.DataFrame, path: str) -> None:
+    extension = os.path.splitext(path)[1].lower()
+    if extension == ".csv":
+        writer = lambda temporary_path: df.to_csv(temporary_path, index=False)
+    elif extension == ".xlsx":
+        writer = lambda temporary_path: df.to_excel(temporary_path, index=False)
+    else:
+        raise ValueError(f"Format file tidak didukung untuk penulisan atomik: {extension}")
+    _write_atomically(path, writer)
+
+
+@st.cache_data(show_spinner=False)
+def _cached_read_csv(path: str, mtime: int) -> pd.DataFrame:
+    return pd.read_csv(path)
+
+
+@st.cache_data(show_spinner=False)
+def _cached_read_excel(path: str, mtime: int) -> pd.DataFrame:
+    df = pd.read_excel(path)
+    df.columns = [str(column).strip() for column in df.columns]
+    return df
+
+
+@st.cache_data(show_spinner=False)
+def _cached_read_json(path: str, mtime: int):
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as file:
+            raw_text = file.read().strip()
+        if not raw_text:
+            return None
+        return json.loads(raw_text)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _read_json_safe(path: str) -> dict | list | None:
+    return _cached_read_json(path, _file_mtime(path))
+
+
+@st.cache_data(show_spinner=False)
+def _cached_load_db_transformed(path: str, mtime: int) -> pd.DataFrame:
+    df = pd.read_csv(path)
+    if "Usia" in df.columns and "Range_Umur" not in df.columns:
+        df = df.rename(columns={"Usia": "Range_Umur"})
+    for column in EXPECTED_COLUMNS:
+        if column not in df.columns:
+            df[column] = "-"
+    return df[EXPECTED_COLUMNS]
+
+
+def load_database():
+    if os.path.exists(DB_FILE):
+        try:
+            return _cached_load_db_transformed(DB_FILE, _file_mtime(DB_FILE)).copy()
+        except Exception:
+            return pd.DataFrame(columns=EXPECTED_COLUMNS)
+    return pd.DataFrame(columns=EXPECTED_COLUMNS)
+
+
+def save_database(df):
+    write_dataframe_atomic(df, DB_FILE)
+
+
+@st.cache_data(show_spinner=False)
+def _cached_load_sup_transformed(path: str, mtime: int) -> pd.DataFrame:
+    df = pd.read_csv(path)
+    for column in EXPECTED_SUPERVISI_COLUMNS:
+        if column not in df.columns:
+            df[column] = "-"
+    return df[EXPECTED_SUPERVISI_COLUMNS]
+
+
+def load_supervisi_database():
+    if os.path.exists(DB_SUPERVISI_KONTAK_FILE):
+        try:
+            return _cached_load_sup_transformed(
+                DB_SUPERVISI_KONTAK_FILE,
+                _file_mtime(DB_SUPERVISI_KONTAK_FILE),
+            ).copy()
+        except Exception:
+            return pd.DataFrame(columns=EXPECTED_SUPERVISI_COLUMNS)
+    return pd.DataFrame(columns=EXPECTED_SUPERVISI_COLUMNS)
+
+
+def save_supervisi_database(df):
+    write_dataframe_atomic(df, DB_SUPERVISI_KONTAK_FILE)
+
+
+def load_master_lokasi_excel():
+    if os.path.exists(MASTER_LOKASI_FILE):
+        try:
+            return _cached_read_excel(MASTER_LOKASI_FILE, _file_mtime(MASTER_LOKASI_FILE)).copy()
+        except Exception as exc:
+            st.error(f"Gagal membaca file Excel {MASTER_LOKASI_FILE}: {exc}")
+            return pd.DataFrame(columns=["Kota", "Kecamatan", "Nama Warkop / LKK", "Alamat Warkop / LKK"])
+    return pd.DataFrame(
+        columns=["Kota", "Kecamatan", "Nama Warkop / LKK", "Alamat Warkop / LKK"],
+        data=[
+            ["Surabaya", "Kecamatan Default", "Warkop Cak No", "-"],
+            ["Surabaya", "Kecamatan Default", "Warkop Pitoe", "-"],
+        ],
+    )
+
+
+def save_master_lokasi_excel(df_excel):
+    try:
+        write_dataframe_atomic(df_excel, MASTER_LOKASI_FILE)
+        return True
+    except Exception as exc:
+        st.error(f"Gagal menyimpan file Excel: {exc}")
+        return False
+
+# Source: core/auth.py
+def _hash_pin(pin_plain: str) -> str:
+    return hashlib.sha256(str(pin_plain or "").strip().encode("utf-8")).hexdigest()
+
+
+def load_master_akses() -> dict:
+    """Load PIN/access settings by role and person."""
+    data = _read_json_safe(MASTER_AKSES_FILE)
+    base = {
+        "supervisi_default_pin": DEFAULT_SUPERVISI_PIN,
+        "spg_default_pin": DEFAULT_SPG_PIN,
+        "require_spg_pin": False,
+        "supervisi_pins": {},
+        "spg_pins": {},
+    }
+    if isinstance(data, dict):
+        base["supervisi_default_pin"] = str(data.get("supervisi_default_pin") or DEFAULT_SUPERVISI_PIN).strip()
+        base["spg_default_pin"] = str(data.get("spg_default_pin") or DEFAULT_SPG_PIN).strip()
+        base["require_spg_pin"] = bool(data.get("require_spg_pin", False))
+        if isinstance(data.get("supervisi_pins"), dict):
+            base["supervisi_pins"] = {
+                str(key).strip(): str(value).strip()
+                for key, value in data["supervisi_pins"].items()
+                if str(key).strip() and str(value).strip()
+            }
+        if isinstance(data.get("spg_pins"), dict):
+            base["spg_pins"] = {
+                str(key).strip(): str(value).strip()
+                for key, value in data["spg_pins"].items()
+                if str(key).strip() and str(value).strip()
+            }
+    return base
+
+
+def save_master_akses(akses_cfg: dict) -> bool:
+    payload = {
+        "supervisi_default_pin": str(akses_cfg.get("supervisi_default_pin") or DEFAULT_SUPERVISI_PIN).strip(),
+        "spg_default_pin": str(akses_cfg.get("spg_default_pin") or DEFAULT_SPG_PIN).strip(),
+        "require_spg_pin": bool(akses_cfg.get("require_spg_pin", False)),
+        "supervisi_pins": {
+            str(key).strip(): str(value).strip()
+            for key, value in (akses_cfg.get("supervisi_pins") or {}).items()
+            if str(key).strip() and str(value).strip()
+        },
+        "spg_pins": {
+            str(key).strip(): str(value).strip()
+            for key, value in (akses_cfg.get("spg_pins") or {}).items()
+            if str(key).strip() and str(value).strip()
+        },
+    }
+    write_json_atomic(MASTER_AKSES_FILE, payload)
+    return True
+
+
+def verify_user_pin(role: str, person_name: str, entered_pin: str, akses_cfg: dict | None = None) -> bool:
+    cfg = akses_cfg if isinstance(akses_cfg, dict) else load_master_akses()
+    pin_in = str(entered_pin or "").strip()
+    if not pin_in:
+        return False
+
+    role_norm = str(role or "").strip().casefold()
+    person_key = str(person_name or "").strip().casefold()
+
+    if role_norm == "supervisi":
+        expected = cfg.get("supervisi_default_pin", DEFAULT_SUPERVISI_PIN)
+        for key, value in cfg.get("supervisi_pins", {}).items():
+            if str(key).strip().casefold() == person_key and str(value).strip():
+                expected = str(value).strip()
+                break
+        return hmac.compare_digest(_hash_pin(pin_in), _hash_pin(expected))
+
+    if role_norm == "spg":
+        expected = cfg.get("spg_default_pin", DEFAULT_SPG_PIN)
+        for key, value in cfg.get("spg_pins", {}).items():
+            if str(key).strip().casefold() == person_key and str(value).strip():
+                expected = str(value).strip()
+                break
+        return hmac.compare_digest(_hash_pin(pin_in), _hash_pin(expected))
+
+    return False
+
+
+def verify_admin_password(entered_password: str) -> bool:
+    try:
+        expected = st.secrets.get("ADMIN_PASSWORD")
+    except FileNotFoundError:
+        expected = None
+    expected = expected or os.environ.get("ADMIN_PASSWORD")
+    if not expected:
+        st.error("Password admin belum dikonfigurasi. Atur ADMIN_PASSWORD di Streamlit secrets atau environment.")
+        return False
+    return hmac.compare_digest(str(entered_password or ""), str(expected or ""))
+
+
+def reset_session_on_user_change():
+    st.session_state["logged_in"] = False
+    st.session_state["user_spg"] = st.session_state.get("selected_team_login", "")
+    st.session_state["nama_supervisi_aktif"] = ""
+    st.session_state["spg_terjadwal_list"] = []
+    st.session_state["sektor_terjadwal_login"] = ""
+    st.session_state["spg_authenticated_name"] = ""
+    st.session_state["show_titik_lkk_spg"] = False
+    st.session_state["draft_konsumen"] = ""
+    st.session_state["draft_nohp"] = ""
+    st.session_state["draft_ig"] = ""
+    st.session_state["draft_bungkus"] = 0
+    st.session_state["draft_bumo"] = ""
+    st.session_state["draft_brand"] = ""
+    st.session_state["draft_gender"] = "L"
+    st.session_state["draft_range_umur"] = ""
+    st.session_state["spg_form_nonce"] = st.session_state.get("spg_form_nonce", 0) + 1
+    st.session_state["sup_kontak_nonce"] = st.session_state.get("sup_kontak_nonce", 0) + 1
+
+# Source: domain/schedule.py
+def normalize_text(value):
+    if pd.isna(value):
+        return ""
+    return str(value).strip()
+
+
+def load_jadwal_spg():
+    if os.path.exists(JADWAL_SPG_FILE):
+        try:
+            return _cached_read_excel(JADWAL_SPG_FILE, _file_mtime(JADWAL_SPG_FILE)).copy()
+        except Exception as exc:
+            st.error(f"Gagal membaca file Jadwal SPG {JADWAL_SPG_FILE}: {exc}")
+            return pd.DataFrame()
+    return pd.DataFrame()
+
+
+def save_jadwal_spg(df):
+    try:
+        write_dataframe_atomic(df, JADWAL_SPG_FILE)
+        return True
+    except Exception as exc:
+        st.error(f"Gagal menyimpan file Jadwal SPG {JADWAL_SPG_FILE}: {exc}")
+        return False
+
+
+def _is_same_team_reference(team_cell, team_name):
+    normalized_cell = " ".join(normalize_text(team_cell).casefold().split())
+    normalized_team = " ".join(normalize_text(team_name).casefold().split())
+    if not normalized_cell or normalized_cell in {"nan", "none"}:
+        return False
+    if normalized_cell == "-":
+        return normalized_cell == normalized_team
+    return normalized_cell == normalized_team
+
+
+def _named_column(frame, *names):
+    normalized_names = {" ".join(name.casefold().split()) for name in names}
+    for column in frame.columns:
+        normalized_column = " ".join(str(column).strip().casefold().split())
+        if normalized_column in normalized_names:
+            return column
+    return None
+
+
+def _location_columns(frame):
+    city_column = next(
+        (column for column in frame.columns if "kota" in str(column).casefold()),
+        None,
+    )
+    district_column = next(
+        (
+            column
+            for column in frame.columns
+            if "kecamatan" in str(column).casefold()
+        ),
+        None,
+    ) or _named_column(frame, "sektor")
+    return city_column, district_column
+
+
+def _parsed_schedule_date(value):
+    parsed = pd.to_datetime(value, errors="coerce")
+    return None if pd.isna(parsed) else parsed.date()
+
+
+def get_schedule_info_for_team(team_name, target_date=None):
+    df_jadwal = load_jadwal_spg()
+    if df_jadwal.empty:
+        return False, "Tidak Ada Jadwal Team Tersebut Untuk Hari Ini", "Surabaya", [], pd.DataFrame()
+
+    city_column, district_column = _location_columns(df_jadwal)
+    if not city_column or not district_column:
+        return False, "Tidak Ada Jadwal Team Tersebut Untuk Hari Ini", "Surabaya", [], pd.DataFrame()
+
+    reference_date = target_date or (datetime.utcnow() + timedelta(hours=7)).date()
+    date_column = _named_column(df_jadwal, "tanggal")
+    team_column = _named_column(df_jadwal, "nama team", "nama tim", "team", "tim")
+
+    if date_column and team_column:
+        matched_rows = []
+        for _, row in df_jadwal.iterrows():
+            if _parsed_schedule_date(row.get(date_column)) != reference_date:
+                continue
+            if not _is_same_team_reference(row.get(team_column, ""), team_name):
+                continue
+            district = normalize_text(row.get(district_column, ""))
+            if not district:
+                continue
+            matched_row = row.to_dict()
+            matched_row.setdefault("Kota", normalize_text(row.get(city_column, "")))
+            matched_row.setdefault("Kecamatan", district)
+            matched_rows.append(matched_row)
+
+        if not matched_rows:
+            return False, "Tidak Ada Jadwal Team Tersebut Untuk Hari Ini", "Surabaya", [], pd.DataFrame()
+
+        districts = sorted({normalize_text(row.get("Kecamatan", "")) for row in matched_rows if row.get("Kecamatan")})
+        cities = [normalize_text(row.get("Kota", "")) for row in matched_rows if row.get("Kota")]
+        city = cities[0] if cities else "Surabaya"
+        return True, "", city, districts, pd.DataFrame(matched_rows)
+
+    today_column = None
+    for column in df_jadwal.columns:
+        if _parsed_schedule_date(column) == reference_date:
+            today_column = column
+            break
+
+    if not today_column:
+        return False, "Tidak Ada Jadwal Team Tersebut Untuk Hari Ini", "Surabaya", [], pd.DataFrame()
+
+    matched_rows = []
+    for _, row in df_jadwal.iterrows():
+        value = normalize_text(row.get(today_column, ""))
+        if not value or value.lower() == "nan" or value == "-":
+            continue
+        if _is_same_team_reference(value, team_name):
+            city_value = normalize_text(row.get(city_column, ""))
+            district_value = normalize_text(row.get(district_column, ""))
+            if city_value or district_value:
+                matched_rows.append({"Kota": city_value, "Kecamatan": district_value})
+
+    if not matched_rows:
+        return False, "Tidak Ada Jadwal Team Tersebut Untuk Hari Ini", "Surabaya", [], pd.DataFrame()
+
+    districts = sorted({row["Kecamatan"] for row in matched_rows if row["Kecamatan"]})
+    cities = [row["Kota"] for row in matched_rows if row["Kota"]]
+    city = cities[0] if cities else "Surabaya"
+    return True, "", city, districts, pd.DataFrame(matched_rows)
+
+
+def get_schedule_team_names() -> list[str]:
+    df_jadwal = load_jadwal_spg()
+    if df_jadwal is None or df_jadwal.empty:
+        return []
+
+    date_column = _named_column(df_jadwal, "tanggal")
+    team_column = _named_column(df_jadwal, "nama team", "nama tim", "team", "tim")
+    if date_column and team_column:
+        team_cells = df_jadwal[team_column].tolist()
+    else:
+        city_column, district_column = _location_columns(df_jadwal)
+        if not city_column or not district_column:
+            return []
+        date_columns = [
+            column
+            for column in df_jadwal.columns
+            if column not in {city_column, district_column}
+            and _parsed_schedule_date(column) is not None
+        ]
+        team_cells = df_jadwal[date_columns].to_numpy().ravel().tolist()
+
+    names = []
+    seen = set()
+    for cell in team_cells:
+        name = normalize_text(cell)
+        if not name or name.casefold() in {"nan", "none", "-"}:
+            continue
+        if name.casefold() not in seen:
+            seen.add(name.casefold())
+            names.append(name)
+    return names
+
+
+def get_scheduled_slots_for_date(target_date: date | None = None) -> list[dict]:
+    """Get schedule assignments (date, team, city, district) from the schedule workbook."""
+    df_jadwal = load_jadwal_spg()
+    if df_jadwal is None or df_jadwal.empty:
+        return []
+
+    city_column, district_column = _location_columns(df_jadwal)
+    if not city_column or not district_column:
+        return []
+
+    reference_date = target_date or (datetime.utcnow() + timedelta(hours=7)).date()
+    flat_date_column = _named_column(df_jadwal, "tanggal")
+    flat_team_column = _named_column(df_jadwal, "nama team", "nama tim", "team", "tim")
+    if flat_date_column and flat_team_column:
+        slots = []
+        seen = set()
+        for _, row in df_jadwal.iterrows():
+            parsed_date = _parsed_schedule_date(row.get(flat_date_column))
+            team_value = normalize_text(row.get(flat_team_column, ""))
+            district_value = normalize_text(row.get(district_column, ""))
+            if (
+                parsed_date is None
+                or (target_date is not None and parsed_date != reference_date)
+                or not team_value
+                or team_value.casefold() in {"nan", "none", "-"}
+                or not district_value
+            ):
+                continue
+            city_value = normalize_text(row.get(city_column, "")) or "Surabaya"
+            key = (
+                parsed_date.isoformat(),
+                team_value.casefold(),
+                city_value.casefold(),
+                district_value.casefold(),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            slots.append({
+                "tanggal": parsed_date,
+                "tanggal_str": parsed_date.strftime("%d %b %Y"),
+                "team": team_value,
+                "kota": city_value,
+                "kecamatan": district_value,
+            })
+        slots.sort(key=lambda slot: (
+            slot["tanggal"], slot["team"].casefold(), slot["kota"].casefold(), slot["kecamatan"].casefold()
+        ))
+        return slots
+
+    date_columns = []
+    for column in df_jadwal.columns:
+        if column in {city_column, district_column}:
+            continue
+        parsed_date = _parsed_schedule_date(column)
+        if parsed_date is not None:
+            date_columns.append((column, parsed_date))
+
+    if target_date is not None:
+        date_columns = [(column, parsed_date) for column, parsed_date in date_columns if parsed_date == reference_date]
+
+    slots = []
+    seen = set()
+    for _, row in df_jadwal.iterrows():
+        city_value = normalize_text(row.get(city_column, "")) or "Surabaya"
+        district_value = normalize_text(row.get(district_column, ""))
+        if not district_value:
+            continue
+        for column, parsed_date in date_columns:
+            team_value = normalize_text(row.get(column, ""))
+            if not team_value or team_value.lower() in {"nan", "none", "-"}:
+                continue
+            key = (
+                parsed_date.isoformat(),
+                team_value.casefold(),
+                city_value.casefold(),
+                district_value.casefold(),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            slots.append({
+                "tanggal": parsed_date,
+                "tanggal_str": parsed_date.strftime("%d %b %Y"),
+                "team": team_value,
+                "kota": city_value,
+                "kecamatan": district_value,
+            })
+
+    slots.sort(key=lambda slot: (
+        slot["tanggal"], slot["team"].casefold(), slot["kota"].casefold(), slot["kecamatan"].casefold()
+    ))
+    return slots
+
+# Source: schedule_entry.py
 SCHEDULE_FILE = JADWAL_SPG_FILE
 SCHEDULE_DETAIL_FILE = "jadwal_spg_detail.json"
 TEAM_NAMES_FILE = "master_nama_team.json"

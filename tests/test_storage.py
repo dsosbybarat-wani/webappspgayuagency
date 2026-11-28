@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from core.storage import (
+from reportspg import (
     _read_json_safe,
     _write_atomically,
     write_dataframe_atomic,

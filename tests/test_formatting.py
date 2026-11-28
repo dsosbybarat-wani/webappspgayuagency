@@ -2,8 +2,11 @@ import unittest
 
 import pandas as pd
 
-from domain.target import style_status_target
-from ui.components import format_indonesian_number, format_sales_table
+from reportspg import (
+    format_indonesian_number,
+    format_sales_table,
+    style_status_target,
+)
 
 
 class SalesTableFormattingTests(unittest.TestCase):
