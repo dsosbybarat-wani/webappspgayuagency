@@ -46,6 +46,22 @@ class AdminRoutingTests(unittest.TestCase):
         self.assertIn("Jadwal Hari Ini", [element.value for element in app.markdown])
         self.assertFalse(app.exception)
 
+    def test_spg_leaderboard_menu_opens_leaderboard_page(self):
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "reportspg.py"))
+        app.query_params["page"] = "admin"
+        app.session_state["admin_logged_in"] = True
+        app.session_state["admin_view"] = "Dashboard"
+
+        app.run()
+        leaderboard_button = next(
+            button for button in app.button if button.label == "🏆 Leaderboard SPG"
+        )
+        leaderboard_button.click()
+        app.run()
+
+        self.assertIn("Leaderboard SPG", [element.value for element in app.markdown])
+        self.assertFalse(app.exception)
+
 
 if __name__ == "__main__":
     unittest.main()

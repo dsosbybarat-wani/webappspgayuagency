@@ -659,7 +659,6 @@ TEAM_BRANDS_FILE = "master_team_brand.json"
 BRANDS_FILE = "master_brand_rokok.json"
 VEHICLES_FILE = "master_plat_kendaraan.json"
 CITIES = ["Surabaya", "Gresik"]
-WEEKDAYS = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
 DEFAULT_VEHICLES = ["L 1234 ABC"]
 DEFAULT_BRANDS = [
     "D.Super 12", "D.76 Apel", "D.76 Apel Royal", "Black Matcha K12",
@@ -1952,10 +1951,9 @@ def render_schedule_entry():
             team_brands_cache[t_name] = brands_for_team(t_name)
         return team_brands_cache[t_name]
 
-    tab_day, tab_week, tab_manage, tab_excel = st.tabs(
+    tab_day, tab_manage, tab_excel = st.tabs(
         [
             "➕ Tambah Hari Kerja",
-            "🗓️ Tambah Minggu Kerja",
             "✏️ Kelola Jadwal Aktif",
             "📥 Download / Upload Excel",
         ]
@@ -2026,76 +2024,6 @@ def render_schedule_entry():
                         st.success(f"Jadwal {team} tersimpan untuk {len(districts)} sektor, termasuk Supervisi, SPG & brand.")
                     st.rerun()
 
-    with tab_week:
-        st.markdown("#### Buat jadwal satu minggu")
-        st.caption("Pilih hari kerja, sektor/kecamatan, team, personel, merek, dan kendaraan.")
-        col_anchor, col_city, col_team = st.columns(3)
-        with col_anchor:
-            week_anchor = st.date_input("Tanggal dalam minggu tujuan", value=date.today(), key="new_week_anchor")
-        week_start = week_anchor - timedelta(days=week_anchor.weekday())
-        week_end = week_start + timedelta(days=6)
-        with col_city:
-            week_city = st.selectbox("Kota / Kabupaten", CITIES, key="new_week_city")
-        with col_team:
-            week_team = st.selectbox("Master Team SPG", teams, key="new_week_team")
-
-        week_spv = select_supervisor("new_week_spv")
-        week_brand_opts = _get_brands(week_team)
-        st.info(f"Periode minggu: {week_start.strftime('%d %b %Y')} – {week_end.strftime('%d %b %Y')}")
-        with st.form("form_add_schedule_week"):
-            col_w_spg1, col_w_spg2 = st.columns(2)
-            with col_w_spg1:
-                week_spg1 = st.selectbox(
-                    "Nama SPG 1",
-                    options=spg_options,
-                    format_func=lambda name: name or "Pilih SPG",
-                    key="new_week_spg1",
-                )
-            with col_w_spg2:
-                week_spg2 = st.selectbox(
-                    "Nama SPG 2",
-                    options=spg_options,
-                    format_func=lambda name: name or "Pilih SPG",
-                    key="new_week_spg2",
-                )
-
-            workdays = st.multiselect("Hari kerja", WEEKDAYS, default=WEEKDAYS[:5], key="new_week_days")
-            week_districts = st.multiselect(
-                "Sektor / Kecamatan yang dijadwalkan",
-                districts_by_city.get(week_city, []),
-                key=f"new_week_districts_{week_city}",
-            )
-            col_vehicle_week, col_brands_week = st.columns(2)
-            with col_vehicle_week:
-                week_vehicle = st.selectbox("Kendaraan / Plat Nomor", vehicles, key="new_week_vehicle")
-            with col_brands_week:
-                week_brands = st.multiselect(
-                    "Rokok yang dibawa", week_brand_opts, default=week_brand_opts,
-                    key=f"new_week_brands_{week_team}", help="Pilihan merek mengikuti alokasi pada Master Team & Brand.",
-                )
-            submit_week = st.form_submit_button("🗓️ Buat Jadwal Mingguan", type="primary")
-        if submit_week:
-            if not workdays or not week_districts:
-                st.warning("Pilih minimal satu hari kerja dan satu sektor/kecamatan.")
-            elif not week_brands:
-                st.warning("Pilih minimal satu merek rokok yang dibawa.")
-            else:
-                day_index = {label: index for index, label in enumerate(WEEKDAYS)}
-                selected_dates = [week_start + timedelta(days=day_index[label]) for label in workdays]
-                updated, conflicts = add_assignments(
-                    schedule.copy(), city_col, district_col, selected_dates, week_city, week_districts, week_team
-                )
-                if conflicts:
-                    st.error("Ada jadwal yang sudah terisi. Tidak ada perubahan yang disimpan: " + ", ".join(conflicts))
-                elif save_schedule(updated):
-                    details = store_assignment_details(
-                        details, selected_dates, week_city, week_districts, week_team, week_vehicle, week_brands,
-                        spg_1=week_spg1, spg_2=week_spg2, supervisi=week_spv,
-                    )
-                    if save_details(details):
-                        st.success(f"Berhasil membuat {len(selected_dates) * len(week_districts)} penugasan untuk {week_team}.")
-                    st.rerun()
-
     with tab_manage:
         st.markdown("#### Jadwal aktif")
         st.caption("Master team, personel Supervisi/SPG, alokasi merek, dan kendaraan ditampilkan pada setiap penugasan.")
@@ -2120,7 +2048,7 @@ def render_schedule_entry():
                 })
 
         if not entries:
-            st.info("Belum ada jadwal aktif. Gunakan tab **Tambah Hari Kerja**, **Tambah Minggu Kerja**, atau **Upload Excel**.")
+            st.info("Belum ada jadwal aktif. Gunakan tab **Tambah Hari Kerja** atau **Upload Excel**.")
         else:
             dates_by_label = {
                 entry["date"].isoformat(): entry["date"]

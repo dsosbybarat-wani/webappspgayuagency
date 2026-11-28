@@ -35,6 +35,7 @@ from schedule_entry import (
     get_scheduled_personnel_for_team,
     get_scheduled_spg_names,
     get_scheduled_vehicles,
+    load_details,
     render_today_schedule_editor,
     render_schedule_entry,
 )
@@ -3613,6 +3614,180 @@ def render_admin_schedule():
     st.stop()
 
 
+def _custom_week_ending(value):
+    parsed = pd.to_datetime(value, errors="coerce")
+    if pd.isna(parsed):
+        return None
+    work_date = parsed.date()
+    return work_date + timedelta(days=(4 - work_date.weekday()) % 7)
+
+
+def _get_spg_weekly_shift_counts():
+    shift_rows = []
+    for key, record in load_details().items():
+        if not isinstance(record, dict):
+            continue
+        date_value = record.get("tanggal") or str(key).split("|", 1)[0]
+        parsed_date = pd.to_datetime(date_value, errors="coerce")
+        if pd.isna(parsed_date):
+            continue
+        work_date = parsed_date.date()
+        week_ending = _custom_week_ending(work_date)
+        if week_ending is None:
+            continue
+        for field in ("spg_1", "spg_2"):
+            raw_name = record.get(field, "")
+            if pd.isna(raw_name):
+                continue
+            name = str(raw_name).strip()
+            if name.casefold() in {"", "-", "nan", "none"}:
+                continue
+            shift_rows.append(
+                {
+                    "SPG_Key": " ".join(name.casefold().split()),
+                    "Nama_SPG": name,
+                    "Minggu_Akhir": week_ending,
+                    "Tanggal": work_date,
+                }
+            )
+
+    if not shift_rows:
+        return pd.DataFrame(columns=["Minggu_Akhir", "Nama_SPG", "Jumlah_Shift"])
+
+    shifts = pd.DataFrame(shift_rows).drop_duplicates(
+        ["SPG_Key", "Minggu_Akhir", "Tanggal"]
+    )
+    return (
+        shifts.groupby(["Minggu_Akhir", "SPG_Key"], as_index=False)
+        .agg(
+            Nama_SPG=("Nama_SPG", "first"),
+            Jumlah_Shift=("Tanggal", "nunique"),
+        )[["Minggu_Akhir", "Nama_SPG", "Jumlah_Shift"]]
+    )
+
+
+def render_admin_spg_leaderboard():
+    st.markdown("## 🏆 Leaderboard SPG")
+    st.caption(
+        "Peringkat berdasarkan omset rupiah dan jumlah konsumen beli. "
+        "Shift dihitung dari tanggal jadwal SPG, tanpa membedakan merek."
+    )
+
+    sales = load_database()
+    if not sales.empty:
+        sales["Waktu_Dt"] = pd.to_datetime(sales["Waktu"], errors="coerce")
+        sales["Minggu_Akhir"] = sales["Waktu_Dt"].apply(_custom_week_ending)
+        sales["Nama_SPG"] = sales["Nama_SPG"].fillna("").astype(str).str.strip()
+        sales["SPG_Key"] = sales["Nama_SPG"].apply(
+            lambda name: " ".join(name.casefold().split())
+        )
+        sales["Jumlah_Bungkus"] = pd.to_numeric(
+            sales["Jumlah_Bungkus"], errors="coerce"
+        ).fillna(0)
+        harga_map = load_harga_konsumen()
+        sales["Harga_Konsumen"] = sales["Brand_Rokok"].apply(
+            lambda brand: get_harga_konsumen_brand(brand, harga_map)
+        )
+        sales["Omset_Rp"] = (
+            sales["Jumlah_Bungkus"] * sales["Harga_Konsumen"]
+        ).astype(int)
+        sales = sales[
+            sales["Minggu_Akhir"].notna()
+            & ~sales["SPG_Key"].isin({"", "-", "nan", "none"})
+        ]
+    else:
+        sales = pd.DataFrame(
+            columns=["Minggu_Akhir", "Nama_SPG", "SPG_Key", "Omset_Rp", "Nama_Konsumen"]
+        )
+
+    shifts = _get_spg_weekly_shift_counts()
+    available_weeks = set(sales["Minggu_Akhir"].dropna())
+    available_weeks.update(shifts["Minggu_Akhir"].dropna())
+    if not available_weeks:
+        st.info("Belum ada data penjualan atau jadwal SPG untuk ditampilkan.")
+        return
+
+    selected_week = st.selectbox(
+        "Periode minggu (Sabtu–Jumat)",
+        options=sorted(available_weeks, reverse=True),
+        format_func=lambda week_end: (
+            f"{(week_end - timedelta(days=6)).strftime('%d-%m-%Y')} – "
+            f"{week_end.strftime('%d-%m-%Y')}"
+        ),
+        key="admin_spg_leaderboard_week",
+    )
+    week_sales = sales[sales["Minggu_Akhir"] == selected_week]
+    if week_sales.empty:
+        st.info("Belum ada transaksi SPG pada periode ini.")
+    else:
+        performance = (
+            week_sales.groupby("SPG_Key", as_index=False)
+            .agg(
+                Nama_SPG=("Nama_SPG", "first"),
+                Omset_Rp=("Omset_Rp", "sum"),
+                Konsumen_Beli=("Nama_Konsumen", "count"),
+            )
+        )
+        revenue_ranking = performance.sort_values(
+            ["Omset_Rp", "Konsumen_Beli", "Nama_SPG"],
+            ascending=[False, False, True],
+        ).reset_index(drop=True)
+        revenue_ranking.insert(0, "Peringkat", range(1, len(revenue_ranking) + 1))
+        consumer_ranking = performance.sort_values(
+            ["Konsumen_Beli", "Omset_Rp", "Nama_SPG"],
+            ascending=[False, False, True],
+        ).reset_index(drop=True)
+        consumer_ranking.insert(0, "Peringkat", range(1, len(consumer_ranking) + 1))
+
+        revenue_col, consumer_col = st.columns(2)
+        with revenue_col:
+            st.markdown("### Berdasarkan Omset")
+            st.dataframe(
+                format_sales_table(
+                    revenue_ranking[["Peringkat", "Nama_SPG", "Omset_Rp", "Konsumen_Beli"]]
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+        with consumer_col:
+            st.markdown("### Berdasarkan Konsumen Beli")
+            st.dataframe(
+                format_sales_table(
+                    consumer_ranking[
+                        ["Peringkat", "Nama_SPG", "Konsumen_Beli", "Omset_Rp"]
+                    ]
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+    st.markdown("### Jumlah Shift SPG per Minggu")
+    st.caption(
+        "Satu shift dihitung satu kali per SPG per tanggal jadwal, meskipun "
+        "SPG tercatat di beberapa sektor atau merek."
+    )
+    weekly_shifts = shifts[shifts["Minggu_Akhir"] == selected_week]
+    if weekly_shifts.empty:
+        st.info("Belum ada shift SPG yang tercatat pada periode ini.")
+    else:
+        weekly_shifts = weekly_shifts.sort_values(
+            ["Jumlah_Shift", "Nama_SPG"], ascending=[False, True]
+        ).reset_index(drop=True)
+        weekly_shifts.insert(0, "Peringkat", range(1, len(weekly_shifts) + 1))
+        st.dataframe(
+            format_sales_table(
+                weekly_shifts[["Peringkat", "Nama_SPG", "Jumlah_Shift"]],
+                columns=["Peringkat", "Jumlah_Shift"],
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    if st.button("⬅️ Kembali ke Dashboard", key="btn_back_admin_spg_leaderboard"):
+        st.session_state["admin_view"] = "Dashboard"
+        st.rerun()
+
+
 def render_admin_today_schedule():
     today = (datetime.utcnow() + timedelta(hours=7)).date()
     st.markdown("## 📅 Jadwal Hari Ini")
@@ -3652,6 +3827,9 @@ def render_admin_sidebar():
                 st.rerun()
             if st.button("📅 Hari Ini", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Hari_Ini" else "secondary"):
                 st.session_state["admin_view"] = "Hari_Ini"
+                st.rerun()
+            if st.button("🏆 Leaderboard SPG", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Leaderboard_SPG" else "secondary"):
+                st.session_state["admin_view"] = "Leaderboard_SPG"
                 st.rerun()
             if st.button("📈 Analitik Lapangan", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Analitik" else "secondary"):
                 st.session_state["admin_view"] = "Analitik"
@@ -6492,6 +6670,7 @@ def run_app():
 ADMIN_PAGES = {
     'Master_Akses': render_admin_access,
     'Hari_Ini': render_admin_today_schedule,
+    'Leaderboard_SPG': render_admin_spg_leaderboard,
     'Pengaturan_Geotag': render_admin_geotag,
     'Master_Nama_Team': render_admin_team_names,
     'Master_Plat': render_admin_vehicles,
