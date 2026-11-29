@@ -305,6 +305,100 @@ def load_database():
 def save_database(df):
     write_dataframe_atomic(df, DB_FILE)
 
+def parse_uploaded_sales_file(uploaded_file) -> pd.DataFrame:
+    file_name = (getattr(uploaded_file, "name", "") or "").lower()
+    if file_name.endswith(".xlsx"):
+        excel_file = pd.ExcelFile(uploaded_file)
+        sheet_name = "Data_Penjualan" if "Data_Penjualan" in excel_file.sheet_names else excel_file.sheet_names[0]
+        df = pd.read_excel(excel_file, sheet_name=sheet_name)
+    elif file_name.endswith(".csv"):
+        df = pd.read_csv(uploaded_file)
+    else:
+        raise ValueError("Format file harus berupa .xlsx atau .csv.")
+
+    df.columns = [str(col).strip() for col in df.columns]
+    if "Usia" in df.columns and "Range_Umur" not in df.columns:
+        df = df.rename(columns={"Usia": "Range_Umur"})
+
+    missing_cols = [col for col in EXPECTED_COLUMNS if col not in df.columns]
+    if missing_cols:
+        raise ValueError(f"Kolom wajib tidak ditemukan: {', '.join(missing_cols)}")
+
+    df = df[EXPECTED_COLUMNS].copy()
+    df["Jumlah_Bungkus"] = pd.to_numeric(df["Jumlah_Bungkus"], errors="coerce").fillna(0).astype(int)
+    df["Waktu"] = df["Waktu"].astype(str).str.strip()
+    return df
+
+
+def render_admin_upload_sales():
+    st.markdown("## 📤 Upload Data Penjualan (XLSX & CSV)")
+    st.caption("Unggah file rekap penjualan harian format `.xlsx` (sheet `Data_Penjualan`) atau `.csv`.")
+
+    uploaded_file = st.file_uploader(
+        "Pilih file penjualan (.xlsx atau .csv)",
+        type=["xlsx", "csv"],
+        key="admin_upload_sales_file",
+    )
+    if uploaded_file is None:
+        st.info("Silakan pilih file `.xlsx` atau `.csv` untuk memulai pratinjau dan import.")
+        if st.button("⬅️ Kembali ke Dashboard", key="btn_back_upload_sales_empty"):
+            st.session_state["admin_view"] = "Dashboard"
+            st.rerun()
+        return
+
+    try:
+        df_incoming = parse_uploaded_sales_file(uploaded_file)
+    except Exception as exc:
+        st.error(f"Gagal membaca file: {exc}")
+        return
+
+    col1, col2, col3 = st.columns(3)
+    col1.metric("Jumlah Baris", f"{len(df_incoming):,}")
+    col2.metric("Total Bungkus", f"{int(df_incoming['Jumlah_Bungkus'].sum()):,}")
+    col3.metric("Jumlah Brand Unik", f"{df_incoming['Brand_Rokok'].nunique():,}")
+
+    st.dataframe(df_incoming.head(20), use_container_width=True, hide_index=True)
+
+    import_mode = st.radio(
+        "Mode penyimpanan ke database lokal (`rekap_laporan_spg.csv`)",
+        options=["Gabungkan & Hapus Duplikat", "Timpa Seluruh Data Lama"],
+        index=0,
+        key="admin_upload_sales_mode",
+    )
+    sync_supabase = st.checkbox(
+        "Antrikan / sinkronkan juga ke Supabase (jika tersedia)",
+        value=False,
+        key="admin_upload_sales_sync_supa",
+    )
+
+    c_save, c_back = st.columns([1, 1])
+    with c_save:
+        if st.button("💾 Proses & Simpan Data Penjualan", type="primary", use_container_width=True, key="btn_save_uploaded_sales"):
+            df_existing = load_database()
+            if import_mode == "Gabungkan & Hapus Duplikat":
+                df_final = pd.concat([df_existing, df_incoming], ignore_index=True)
+                df_final = df_final.drop_duplicates(
+                    subset=["Waktu", "Promotor", "Nama_SPG", "Warkop_LKK", "Brand_Rokok", "Nama_Konsumen", "Jumlah_Bungkus"],
+                    keep="last",
+                )
+            else:
+                df_final = df_incoming.copy()
+
+            save_database(df_final)
+            st.cache_data.clear()
+
+            if sync_supabase:
+                for row in df_incoming.to_dict(orient="records"):
+                    enqueue_supabase_entry("penjualan", row)
+                flush_supabase_entry_queue()
+
+            st.success(f"✅ Berhasil menyimpan {len(df_incoming):,} baris. Total data aktif sekarang: {len(df_final):,} baris.")
+    with c_back:
+        if st.button("⬅️ Kembali ke Dashboard", use_container_width=True, key="btn_back_upload_sales"):
+            st.session_state["admin_view"] = "Dashboard"
+            st.rerun()
+
+
 
 @st.cache_data(show_spinner=False)
 def _cached_load_sup_transformed(path: str, mtime: int) -> pd.DataFrame:
@@ -2546,6 +2640,11 @@ def render_admin_dashboard():
                 "Supabase_SQL",
                 "admin_card_sql",
             )
+            _render_admin_menu_card(
+                "📤  Upload Penjualan\nImport file .xlsx & .csv",
+                "Upload_Penjualan",
+                "admin_card_upload_sales",
+            )
             if st.button(
                 "🔒  Keluar Admin",
                 key="admin_card_logout",
@@ -4470,6 +4569,9 @@ def render_admin_sidebar():
                 st.rerun()
             if st.button("📍 Lokasi Warkop (Excel)", use_container_width=True):
                 st.session_state["admin_view"] = "Master_Lokasi"
+                st.rerun()
+            if st.button("📤 Upload Penjualan", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Upload_Penjualan" else "secondary"):
+                st.session_state["admin_view"] = "Upload_Penjualan"
                 st.rerun()
 
             st.markdown("---")
@@ -7260,6 +7362,7 @@ ADMIN_PAGES = {
     'Peta_Rute': render_admin_map,
     'Master_Laporan': render_admin_records,
     'Supabase_SQL': render_admin_sql_editor,
+    'Upload_Penjualan': render_admin_upload_sales,
 }
 
 
