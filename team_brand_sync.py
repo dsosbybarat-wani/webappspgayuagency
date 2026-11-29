@@ -10,13 +10,23 @@ MASTER_SPG_FILE = "master_nama_spg.json"
 
 DEFAULT_TEAM_BRANDS_FALLBACK = [
     "D.Super 12",
-    "D.76 Apel",
-    "D.76 Apel Royal",
+    "D.Super Kretek 12",
+    "MLD Fresh Cola 16",
+    "D.76 Apel 12",
+    "D.76 Apel Royal 12",
+    "Djarum 76 Aksara 12",
     "Black Matcha K12",
-    "Djarum 76 Aksara",
-    "Black Matcha Siro",
-    "Black Matcha Kuro",
-    "D.Super Kretek",
+    "Black Matcha Siro 16",
+    "Black Matcha Kuro 16",
+    "Forte Fuji Apple 20",
+    "Forte Hokkaido Melon 20",
+    "LA Lights 16",
+    "LA Ice 16",
+    "LA Ice Purple Boost 16",
+    "LA Ice Mangoboost 16",
+    "LA Bold 16",
+    "LA Bold 20",
+
 ]
 
 # Kata non-varian pada nama team yang diabaikan saat mencocokkan brand otomatis
@@ -30,7 +40,15 @@ TEAM_KEYWORD_STOPWORDS = {
     "yc4",
     "yc5",
     "kretek",
+    "16",
+    "20",
+    "12",
     "k12",
+    "Lights 16",
+    "Ice 16",
+    "Ice Purple Boost 16",
+    "Purple Boost 16",
+    "Mangoboost 16",
     "siro",
     "kuro",
     "royal",
@@ -305,14 +323,23 @@ def sync_masters_from_schedule_upload(
 HARGA_KONSUMEN_FILE = "master_harga_konsumen.json"
 
 DEFAULT_HARGA_KONSUMEN_FALLBACK = {
-    "Black Matcha K12": 22000,
-    "D.Super 12": 24000,
-    "D.Super Kretek": 16000,
-    "D.76 Apel Royal": 18000,
-    "D.76 Apel": 16000,
-    "Djarum 76 Aksara": 16000,
-    "Black Matcha Siro": 23000,
-    "Black Matcha Kuro": 23000,
+    "D.Super 12": 25000,
+    "D.Super Kretek 12": 17000,
+    "MLD Fresh Cola 16": 32000,
+    "D.76 Apel 12": 16000,
+    "D.76 Apel Royal 12": 17000,
+    "Djarum 76 Aksara 12": 15000,
+    "Black Matcha K12": 17000,
+    "Black Matcha Siro 16": 35000,
+    "Black Matcha Kuro 16": 35000,
+    "Forte Fuji Apple 20": 30000,
+    "Forte Hokkaido Melon 20": 30000,
+    "LA Lights 16": 36000,
+    "LA Ice 16": 36000,
+    "LA Ice Purple Boost 16": 36000,
+    "LA Ice Mangoboost 16": 36000,
+    "LA Bold 20": 36000,
+    "LA Bold 16": 40000,
 }
 
 
