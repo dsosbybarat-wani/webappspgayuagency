@@ -300,22 +300,29 @@ class SpgLeaderboardTests(unittest.TestCase):
         details = {
             "2026-01-03 00:00:00|surabaya|a": {
                 "tanggal": "2026-01-03",
-                "spg_1": "Ayu",
-                "brands": ["Brand A"],
+                "spg_1": "Dewi",
+                "brands": ["D.76 Apel"],
             }
         }
 
-        def target_for_brand(brand, target_key, default_val):
-            return {"target_spg": 25, "target_team": 80}.get(
-                target_key, default_val
-            )
+        def target_rule_for_brand(brand):
+            return {
+                "target_spg": 30,
+                "target_team": 60,
+                "group": "D_76_Apel",
+            }
 
         with (
             patch.object(reportspg, "load_details", return_value=details),
             patch.object(
                 reportspg,
-                "get_target_for_brand",
-                side_effect=target_for_brand,
+                "get_brand_target_rule",
+                side_effect=target_rule_for_brand,
+            ),
+            patch.object(
+                reportspg,
+                "get_group_target",
+                return_value=40,
             ),
         ):
             scheduled_days, _ = reportspg._get_spg_schedule_data()
@@ -325,9 +332,9 @@ class SpgLeaderboardTests(unittest.TestCase):
                 {
                     "Tanggal": workday,
                     "Minggu_Akhir": week_end,
-                    "SPG_Key": "ayu",
-                    "Nama_SPG": "Ayu",
-                    "Jumlah_Bungkus": 30,
+                    "SPG_Key": "dewi",
+                    "Nama_SPG": "Dewi",
+                    "Jumlah_Bungkus": 55,
                     "Omset_Rp": 300_000,
                     "Nama_Konsumen": "Buyer A",
                 }
@@ -340,8 +347,10 @@ class SpgLeaderboardTests(unittest.TestCase):
             workday,
         )
 
-        self.assertEqual(scheduled_days.iloc[0]["Target_SPG"], 25)
-        self.assertEqual(ranking.iloc[0]["Pencapaian_Target_Persen"], 120)
+        self.assertEqual(scheduled_days.iloc[0]["Target_SPG"], 30)
+        self.assertAlmostEqual(
+            ranking.iloc[0]["Pencapaian_Target_Persen"], 183.33, places=2
+        )
 
     def test_shift_count_deduplicates_same_spg_and_date_across_sectors(self):
         details = {

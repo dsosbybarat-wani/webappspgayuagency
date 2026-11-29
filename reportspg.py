@@ -1207,6 +1207,13 @@ def get_target_for_brand(brand, target_key, default_val):
     return rule.get(target_key, default_val)
 
 
+def _get_spg_target_for_brand(brand, default_val=25):
+    rule = get_brand_target_rule(brand)
+    if "target_spg" in rule:
+        return rule["target_spg"]
+    return get_target_for_brand(brand, "target_spg", default_val)
+
+
 def style_status_target(val):
     if val == "Not Achieved":
         return "color: #DC2626; font-weight: 700;"
@@ -3831,11 +3838,7 @@ def _get_spg_schedule_data():
                     target_spg = max(
                         0,
                         float(
-                            get_target_for_brand(
-                                brand,
-                                target_key="target_spg",
-                                default_val=25,
-                            )
+                            _get_spg_target_for_brand(brand, default_val=25)
                         ),
                     )
                 except (TypeError, ValueError):
