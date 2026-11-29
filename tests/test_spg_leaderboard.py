@@ -232,6 +232,46 @@ class SpgLeaderboardTests(unittest.TestCase):
         self.assertEqual(ayu["Target_SPG"], 25)
         self.assertEqual(ayu["Pencapaian_Target_Persen"], 120)
 
+    def test_brand_filter_handles_schedule_without_per_brand_targets(self):
+        workday = date(2026, 1, 3)
+        week_end = date(2026, 1, 9)
+        sales = pd.DataFrame(
+            [
+                {
+                    "Minggu_Akhir": week_end,
+                    "Tanggal": workday,
+                    "SPG_Key": "ayu",
+                    "Brand_Rokok": "Brand A",
+                    "Jumlah_Bungkus": 30,
+                    "Omset_Rp": 300_000,
+                    "Nama_Konsumen": "Buyer A",
+                }
+            ]
+        )
+        scheduled_days = pd.DataFrame(
+            [
+                {
+                    "Minggu_Akhir": week_end,
+                    "Tanggal": workday,
+                    "SPG_Key": "ayu",
+                    "Nama_SPG": "Ayu",
+                    "Target_SPG": 50,
+                }
+            ]
+        )
+
+        ranking, _ = reportspg._build_spg_date_range_leaderboard(
+            sales,
+            scheduled_days,
+            workday,
+            workday,
+            selected_brands=["Brand A"],
+        )
+
+        ayu = ranking.iloc[0]
+        self.assertEqual(ayu["Omset_Bungkus"], 30)
+        self.assertEqual(ayu["Target_SPG"], 50)
+
     def test_shift_count_deduplicates_same_spg_and_date_across_sectors(self):
         details = {
             "2026-01-03 00:00:00|surabaya|a": {

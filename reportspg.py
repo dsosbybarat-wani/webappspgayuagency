@@ -3827,7 +3827,11 @@ def _build_spg_date_range_leaderboard(
     selected_days = scheduled_days[
         scheduled_days["Tanggal"].between(start_date, end_date)
     ].copy()
-    if selected_brand_keys:
+    has_brand_targets = "Target_Per_Brand" in selected_days.columns
+    if selected_brand_keys and has_brand_targets:
+        selected_days["Target_Per_Brand"] = selected_days[
+            "Target_Per_Brand"
+        ].apply(lambda targets: targets if isinstance(targets, dict) else {})
         selected_days = selected_days[
             selected_days["Target_Per_Brand"].apply(
                 lambda targets: bool(selected_brand_keys.intersection(targets))
@@ -4135,6 +4139,12 @@ def render_admin_spg_leaderboard():
         f"Periode leaderboard: {selected_start.strftime('%d-%m-%Y')} – "
         f"{selected_end.strftime('%d-%m-%Y')}."
     )
+    if selected_brands and "Target_Per_Brand" not in scheduled_days.columns:
+        st.warning(
+            "Data jadwal belum memiliki target per brand. Penjualan difilter "
+            "berdasarkan brand, tetapi target pencapaian masih memakai total "
+            "target jadwal."
+        )
 
     ranking, weekly_shifts = _build_spg_date_range_leaderboard(
         sales,
