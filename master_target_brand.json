@@ -20,13 +20,13 @@
     "group": "D_76_Apel"
   },
   "D.76 Apel": {
-    "target_spg": 30,
-    "target_team": 60,
+    "target_spg": 40,
+    "target_team": 80,
     "group": "D_76_Apel"
   },
   "Djarum 76 Aksara": {
-    "target_spg": 30,
-    "target_team": 60
+    "target_spg": 40,
+    "target_team": 80
   },
   "Black Matcha Siro": {
     "target_spg": 40,
