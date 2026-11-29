@@ -295,6 +295,55 @@ class SpgLeaderboardTests(unittest.TestCase):
         self.assertTrue(ranking.empty)
         self.assertTrue(weekly_shifts.empty)
 
+    def test_leaderboard_uses_spg_target_instead_of_team_target(self):
+        workday = date(2026, 1, 3)
+        week_end = date(2026, 1, 9)
+        details = {
+            "2026-01-03 00:00:00|surabaya|a": {
+                "tanggal": "2026-01-03",
+                "spg_1": "Ayu",
+                "brands": ["Brand A"],
+            }
+        }
+
+        def target_for_brand(brand, target_key, default_val):
+            return {"target_spg": 25, "target_team": 80}.get(
+                target_key, default_val
+            )
+
+        with (
+            patch.object(reportspg, "load_details", return_value=details),
+            patch.object(
+                reportspg,
+                "get_target_for_brand",
+                side_effect=target_for_brand,
+            ),
+        ):
+            scheduled_days, _ = reportspg._get_spg_schedule_data()
+
+        sales = pd.DataFrame(
+            [
+                {
+                    "Tanggal": workday,
+                    "Minggu_Akhir": week_end,
+                    "SPG_Key": "ayu",
+                    "Nama_SPG": "Ayu",
+                    "Jumlah_Bungkus": 30,
+                    "Omset_Rp": 300_000,
+                    "Nama_Konsumen": "Buyer A",
+                }
+            ]
+        )
+        ranking, _ = reportspg._build_spg_date_range_leaderboard(
+            sales,
+            scheduled_days,
+            workday,
+            workday,
+        )
+
+        self.assertEqual(scheduled_days.iloc[0]["Target_SPG"], 25)
+        self.assertEqual(ranking.iloc[0]["Pencapaian_Target_Persen"], 120)
+
     def test_shift_count_deduplicates_same_spg_and_date_across_sectors(self):
         details = {
             "2026-01-03 00:00:00|surabaya|a": {

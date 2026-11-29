@@ -3744,13 +3744,19 @@ def _get_spg_schedule_data():
                 if target_key in shift_targets:
                     continue
                 try:
-                    target = max(
+                    target_spg = max(
                         0,
-                        float(get_target_for_brand(brand, "target_spg", 25)),
+                        float(
+                            get_target_for_brand(
+                                brand,
+                                target_key="target_spg",
+                                default_val=25,
+                            )
+                        ),
                     )
                 except (TypeError, ValueError):
-                    target = 0
-                shift_targets[target_key] = target
+                    target_spg = 0
+                shift_targets[target_key] = target_spg
 
     shift_day_columns = [
         "SPG_Key",
@@ -4080,7 +4086,8 @@ def render_admin_spg_leaderboard():
     st.markdown("## 🏆 Leaderboard SPG")
     st.caption(
         "Peringkat berurutan menurut % pencapaian (bungkus terjual ÷ total target "
-        "merek pada tanggal terjadwal), rata-rata bungkus/hari, lalu konsumen/hari. "
+        "SPG per merek pada tanggal terjadwal, bukan target team), rata-rata "
+        "bungkus/hari, lalu konsumen/hari. "
         "Kartu menampilkan rata-rata pencapaian target, omset, dan konsumen beli per "
         "hari jadwal aktif dalam rentang tanggal yang dipilih."
     )
