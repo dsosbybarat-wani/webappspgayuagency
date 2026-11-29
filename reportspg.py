@@ -2297,6 +2297,10 @@ def _set_admin_date_range_preset(preset: str, key_prefix: str) -> None:
     st.session_state[f"{key_prefix}_end"] = today
 
 
+def _select_all_filter_options(state_key, options):
+    st.session_state[state_key] = list(options)
+
+
 def _render_admin_date_range_filter(
     key_prefix: str,
     default_start: date | None = None,
@@ -2311,30 +2315,45 @@ def _render_admin_date_range_filter(
     brand_key = f"{key_prefix}_brands"
     applied_brand_key = f"{key_prefix}_applied_brands"
     brand_options_key = f"{key_prefix}_brand_options"
+    show_brand_filter = brand_options is not None
     brand_options = list(brand_options or [])
-    previous_brand_options = st.session_state.get(brand_options_key)
-    if previous_brand_options is not None:
-        selected_brands = st.session_state.get(brand_key, previous_brand_options)
-        applied_brands = st.session_state.get(
-            applied_brand_key, previous_brand_options
-        )
-        st.session_state[brand_key] = (
-            brand_options
-            if selected_brands == previous_brand_options
-            else [brand for brand in selected_brands if brand in brand_options]
-        )
-        st.session_state[applied_brand_key] = (
-            brand_options
-            if applied_brands == previous_brand_options
-            else [brand for brand in applied_brands if brand in brand_options]
-        )
-    st.session_state[brand_options_key] = brand_options
+    if show_brand_filter:
+        previous_brand_options = st.session_state.get(brand_options_key)
+        if previous_brand_options is not None:
+            selected_brands = st.session_state.get(
+                brand_key, previous_brand_options
+            )
+            applied_brands = st.session_state.get(
+                applied_brand_key, previous_brand_options
+            )
+            st.session_state[brand_key] = (
+                brand_options
+                if selected_brands == previous_brand_options
+                else [
+                    brand
+                    for brand in selected_brands
+                    if brand in brand_options
+                ]
+            )
+            st.session_state[applied_brand_key] = (
+                brand_options
+                if applied_brands == previous_brand_options
+                else [
+                    brand
+                    for brand in applied_brands
+                    if brand in brand_options
+                ]
+            )
+        st.session_state[brand_options_key] = brand_options
     st.session_state.setdefault(start_key, default_start or today)
     st.session_state.setdefault(end_key, default_end or today)
     st.session_state.setdefault(applied_start_key, st.session_state[start_key])
     st.session_state.setdefault(applied_end_key, st.session_state[end_key])
-    st.session_state.setdefault(brand_key, brand_options)
-    st.session_state.setdefault(applied_brand_key, st.session_state[brand_key])
+    if show_brand_filter:
+        st.session_state.setdefault(brand_key, brand_options)
+        st.session_state.setdefault(
+            applied_brand_key, st.session_state[brand_key]
+        )
 
     date_columns = st.columns(2)
     with date_columns[0]:
@@ -2342,12 +2361,26 @@ def _render_admin_date_range_filter(
     with date_columns[1]:
         st.date_input("Sampai", key=end_key)
 
-    st.multiselect(
-        "Filter Brand / Merek Rokok",
-        options=brand_options,
-        key=brand_key,
-    )
-    st.caption("Kosongkan pilihan brand untuk menampilkan semua brand.")
+    if show_brand_filter:
+        brand_columns = st.columns([5, 1])
+        with brand_columns[0]:
+            st.multiselect(
+                "Filter Brand / Merek Rokok",
+                options=brand_options,
+                key=brand_key,
+            )
+        with brand_columns[1]:
+            st.button(
+                "Pilih Semua",
+                key=f"{key_prefix}_select_all_brands",
+                on_click=_select_all_filter_options,
+                args=(brand_key, brand_options),
+                disabled=not brand_options,
+                use_container_width=True,
+            )
+        st.caption(
+            "Pilih satu atau beberapa brand, atau tekan Pilih Semua."
+        )
 
     preset_columns = st.columns(3)
     for column, preset in zip(
@@ -2376,9 +2409,10 @@ def _render_admin_date_range_filter(
         else:
             st.session_state[applied_start_key] = start
             st.session_state[applied_end_key] = end
-            st.session_state[applied_brand_key] = list(
-                st.session_state[brand_key]
-            )
+            if show_brand_filter:
+                st.session_state[applied_brand_key] = list(
+                    st.session_state[brand_key]
+                )
             st.session_state[f"{key_prefix}_invalid_range"] = False
 
     if st.session_state.get(f"{key_prefix}_invalid_range"):
@@ -2387,7 +2421,7 @@ def _render_admin_date_range_filter(
     return (
         st.session_state[applied_start_key],
         st.session_state[applied_end_key],
-        st.session_state[applied_brand_key],
+        st.session_state.get(applied_brand_key, []),
     )
 
 
@@ -2401,6 +2435,56 @@ def _get_brand_filter_options(sales: pd.DataFrame) -> list[str]:
         if label and label.casefold() not in {"-", "nan", "none"}:
             unique_brands.setdefault(label.casefold(), label)
     return sorted(unique_brands.values(), key=str.casefold)
+
+
+def _get_spg_filter_options(
+    sales: pd.DataFrame,
+    scheduled_days: pd.DataFrame,
+) -> list[str]:
+    names = []
+    for frame in (sales, scheduled_days):
+        if "Nama_SPG" in frame.columns:
+            names.extend(frame["Nama_SPG"].dropna().astype(str).tolist())
+    unique_names = {}
+    for name in names:
+        label = name.strip()
+        if label and label.casefold() not in {"-", "nan", "none"}:
+            unique_names.setdefault(label.casefold(), label)
+    return sorted(unique_names.values(), key=str.casefold)
+
+
+def _render_spg_name_filter(
+    sales: pd.DataFrame,
+    scheduled_days: pd.DataFrame,
+) -> set[str]:
+    options = _get_spg_filter_options(sales, scheduled_days)
+    state_key = "admin_spg_leaderboard_selected_spgs"
+    options_key = "admin_spg_leaderboard_spg_options"
+    previous_options = st.session_state.get(options_key)
+    selected_names = st.session_state.get(state_key, previous_options or options)
+    if previous_options is None or selected_names == previous_options:
+        selected_names = options
+    else:
+        selected_names = [name for name in selected_names if name in options]
+    st.session_state[state_key] = selected_names
+    st.session_state[options_key] = options
+
+    filter_columns = st.columns([5, 1])
+    with filter_columns[0]:
+        st.multiselect("Nama SPG", options=options, key=state_key)
+    with filter_columns[1]:
+        st.button(
+            "Pilih Semua",
+            key="admin_spg_leaderboard_select_all_spgs",
+            on_click=_select_all_filter_options,
+            args=(state_key, options),
+            disabled=not options,
+            use_container_width=True,
+        )
+    return {
+        " ".join(name.casefold().split())
+        for name in st.session_state[state_key]
+    }
 
 
 def _render_admin_menu_card(label: str, view: str, key: str) -> None:
@@ -3767,7 +3851,7 @@ def _get_spg_schedule_data():
     target_columns = ["SPG_Key", "Tanggal", "Target_SPG"]
     if not shift_days:
         scheduled_days = pd.DataFrame(
-            columns=[*shift_day_columns, "Target_SPG", "Target_Per_Brand"]
+            columns=[*shift_day_columns, "Target_SPG"]
         )
         weekly_shifts = pd.DataFrame(
             columns=["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]
@@ -3779,18 +3863,11 @@ def _get_spg_schedule_data():
         {
             "SPG_Key": spg_key,
             "Tanggal": work_date,
-            "Brand_Key": brand_key,
             "Target_SPG": target,
         }
-        for (spg_key, work_date, brand_key), target in shift_targets.items()
+        for (spg_key, work_date, _), target in shift_targets.items()
     ]
     target_by_day = pd.DataFrame(target_rows, columns=target_columns)
-    target_per_brand = {}
-    for row in target_rows:
-        day_key = (row["SPG_Key"], row["Tanggal"])
-        target_per_brand.setdefault(day_key, {})[row["Brand_Key"]] = row[
-            "Target_SPG"
-        ]
     if not target_by_day.empty:
         target_by_day = target_by_day.groupby(
             ["SPG_Key", "Tanggal"], as_index=False
@@ -3803,10 +3880,6 @@ def _get_spg_schedule_data():
     else:
         scheduled_days["Target_SPG"] = 0
     scheduled_days["Target_SPG"] = scheduled_days["Target_SPG"].fillna(0)
-    scheduled_days["Target_Per_Brand"] = [
-        target_per_brand.get((row["SPG_Key"], row["Tanggal"]), {})
-        for _, row in scheduled_days.iterrows()
-    ]
 
     weekly_shifts = (
         scheduled_days.groupby(
@@ -3825,11 +3898,8 @@ def _build_spg_date_range_leaderboard(
     scheduled_days,
     start_date,
     end_date,
-    selected_brands=None,
+    selected_spg_keys=None,
 ):
-    selected_brand_keys = {
-        normalize_brand_key(brand) for brand in (selected_brands or [])
-    }
     selected_days = scheduled_days[
         scheduled_days["Tanggal"].between(start_date, end_date)
     ].copy()
@@ -3837,23 +3907,15 @@ def _build_spg_date_range_leaderboard(
         return pd.DataFrame(), pd.DataFrame(
             columns=["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]
         )
-    has_brand_targets = "Target_Per_Brand" in selected_days.columns
-    if selected_brand_keys and has_brand_targets:
-        selected_days["Target_Per_Brand"] = selected_days[
-            "Target_Per_Brand"
-        ].apply(lambda targets: targets if isinstance(targets, dict) else {})
+    if selected_spg_keys is not None:
+        selected_spg_keys = set(selected_spg_keys)
         selected_days = selected_days[
-            selected_days["Target_Per_Brand"].apply(
-                lambda targets: bool(selected_brand_keys.intersection(targets))
-            )
+            selected_days["SPG_Key"].isin(selected_spg_keys)
         ].copy()
-        selected_days["Target_SPG"] = selected_days["Target_Per_Brand"].apply(
-            lambda targets: sum(
-                target
-                for brand, target in targets.items()
-                if brand in selected_brand_keys
+        if selected_days.empty:
+            return pd.DataFrame(), pd.DataFrame(
+                columns=["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]
             )
-        )
     weekly_shifts = (
         selected_days.groupby(["Minggu_Akhir", "SPG_Key"], as_index=False)
         .agg(
@@ -3877,20 +3939,11 @@ def _build_spg_date_range_leaderboard(
     scheduled_targets = selected_days.groupby("SPG_Key", as_index=False).agg(
         Target_SPG=("Target_SPG", "sum")
     )
-    scheduled_dates = selected_days[["SPG_Key", "Tanggal"]].drop_duplicates()
     period_sales = sales[sales["Tanggal"].between(start_date, end_date)]
-    if selected_brand_keys and "Brand_Rokok" in period_sales.columns:
+    if selected_spg_keys is not None:
         period_sales = period_sales[
-            period_sales["Brand_Rokok"]
-            .fillna("")
-            .apply(normalize_brand_key)
-            .isin(selected_brand_keys)
+            period_sales["SPG_Key"].isin(selected_spg_keys)
         ]
-    period_sales = period_sales.merge(
-        scheduled_dates,
-        on=["SPG_Key", "Tanggal"],
-        how="inner",
-    )
     sales_totals = (
         period_sales.groupby("SPG_Key", as_index=False)
         .agg(
@@ -3899,46 +3952,9 @@ def _build_spg_date_range_leaderboard(
             Konsumen_Beli=("Nama_Konsumen", "count"),
         )
     )
-    daily_sales = period_sales.groupby(
-        ["SPG_Key", "Tanggal"], as_index=False
-    ).agg(
-        Omset_Bungkus_Harian=("Jumlah_Bungkus", "sum"),
-        Omset_Rp_Harian=("Omset_Rp", "sum"),
-    )
-    daily_performance = (
-        selected_days[
-            ["SPG_Key", "Tanggal", "Target_SPG"]
-        ].drop_duplicates(["SPG_Key", "Tanggal"])
-        .merge(daily_sales, on=["SPG_Key", "Tanggal"], how="left")
-    )
-    daily_performance["Omset_Bungkus_Harian"] = (
-        daily_performance["Omset_Bungkus_Harian"].fillna(0)
-    )
-    daily_performance["Omset_Rp_Harian"] = (
-        daily_performance["Omset_Rp_Harian"].fillna(0)
-    )
-    daily_performance["Pencapaian_Harian_Persen"] = (
-        daily_performance["Omset_Bungkus_Harian"]
-        .div(
-            daily_performance["Target_SPG"].where(
-                daily_performance["Target_SPG"] > 0
-            )
-        )
-        .mul(100)
-        .fillna(0)
-    )
-    average_daily_achievement = daily_performance.groupby(
-        "SPG_Key", as_index=False
-    ).agg(
-        Rata2_Pencapaian_Harian=(
-            "Pencapaian_Harian_Persen",
-            "mean",
-        )
-    )
     performance = (
         scheduled_weeks.merge(scheduled_targets, on="SPG_Key", how="left")
         .merge(sales_totals, on="SPG_Key", how="left")
-        .merge(average_daily_achievement, on="SPG_Key", how="left")
     )
     for column in (
         "Hari_Berjadwal",
@@ -3946,7 +3962,6 @@ def _build_spg_date_range_leaderboard(
         "Omset_Bungkus",
         "Omset_Rp",
         "Konsumen_Beli",
-        "Rata2_Pencapaian_Harian",
     ):
         performance[column] = performance[column].fillna(0)
     performance["Pencapaian_Target_Persen"] = (
@@ -3955,24 +3970,12 @@ def _build_spg_date_range_leaderboard(
         .mul(100)
         .fillna(0)
     )
-    active_days = performance["Hari_Berjadwal"].where(
-        performance["Hari_Berjadwal"] > 0
-    )
-    performance["Rata2_Bungkus_Per_Hari"] = (
-        performance["Omset_Bungkus"] / active_days
-    )
-    performance["Rata2_Omset_Rp_Per_Hari"] = (
-        performance["Omset_Rp"] / active_days
-    )
-    performance["Rata2_Konsumen_Per_Hari"] = (
-        performance["Konsumen_Beli"] / active_days
-    )
 
     ranking = performance.sort_values(
         [
             "Pencapaian_Target_Persen",
-            "Rata2_Bungkus_Per_Hari",
-            "Rata2_Konsumen_Per_Hari",
+            "Omset_Bungkus",
+            "Konsumen_Beli",
             "Nama_SPG",
         ],
         ascending=[False, False, False, True],
@@ -4054,16 +4057,16 @@ def _render_spg_leaderboard_podium(ranking):
         name = escape(str(entry["Nama_SPG"]))
         metrics = [
             (
-                "Rata-rata Pencapaian Harian",
-                f"{format_indonesian_number(entry['Rata2_Pencapaian_Harian'])}%",
+                "Pencapaian",
+                f"{format_indonesian_number(entry['Pencapaian_Target_Persen'])}%",
             ),
             (
-                "Rata-rata Omset Harian",
-                f"Rp {format_indonesian_number(entry['Rata2_Omset_Rp_Per_Hari'])}",
+                "Total Omset",
+                f"Rp {format_indonesian_number(entry['Omset_Rp'])}",
             ),
             (
-                "Rata-rata Konsumen Beli Harian",
-                format_indonesian_number(entry["Rata2_Konsumen_Per_Hari"]),
+                "Total Konsumen Beli",
+                format_indonesian_number(entry["Konsumen_Beli"]),
             ),
         ]
         metric_markup = "".join(
@@ -4085,11 +4088,9 @@ def _render_spg_leaderboard_podium(ranking):
 def render_admin_spg_leaderboard():
     st.markdown("## 🏆 Leaderboard SPG")
     st.caption(
-        "Peringkat berurutan menurut % pencapaian (bungkus terjual ÷ total target "
-        "SPG per merek pada tanggal terjadwal, bukan target team), rata-rata "
-        "bungkus/hari, lalu konsumen/hari. "
-        "Kartu menampilkan rata-rata pencapaian target, omset, dan konsumen beli per "
-        "hari jadwal aktif dalam rentang tanggal yang dipilih."
+        "Pencapaian dihitung dari total bungkus terjual ÷ total target SPG per merek "
+        "pada tanggal yang memiliki jadwal (bukan target team). Omset dan konsumen "
+        "menampilkan total pada rentang tanggal yang dipilih."
     )
 
     sales = load_database()
@@ -4140,33 +4141,23 @@ def render_admin_spg_leaderboard():
     default_start = available_dates.min() if not available_dates.empty else today
     default_end = available_dates.max() if not available_dates.empty else today
     st.markdown("### Filter Tanggal")
-    selected_start, selected_end, selected_brands = _render_admin_date_range_filter(
+    selected_start, selected_end, _ = _render_admin_date_range_filter(
         "admin_spg_leaderboard",
         default_start=default_start,
         default_end=default_end,
-        brand_options=_get_brand_filter_options(sales),
     )
+    selected_spg_keys = _render_spg_name_filter(sales, scheduled_days)
     st.caption(
         f"Periode leaderboard: {selected_start.strftime('%d-%m-%Y')} – "
         f"{selected_end.strftime('%d-%m-%Y')}."
     )
-    if (
-        selected_brands
-        and not scheduled_days.empty
-        and "Target_Per_Brand" not in scheduled_days.columns
-    ):
-        st.warning(
-            "Data jadwal belum memiliki target per brand. Penjualan difilter "
-            "berdasarkan brand, tetapi target pencapaian masih memakai total "
-            "target jadwal."
-        )
 
     ranking, weekly_shifts = _build_spg_date_range_leaderboard(
         sales,
         scheduled_days,
         selected_start,
         selected_end,
-        selected_brands,
+        selected_spg_keys=selected_spg_keys,
     )
 
     if ranking.empty:
@@ -4178,21 +4169,21 @@ def render_admin_spg_leaderboard():
         st.markdown("### 🏆 Peringkat SPG")
         _render_spg_leaderboard_podium(ranking)
 
-        st.markdown("### Rata-rata Tertinggi")
+        st.markdown("### Capaian Teratas")
         summary_metrics = [
             (
-                "Rata-rata Pencapaian Harian",
-                "Rata2_Pencapaian_Harian",
+                "Pencapaian Tertinggi",
+                "Pencapaian_Target_Persen",
                 "percent",
             ),
             (
-                "Rata-rata Omset Harian",
-                "Rata2_Omset_Rp_Per_Hari",
+                "Total Omset Tertinggi",
+                "Omset_Rp",
                 "currency",
             ),
             (
-                "Rata-rata Konsumen Beli Harian",
-                "Rata2_Konsumen_Per_Hari",
+                "Total Konsumen Beli Terbanyak",
+                "Konsumen_Beli",
                 "number",
             ),
         ]

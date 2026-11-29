@@ -49,8 +49,8 @@ class SpgLeaderboardTests(unittest.TestCase):
 
         self.assertEqual(ranking["Nama_SPG"].tolist(), ["Ayu"])
         self.assertEqual(ranking.iloc[0]["Pencapaian_Target_Persen"], 0)
-        self.assertEqual(ranking.iloc[0]["Rata2_Bungkus_Per_Hari"], 0)
-        self.assertEqual(ranking.iloc[0]["Rata2_Pencapaian_Harian"], 0)
+        self.assertEqual(ranking.iloc[0]["Omset_Rp"], 0)
+        self.assertEqual(ranking.iloc[0]["Konsumen_Beli"], 0)
 
     def test_rank_priority_is_target_then_daily_bundles_then_consumers(self):
         first_week = date(2026, 1, 9)
@@ -119,10 +119,9 @@ class SpgLeaderboardTests(unittest.TestCase):
         self.assertEqual(ayu["Pencapaian_Target_Persen"], 72)
         self.assertEqual(ayu["Minggu_Berjadwal"], 2)
         self.assertEqual(ayu["Hari_Berjadwal"], 3)
-        self.assertEqual(ayu["Rata2_Bungkus_Per_Hari"], 30)
-        self.assertAlmostEqual(ayu["Rata2_Konsumen_Per_Hari"], 10 / 3)
-        self.assertEqual(ayu["Rata2_Pencapaian_Harian"], 60)
-        self.assertAlmostEqual(ayu["Rata2_Omset_Rp_Per_Hari"], 100_000_000 / 3)
+        self.assertEqual(ayu["Omset_Bungkus"], 90)
+        self.assertEqual(ayu["Konsumen_Beli"], 10)
+        self.assertEqual(ayu["Omset_Rp"], 100_000_000)
         ayu_week_shifts = weekly_shifts[
             weekly_shifts["SPG_Key"] == "ayu"
         ].set_index("Minggu_Akhir")["Jumlah_Shift"]
@@ -179,100 +178,7 @@ class SpgLeaderboardTests(unittest.TestCase):
         self.assertEqual(ayu["Konsumen_Beli"], 1)
         self.assertEqual(weekly_shifts.iloc[0]["Jumlah_Shift"], 1)
 
-    def test_brand_filter_limits_sales_and_scheduled_target(self):
-        workday = date(2026, 1, 3)
-        week_end = date(2026, 1, 9)
-        sales = pd.DataFrame(
-            [
-                {
-                    "Minggu_Akhir": week_end,
-                    "Tanggal": workday,
-                    "SPG_Key": "ayu",
-                    "Brand_Rokok": "Brand A",
-                    "Jumlah_Bungkus": 30,
-                    "Omset_Rp": 300_000,
-                    "Nama_Konsumen": "Buyer A",
-                },
-                {
-                    "Minggu_Akhir": week_end,
-                    "Tanggal": workday,
-                    "SPG_Key": "ayu",
-                    "Brand_Rokok": "Brand B",
-                    "Jumlah_Bungkus": 70,
-                    "Omset_Rp": 700_000,
-                    "Nama_Konsumen": "Buyer B",
-                },
-            ]
-        )
-        scheduled_days = pd.DataFrame(
-            [
-                {
-                    "Minggu_Akhir": week_end,
-                    "Tanggal": workday,
-                    "SPG_Key": "ayu",
-                    "Nama_SPG": "Ayu",
-                    "Target_SPG": 50,
-                    "Target_Per_Brand": {"branda": 25, "brandb": 25},
-                }
-            ]
-        )
-
-        ranking, _ = reportspg._build_spg_date_range_leaderboard(
-            sales,
-            scheduled_days,
-            workday,
-            workday,
-            selected_brands=["Brand A"],
-        )
-
-        ayu = ranking.iloc[0]
-        self.assertEqual(ayu["Omset_Bungkus"], 30)
-        self.assertEqual(ayu["Omset_Rp"], 300_000)
-        self.assertEqual(ayu["Konsumen_Beli"], 1)
-        self.assertEqual(ayu["Target_SPG"], 25)
-        self.assertEqual(ayu["Pencapaian_Target_Persen"], 120)
-
-    def test_brand_filter_handles_schedule_without_per_brand_targets(self):
-        workday = date(2026, 1, 3)
-        week_end = date(2026, 1, 9)
-        sales = pd.DataFrame(
-            [
-                {
-                    "Minggu_Akhir": week_end,
-                    "Tanggal": workday,
-                    "SPG_Key": "ayu",
-                    "Brand_Rokok": "Brand A",
-                    "Jumlah_Bungkus": 30,
-                    "Omset_Rp": 300_000,
-                    "Nama_Konsumen": "Buyer A",
-                }
-            ]
-        )
-        scheduled_days = pd.DataFrame(
-            [
-                {
-                    "Minggu_Akhir": week_end,
-                    "Tanggal": workday,
-                    "SPG_Key": "ayu",
-                    "Nama_SPG": "Ayu",
-                    "Target_SPG": 50,
-                }
-            ]
-        )
-
-        ranking, _ = reportspg._build_spg_date_range_leaderboard(
-            sales,
-            scheduled_days,
-            workday,
-            workday,
-            selected_brands=["Brand A"],
-        )
-
-        ayu = ranking.iloc[0]
-        self.assertEqual(ayu["Omset_Bungkus"], 30)
-        self.assertEqual(ayu["Target_SPG"], 50)
-
-    def test_empty_schedule_returns_empty_ranking_for_selected_brand(self):
+    def test_empty_schedule_returns_empty_ranking_for_selected_spg(self):
         workday = date(2026, 1, 3)
         scheduled_days = pd.DataFrame(
             columns=[
@@ -289,11 +195,104 @@ class SpgLeaderboardTests(unittest.TestCase):
             scheduled_days,
             workday,
             workday,
-            selected_brands=["Brand A"],
+            selected_spg_keys={"ayu"},
         )
 
         self.assertTrue(ranking.empty)
         self.assertTrue(weekly_shifts.empty)
+
+    def test_period_totals_use_filtered_sales_and_scheduled_spg_targets(self):
+        first_day = date(2026, 1, 3)
+        next_day = date(2026, 1, 4)
+        week_end = date(2026, 1, 9)
+        sales = pd.DataFrame(
+            [
+                {
+                    "Tanggal": first_day,
+                    "SPG_Key": "ayu",
+                    "Jumlah_Bungkus": 30,
+                    "Omset_Rp": 300_000,
+                    "Nama_Konsumen": "Buyer 1",
+                },
+                {
+                    "Tanggal": next_day,
+                    "SPG_Key": "ayu",
+                    "Jumlah_Bungkus": 20,
+                    "Omset_Rp": 200_000,
+                    "Nama_Konsumen": "Buyer 2",
+                },
+            ]
+        )
+        scheduled_days = pd.DataFrame(
+            [
+                {
+                    "Minggu_Akhir": week_end,
+                    "Tanggal": first_day,
+                    "SPG_Key": "ayu",
+                    "Nama_SPG": "Ayu",
+                    "Target_SPG": 25,
+                }
+            ]
+        )
+
+        ranking, _ = reportspg._build_spg_date_range_leaderboard(
+            sales,
+            scheduled_days,
+            first_day,
+            next_day,
+        )
+
+        ayu = ranking.iloc[0]
+        self.assertEqual(ayu["Target_SPG"], 25)
+        self.assertEqual(ayu["Omset_Bungkus"], 50)
+        self.assertEqual(ayu["Omset_Rp"], 500_000)
+        self.assertEqual(ayu["Konsumen_Beli"], 2)
+        self.assertEqual(ayu["Pencapaian_Target_Persen"], 200)
+
+    def test_selected_spg_filter_limits_leaderboard_rows_and_totals(self):
+        workday = date(2026, 1, 3)
+        week_end = date(2026, 1, 9)
+        sales = pd.DataFrame(
+            [
+                {
+                    "Tanggal": workday,
+                    "SPG_Key": "ayu",
+                    "Jumlah_Bungkus": 30,
+                    "Omset_Rp": 300_000,
+                    "Nama_Konsumen": "Buyer Ayu",
+                },
+                {
+                    "Tanggal": workday,
+                    "SPG_Key": "bela",
+                    "Jumlah_Bungkus": 40,
+                    "Omset_Rp": 400_000,
+                    "Nama_Konsumen": "Buyer Bela",
+                },
+            ]
+        )
+        scheduled_days = pd.DataFrame(
+            [
+                {
+                    "Minggu_Akhir": week_end,
+                    "Tanggal": workday,
+                    "SPG_Key": spg_key,
+                    "Nama_SPG": name,
+                    "Target_SPG": 25,
+                }
+                for spg_key, name in [("ayu", "Ayu"), ("bela", "Bela")]
+            ]
+        )
+
+        ranking, _ = reportspg._build_spg_date_range_leaderboard(
+            sales,
+            scheduled_days,
+            workday,
+            workday,
+            selected_spg_keys={"ayu"},
+        )
+
+        self.assertEqual(ranking["Nama_SPG"].tolist(), ["Ayu"])
+        self.assertEqual(ranking.iloc[0]["Omset_Rp"], 300_000)
 
     def test_leaderboard_uses_spg_target_instead_of_team_target(self):
         workday = date(2026, 1, 3)
@@ -375,11 +374,6 @@ class SpgLeaderboardTests(unittest.TestCase):
             scheduled_days["Tanggal"] == date(2026, 1, 3), "Target_SPG"
         ].iloc[0]
         self.assertEqual(first_day_target, 50)
-        first_day_targets_by_brand = scheduled_days.loc[
-            scheduled_days["Tanggal"] == date(2026, 1, 3),
-            "Target_Per_Brand",
-        ].iloc[0]
-        self.assertEqual(first_day_targets_by_brand, {"branda": 25, "brandb": 25})
 
 
 if __name__ == "__main__":
