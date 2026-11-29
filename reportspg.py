@@ -4285,6 +4285,57 @@ def render_admin_spg_leaderboard():
             with column:
                 render_dashboard_card(card_content, label)
 
+    if not ranking.empty:
+        st.markdown("### Daftar Lengkap Penilaian SPG")
+        st.caption(
+            "Pencapaian dihitung dari bungkus yang dinilai ÷ target SPG yang dinilai "
+            "pada rentang tanggal terpilih."
+        )
+        complete_ranking = ranking[
+            [
+                "Peringkat",
+                "Nama_SPG",
+                "Omset_Bungkus",
+                "Pencapaian_Bungkus",
+                "Target_Pencapaian",
+                "Omset_Rp",
+                "Konsumen_Beli",
+                "Hari_Berjadwal",
+                "Pencapaian_Target_Persen",
+            ]
+        ].rename(
+            columns={
+                "Nama_SPG": "Nama SPG",
+                "Omset_Bungkus": "Total Bungkus",
+                "Pencapaian_Bungkus": "Bungkus Dinilai",
+                "Target_Pencapaian": "Target SPG Dinilai",
+                "Omset_Rp": "Total Omset",
+                "Konsumen_Beli": "Total Konsumen Beli",
+                "Hari_Berjadwal": "Hari Berjadwal",
+                "Pencapaian_Target_Persen": "Pencapaian",
+            }
+        )
+        complete_ranking["Pencapaian"] = complete_ranking["Pencapaian"].apply(
+            lambda value: f"{format_indonesian_number(value)}%"
+        )
+        complete_ranking["Total Omset"] = complete_ranking["Total Omset"].apply(
+            lambda value: f"Rp {format_indonesian_number(value)}"
+        )
+        st.dataframe(
+            format_sales_table(
+                complete_ranking,
+                columns=[
+                    "Total Bungkus",
+                    "Bungkus Dinilai",
+                    "Target SPG Dinilai",
+                    "Total Konsumen Beli",
+                    "Hari Berjadwal",
+                ],
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+
     st.markdown("### Jumlah Shift SPG per Minggu")
     st.caption(
         "Satu shift dihitung satu kali per SPG per tanggal jadwal, meskipun "
