@@ -50,10 +50,10 @@ flowchart TB
 | Aplikasi, komponen UI, halaman admin, autentikasi, penyimpanan, backup, geografi, dan aturan domain | `reportspg.py` | Seluruh alur aplikasi utama dan halaman admin dalam satu file |
 | Form dan master jadwal | `schedule_entry.py` | Entry jadwal, alokasi kendaraan/merek, dan detail penugasan beserta helper yang dibutuhkan |
 | Sinkronisasi team dan brand | `team_brand_sync.py` | Pencocokan brand dan sinkronisasi master team |
-| Filter Dashboard Utama | Admin → Dashboard | Rentang tanggal dengan preset Hari Ini, 7 Hari, dan Bulan Ini untuk ringkasan, tabel penjualan, dan grafik |
+| Filter Dashboard Utama | Admin → Dashboard | Rentang tanggal dan filter brand dengan preset Hari Ini, 7 Hari, dan Bulan Ini untuk ringkasan, tabel penjualan, dan grafik batang |
 | Pengaturan geotag | Admin → Pengaturan Geotag | Mengatur apakah laporan penjualan SPG wajib berada di dalam poligon |
 | Jadwal hari ini | Admin → Hari Ini | Menambah jadwal mendadak untuk sektor yang belum terisi serta mengedit team, personel, supervisi, dan brand |
-| Leaderboard SPG | Admin → Leaderboard SPG | Filter rentang tanggal dengan preset Hari Ini, 7 Hari, dan Bulan Ini; kartu menampilkan rata-rata pencapaian target, omset, dan konsumen beli per hari jadwal aktif |
+| Leaderboard SPG | Admin → Leaderboard SPG | Filter rentang tanggal dan brand dengan preset Hari Ini, 7 Hari, dan Bulan Ini; kartu menampilkan rata-rata pencapaian target, omset, dan konsumen beli per hari jadwal aktif |
 | Penyimpanan operasional | `*.csv`, `*.xlsx`, `*.json` | Menyimpan rekap laporan, kontak supervisi, jadwal, master data, dan detail penugasan |
 | Batas geografis | `Surabaya Barat.geojson`, `Gresik.geojson` | Memvalidasi posisi pengguna terhadap wilayah kerja |
 | Sinkronisasi awan | Google Apps Script + Google Spreadsheet; Supabase REST API | Backup dan pemuatan data melalui Google Sheets, serta snapshot backup ke Supabase |

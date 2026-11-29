@@ -179,6 +179,59 @@ class SpgLeaderboardTests(unittest.TestCase):
         self.assertEqual(ayu["Konsumen_Beli"], 1)
         self.assertEqual(weekly_shifts.iloc[0]["Jumlah_Shift"], 1)
 
+    def test_brand_filter_limits_sales_and_scheduled_target(self):
+        workday = date(2026, 1, 3)
+        week_end = date(2026, 1, 9)
+        sales = pd.DataFrame(
+            [
+                {
+                    "Minggu_Akhir": week_end,
+                    "Tanggal": workday,
+                    "SPG_Key": "ayu",
+                    "Brand_Rokok": "Brand A",
+                    "Jumlah_Bungkus": 30,
+                    "Omset_Rp": 300_000,
+                    "Nama_Konsumen": "Buyer A",
+                },
+                {
+                    "Minggu_Akhir": week_end,
+                    "Tanggal": workday,
+                    "SPG_Key": "ayu",
+                    "Brand_Rokok": "Brand B",
+                    "Jumlah_Bungkus": 70,
+                    "Omset_Rp": 700_000,
+                    "Nama_Konsumen": "Buyer B",
+                },
+            ]
+        )
+        scheduled_days = pd.DataFrame(
+            [
+                {
+                    "Minggu_Akhir": week_end,
+                    "Tanggal": workday,
+                    "SPG_Key": "ayu",
+                    "Nama_SPG": "Ayu",
+                    "Target_SPG": 50,
+                    "Target_Per_Brand": {"branda": 25, "brandb": 25},
+                }
+            ]
+        )
+
+        ranking, _ = reportspg._build_spg_date_range_leaderboard(
+            sales,
+            scheduled_days,
+            workday,
+            workday,
+            selected_brands=["Brand A"],
+        )
+
+        ayu = ranking.iloc[0]
+        self.assertEqual(ayu["Omset_Bungkus"], 30)
+        self.assertEqual(ayu["Omset_Rp"], 300_000)
+        self.assertEqual(ayu["Konsumen_Beli"], 1)
+        self.assertEqual(ayu["Target_SPG"], 25)
+        self.assertEqual(ayu["Pencapaian_Target_Persen"], 120)
+
     def test_shift_count_deduplicates_same_spg_and_date_across_sectors(self):
         details = {
             "2026-01-03 00:00:00|surabaya|a": {
@@ -210,6 +263,11 @@ class SpgLeaderboardTests(unittest.TestCase):
             scheduled_days["Tanggal"] == date(2026, 1, 3), "Target_SPG"
         ].iloc[0]
         self.assertEqual(first_day_target, 50)
+        first_day_targets_by_brand = scheduled_days.loc[
+            scheduled_days["Tanggal"] == date(2026, 1, 3),
+            "Target_Per_Brand",
+        ].iloc[0]
+        self.assertEqual(first_day_targets_by_brand, {"branda": 25, "brandb": 25})
 
 
 if __name__ == "__main__":

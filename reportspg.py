@@ -2301,22 +2301,53 @@ def _render_admin_date_range_filter(
     key_prefix: str,
     default_start: date | None = None,
     default_end: date | None = None,
-) -> tuple[date, date]:
+    brand_options: list[str] | None = None,
+) -> tuple[date, date, list[str]]:
     today = (datetime.utcnow() + timedelta(hours=7)).date()
     start_key = f"{key_prefix}_start"
     end_key = f"{key_prefix}_end"
     applied_start_key = f"{key_prefix}_applied_start"
     applied_end_key = f"{key_prefix}_applied_end"
+    brand_key = f"{key_prefix}_brands"
+    applied_brand_key = f"{key_prefix}_applied_brands"
+    brand_options_key = f"{key_prefix}_brand_options"
+    brand_options = list(brand_options or [])
+    previous_brand_options = st.session_state.get(brand_options_key)
+    if previous_brand_options is not None:
+        selected_brands = st.session_state.get(brand_key, previous_brand_options)
+        applied_brands = st.session_state.get(
+            applied_brand_key, previous_brand_options
+        )
+        st.session_state[brand_key] = (
+            brand_options
+            if selected_brands == previous_brand_options
+            else [brand for brand in selected_brands if brand in brand_options]
+        )
+        st.session_state[applied_brand_key] = (
+            brand_options
+            if applied_brands == previous_brand_options
+            else [brand for brand in applied_brands if brand in brand_options]
+        )
+    st.session_state[brand_options_key] = brand_options
     st.session_state.setdefault(start_key, default_start or today)
     st.session_state.setdefault(end_key, default_end or today)
     st.session_state.setdefault(applied_start_key, st.session_state[start_key])
     st.session_state.setdefault(applied_end_key, st.session_state[end_key])
+    st.session_state.setdefault(brand_key, brand_options)
+    st.session_state.setdefault(applied_brand_key, st.session_state[brand_key])
 
     date_columns = st.columns(2)
     with date_columns[0]:
         st.date_input("Dari", key=start_key)
     with date_columns[1]:
         st.date_input("Sampai", key=end_key)
+
+    st.multiselect(
+        "Filter Brand / Merek Rokok",
+        options=brand_options,
+        key=brand_key,
+    )
+    st.caption("Kosongkan pilihan brand untuk menampilkan semua brand.")
 
     preset_columns = st.columns(3)
     for column, preset in zip(
@@ -2345,6 +2376,9 @@ def _render_admin_date_range_filter(
         else:
             st.session_state[applied_start_key] = start
             st.session_state[applied_end_key] = end
+            st.session_state[applied_brand_key] = list(
+                st.session_state[brand_key]
+            )
             st.session_state[f"{key_prefix}_invalid_range"] = False
 
     if st.session_state.get(f"{key_prefix}_invalid_range"):
@@ -2353,7 +2387,20 @@ def _render_admin_date_range_filter(
     return (
         st.session_state[applied_start_key],
         st.session_state[applied_end_key],
+        st.session_state[applied_brand_key],
     )
+
+
+def _get_brand_filter_options(sales: pd.DataFrame) -> list[str]:
+    brands = list(load_master_brands())
+    if "Brand_Rokok" in sales.columns:
+        brands.extend(sales["Brand_Rokok"].dropna().astype(str).tolist())
+    unique_brands = {}
+    for brand in brands:
+        label = str(brand or "").strip()
+        if label and label.casefold() not in {"-", "nan", "none"}:
+            unique_brands.setdefault(label.casefold(), label)
+    return sorted(unique_brands.values(), key=str.casefold)
 
 
 def _render_admin_menu_card(label: str, view: str, key: str) -> None:
@@ -2422,12 +2469,18 @@ def render_admin_dashboard():
         today = (datetime.utcnow() + timedelta(hours=7)).date()
         st.session_state.setdefault("admin_sales_start", today)
         st.session_state.setdefault("admin_sales_end", today)
-        dashboard_start_date, dashboard_end_date = (
-            _render_admin_date_range_filter("admin_sales")
+        sales = load_database()
+        dashboard_start_date, dashboard_end_date, dashboard_brands = (
+            _render_admin_date_range_filter(
+                "admin_sales",
+                brand_options=_get_brand_filter_options(sales),
+            )
         )
+        dashboard_brand_keys = {
+            normalize_brand_key(brand) for brand in dashboard_brands
+        }
 
         st.markdown("### Grafik Penjualan")
-        sales = load_database()
         if sales.empty or "Waktu" not in sales.columns:
             st.info("Belum ada data penjualan pada rentang tanggal ini.")
         else:
@@ -2442,16 +2495,32 @@ def render_admin_dashboard():
                     dashboard_start_date, dashboard_end_date
                 )
             ]
+            if dashboard_brand_keys and "Brand_Rokok" in sales.columns:
+                sales = sales[
+                    sales["Brand_Rokok"]
+                    .fillna("")
+                    .apply(normalize_brand_key)
+                    .isin(dashboard_brand_keys)
+                ]
             if sales.empty:
-                st.info("Belum ada data penjualan pada rentang tanggal ini.")
+                st.info(
+                    "Belum ada data penjualan untuk rentang tanggal dan brand "
+                    "yang dipilih."
+                )
             else:
                 chart = (
-                    sales.groupby("Tanggal_Grafik")["Jumlah_Bungkus"]
+                    sales.groupby(
+                        ["Tanggal_Grafik", "Brand_Rokok"],
+                        as_index=False,
+                    )["Jumlah_Bungkus"]
                     .sum()
-                    .sort_index()
+                    .sort_values("Tanggal_Grafik")
                 )
-                st.line_chart(
-                    chart.rename("Bungkus terjual"),
+                st.bar_chart(
+                    chart,
+                    x="Tanggal_Grafik",
+                    y="Jumlah_Bungkus",
+                    color="Brand_Rokok",
                     use_container_width=True,
                 )
 
@@ -2507,8 +2576,17 @@ def render_admin_dashboard():
                 dashboard_start_date, dashboard_end_date
             )
         ].copy()
+        if dashboard_brand_keys and "Brand_Rokok" in df_all_users.columns:
+            df_all_users = df_all_users[
+                df_all_users["Brand_Rokok"]
+                .fillna("")
+                .apply(normalize_brand_key)
+                .isin(dashboard_brand_keys)
+            ].copy()
         if df_all_users.empty:
-            st.info("Tidak ada data penjualan pada rentang tanggal yang dipilih.")
+            st.info(
+                "Tidak ada data penjualan pada rentang tanggal dan brand yang dipilih."
+            )
             return
         df_all_users["Tanggal"] = df_all_users["Waktu_Dt"].dt.strftime("%d-%m-%Y")
         df_all_users = add_custom_week_columns(df_all_users, "Waktu_Dt")
@@ -3683,7 +3761,7 @@ def _get_spg_schedule_data():
     target_columns = ["SPG_Key", "Tanggal", "Target_SPG"]
     if not shift_days:
         scheduled_days = pd.DataFrame(
-            columns=[*shift_day_columns, "Target_SPG"]
+            columns=[*shift_day_columns, "Target_SPG", "Target_Per_Brand"]
         )
         weekly_shifts = pd.DataFrame(
             columns=["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]
@@ -3695,11 +3773,18 @@ def _get_spg_schedule_data():
         {
             "SPG_Key": spg_key,
             "Tanggal": work_date,
+            "Brand_Key": brand_key,
             "Target_SPG": target,
         }
-        for (spg_key, work_date, _), target in shift_targets.items()
+        for (spg_key, work_date, brand_key), target in shift_targets.items()
     ]
     target_by_day = pd.DataFrame(target_rows, columns=target_columns)
+    target_per_brand = {}
+    for row in target_rows:
+        day_key = (row["SPG_Key"], row["Tanggal"])
+        target_per_brand.setdefault(day_key, {})[row["Brand_Key"]] = row[
+            "Target_SPG"
+        ]
     if not target_by_day.empty:
         target_by_day = target_by_day.groupby(
             ["SPG_Key", "Tanggal"], as_index=False
@@ -3712,6 +3797,10 @@ def _get_spg_schedule_data():
     else:
         scheduled_days["Target_SPG"] = 0
     scheduled_days["Target_SPG"] = scheduled_days["Target_SPG"].fillna(0)
+    scheduled_days["Target_Per_Brand"] = [
+        target_per_brand.get((row["SPG_Key"], row["Tanggal"]), {})
+        for _, row in scheduled_days.iterrows()
+    ]
 
     weekly_shifts = (
         scheduled_days.groupby(
@@ -3725,10 +3814,32 @@ def _get_spg_schedule_data():
     return scheduled_days, weekly_shifts
 
 
-def _build_spg_date_range_leaderboard(sales, scheduled_days, start_date, end_date):
+def _build_spg_date_range_leaderboard(
+    sales,
+    scheduled_days,
+    start_date,
+    end_date,
+    selected_brands=None,
+):
+    selected_brand_keys = {
+        normalize_brand_key(brand) for brand in (selected_brands or [])
+    }
     selected_days = scheduled_days[
         scheduled_days["Tanggal"].between(start_date, end_date)
-    ]
+    ].copy()
+    if selected_brand_keys:
+        selected_days = selected_days[
+            selected_days["Target_Per_Brand"].apply(
+                lambda targets: bool(selected_brand_keys.intersection(targets))
+            )
+        ].copy()
+        selected_days["Target_SPG"] = selected_days["Target_Per_Brand"].apply(
+            lambda targets: sum(
+                target
+                for brand, target in targets.items()
+                if brand in selected_brand_keys
+            )
+        )
     weekly_shifts = (
         selected_days.groupby(["Minggu_Akhir", "SPG_Key"], as_index=False)
         .agg(
@@ -3753,7 +3864,15 @@ def _build_spg_date_range_leaderboard(sales, scheduled_days, start_date, end_dat
         Target_SPG=("Target_SPG", "sum")
     )
     scheduled_dates = selected_days[["SPG_Key", "Tanggal"]].drop_duplicates()
-    period_sales = sales[sales["Tanggal"].between(start_date, end_date)].merge(
+    period_sales = sales[sales["Tanggal"].between(start_date, end_date)]
+    if selected_brand_keys and "Brand_Rokok" in period_sales.columns:
+        period_sales = period_sales[
+            period_sales["Brand_Rokok"]
+            .fillna("")
+            .apply(normalize_brand_key)
+            .isin(selected_brand_keys)
+        ]
+    period_sales = period_sales.merge(
         scheduled_dates,
         on=["SPG_Key", "Tanggal"],
         how="inner",
@@ -4006,10 +4125,11 @@ def render_admin_spg_leaderboard():
     default_start = available_dates.min() if not available_dates.empty else today
     default_end = available_dates.max() if not available_dates.empty else today
     st.markdown("### Filter Tanggal")
-    selected_start, selected_end = _render_admin_date_range_filter(
+    selected_start, selected_end, selected_brands = _render_admin_date_range_filter(
         "admin_spg_leaderboard",
         default_start=default_start,
         default_end=default_end,
+        brand_options=_get_brand_filter_options(sales),
     )
     st.caption(
         f"Periode leaderboard: {selected_start.strftime('%d-%m-%Y')} – "
@@ -4021,6 +4141,7 @@ def render_admin_spg_leaderboard():
         scheduled_days,
         selected_start,
         selected_end,
+        selected_brands,
     )
 
     if ranking.empty:
