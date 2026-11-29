@@ -272,6 +272,29 @@ class SpgLeaderboardTests(unittest.TestCase):
         self.assertEqual(ayu["Omset_Bungkus"], 30)
         self.assertEqual(ayu["Target_SPG"], 50)
 
+    def test_empty_schedule_returns_empty_ranking_for_selected_brand(self):
+        workday = date(2026, 1, 3)
+        scheduled_days = pd.DataFrame(
+            columns=[
+                "Minggu_Akhir",
+                "Tanggal",
+                "SPG_Key",
+                "Nama_SPG",
+                "Target_SPG",
+            ]
+        )
+
+        ranking, weekly_shifts = reportspg._build_spg_date_range_leaderboard(
+            pd.DataFrame(),
+            scheduled_days,
+            workday,
+            workday,
+            selected_brands=["Brand A"],
+        )
+
+        self.assertTrue(ranking.empty)
+        self.assertTrue(weekly_shifts.empty)
+
     def test_shift_count_deduplicates_same_spg_and_date_across_sectors(self):
         details = {
             "2026-01-03 00:00:00|surabaya|a": {

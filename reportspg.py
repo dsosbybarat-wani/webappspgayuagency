@@ -3827,6 +3827,10 @@ def _build_spg_date_range_leaderboard(
     selected_days = scheduled_days[
         scheduled_days["Tanggal"].between(start_date, end_date)
     ].copy()
+    if selected_days.empty:
+        return pd.DataFrame(), pd.DataFrame(
+            columns=["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]
+        )
     has_brand_targets = "Target_Per_Brand" in selected_days.columns
     if selected_brand_keys and has_brand_targets:
         selected_days["Target_Per_Brand"] = selected_days[
@@ -4139,7 +4143,11 @@ def render_admin_spg_leaderboard():
         f"Periode leaderboard: {selected_start.strftime('%d-%m-%Y')} – "
         f"{selected_end.strftime('%d-%m-%Y')}."
     )
-    if selected_brands and "Target_Per_Brand" not in scheduled_days.columns:
+    if (
+        selected_brands
+        and not scheduled_days.empty
+        and "Target_Per_Brand" not in scheduled_days.columns
+    ):
         st.warning(
             "Data jadwal belum memiliki target per brand. Penjualan difilter "
             "berdasarkan brand, tetapi target pencapaian masih memakai total "
@@ -4155,7 +4163,10 @@ def render_admin_spg_leaderboard():
     )
 
     if ranking.empty:
-        st.info("Tidak ada jadwal shift SPG pada rentang tanggal yang dipilih.")
+        if selected_start == today and selected_end == today:
+            st.info("Belum ada data untuk hari ini.")
+        else:
+            st.info("Tidak ada jadwal shift SPG pada rentang tanggal yang dipilih.")
     else:
         st.markdown("### 🏆 Peringkat SPG")
         _render_spg_leaderboard_podium(ranking)
