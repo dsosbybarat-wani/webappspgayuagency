@@ -308,6 +308,177 @@ def save_supervisi_database(df):
     write_dataframe_atomic(df, DB_SUPERVISI_KONTAK_FILE)
 
 
+def build_sales_upload_template_csv() -> bytes:
+    sample_row = {
+        "Waktu": (datetime.utcnow() + timedelta(hours=7)).strftime("%Y-%m-%d %H:%M:%S"),
+        "Promotor": "Team Matcha",
+        "Plat_Mobil": "L 1234 ABC",
+        "Nama_SPG": "Nanda",
+        "Kota_Kab": "Surabaya",
+        "Kecamatan": "Tegalsari",
+        "Warkop_LKK": "Warkop Cak No",
+        "Alamat_Warkop": "Jl. Basuki Rahmat No. 10",
+        "Brand_Rokok": "Black Matcha K12",
+        "Nama_Konsumen": "Budi Santoso",
+        "Gender": "L",
+        "Range_Umur": "25-30",
+        "No_HP": "081234567890",
+        "Instagram": "@budisantoso",
+        "Jumlah_Bungkus": 2,
+        "Rokok_Asal_BUMO": "Sampoerna Mild",
+        "Latitude": -7.265757,
+        "Longitude": 112.734146,
+    }
+    df_template = pd.DataFrame([sample_row], columns=EXPECTED_COLUMNS)
+    return df_template.to_csv(index=False).encode("utf-8-sig")
+
+
+def build_sales_upload_template_excel() -> bytes:
+    sample_row = {
+        "Waktu": (datetime.utcnow() + timedelta(hours=7)).strftime("%Y-%m-%d %H:%M:%S"),
+        "Promotor": "Team Matcha",
+        "Plat_Mobil": "L 1234 ABC",
+        "Nama_SPG": "Nanda",
+        "Kota_Kab": "Surabaya",
+        "Kecamatan": "Tegalsari",
+        "Warkop_LKK": "Warkop Cak No",
+        "Alamat_Warkop": "Jl. Basuki Rahmat No. 10",
+        "Brand_Rokok": "Black Matcha K12",
+        "Nama_Konsumen": "Budi Santoso",
+        "Gender": "L",
+        "Range_Umur": "25-30",
+        "No_HP": "081234567890",
+        "Instagram": "@budisantoso",
+        "Jumlah_Bungkus": 2,
+        "Rokok_Asal_BUMO": "Sampoerna Mild",
+        "Latitude": -7.265757,
+        "Longitude": 112.734146,
+    }
+    df_template = pd.DataFrame([sample_row], columns=EXPECTED_COLUMNS)
+    df_petunjuk = pd.DataFrame(
+        [
+            {"Kolom": "Waktu", "Wajib": "Ya", "Format / Contoh": "YYYY-MM-DD HH:MM:SS (contoh: 2026-11-29 14:30:00)"},
+            {"Kolom": "Promotor", "Wajib": "Ya", "Format / Contoh": "Nama Team sesuai Master Team"},
+            {"Kolom": "Plat_Mobil", "Wajib": "Opsional", "Format / Contoh": "Plat nomor kendaraan (isi '-' jika kosong)"},
+            {"Kolom": "Nama_SPG", "Wajib": "Ya", "Format / Contoh": "Nama SPG bertugas"},
+            {"Kolom": "Kota_Kab", "Wajib": "Ya", "Format / Contoh": "Surabaya atau Gresik"},
+            {"Kolom": "Kecamatan", "Wajib": "Ya", "Format / Contoh": "Nama Kecamatan sesuai wilayah"},
+            {"Kolom": "Warkop_LKK", "Wajib": "Ya", "Format / Contoh": "Nama Warkop atau titik LKK"},
+            {"Kolom": "Alamat_Warkop", "Wajib": "Opsional", "Format / Contoh": "Alamat lokasi atau '-'"},
+            {"Kolom": "Brand_Rokok", "Wajib": "Ya", "Format / Contoh": "Nama brand sesuai Master Brand"},
+            {"Kolom": "Nama_Konsumen", "Wajib": "Ya", "Format / Contoh": "Nama pembeli"},
+            {"Kolom": "Gender", "Wajib": "Opsional", "Format / Contoh": "L atau P"},
+            {"Kolom": "Range_Umur", "Wajib": "Opsional", "Format / Contoh": "18-24, 25-30, 31-35, 36-44, 45+"},
+            {"Kolom": "No_HP", "Wajib": "Opsional", "Format / Contoh": "Nomor HP konsumen"},
+            {"Kolom": "Instagram", "Wajib": "Opsional", "Format / Contoh": "@username atau '-'"},
+            {"Kolom": "Jumlah_Bungkus", "Wajib": "Ya", "Format / Contoh": "Angka bulat > 0"},
+            {"Kolom": "Rokok_Asal_BUMO", "Wajib": "Opsional", "Format / Contoh": "Merk rokok sebelumnya"},
+            {"Kolom": "Latitude", "Wajib": "Opsional", "Format / Contoh": "Titik desimal (contoh: -7.265757)"},
+            {"Kolom": "Longitude", "Wajib": "Opsional", "Format / Contoh": "Titik desimal (contoh: 112.734146)"},
+        ]
+    )
+
+    buffer = BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        df_template.to_excel(writer, sheet_name="Data_Penjualan", index=False)
+        df_petunjuk.to_excel(writer, sheet_name="Petunjuk_Pengisian", index=False)
+        ws = writer.sheets["Data_Penjualan"]
+        ws.freeze_panes = "A2"
+        for col_idx, col_name in enumerate(EXPECTED_COLUMNS, start=1):
+            ws.column_dimensions[ws.cell(row=1, column=col_idx).column_letter].width = max(len(col_name) + 6, 18)
+    return buffer.getvalue()
+
+
+def parse_and_validate_sales_upload(uploaded_file) -> tuple[pd.DataFrame | None, list[str]]:
+    file_name = str(getattr(uploaded_file, "name", "")).lower()
+    try:
+        uploaded_file.seek(0)
+        if file_name.endswith(".csv"):
+            try:
+                raw_df = pd.read_csv(uploaded_file, dtype={"No_HP": str})
+            except UnicodeDecodeError:
+                uploaded_file.seek(0)
+                raw_df = pd.read_csv(uploaded_file, encoding="latin1", dtype={"No_HP": str})
+        elif file_name.endswith((".xlsx", ".xls")):
+            xls = pd.ExcelFile(uploaded_file)
+            target_sheet = "Data_Penjualan" if "Data_Penjualan" in xls.sheet_names else xls.sheet_names[0]
+            raw_df = pd.read_excel(xls, sheet_name=target_sheet, dtype={"No_HP": str})
+        else:
+            return None, ["Format file tidak didukung. Gunakan file `.csv` atau `.xlsx`."]
+    except Exception as exc:
+        return None, [f"File gagal dibaca: {exc}"]
+
+    if raw_df is None or raw_df.empty:
+        return None, ["File kosong atau tidak memiliki baris data."]
+
+    raw_df.columns = [str(col).strip() for col in raw_df.columns]
+    if "Usia" in raw_df.columns and "Range_Umur" not in raw_df.columns:
+        raw_df = raw_df.rename(columns={"Usia": "Range_Umur"})
+
+    col_lookup = {col.casefold(): col for col in raw_df.columns}
+    missing_cols = [col for col in EXPECTED_COLUMNS if col.casefold() not in col_lookup]
+    if missing_cols:
+        return None, [f"Kolom wajib tidak ditemukan: {', '.join(missing_cols)}"]
+
+    df_clean = pd.DataFrame()
+    for expected_col in EXPECTED_COLUMNS:
+        df_clean[expected_col] = raw_df[col_lookup[expected_col.casefold()]]
+
+    df_clean = df_clean.dropna(how="all").reset_index(drop=True)
+    if df_clean.empty:
+        return None, ["Tidak ada baris transaksi valid di dalam file."]
+
+    errors = []
+    parsed_times = pd.to_datetime(df_clean["Waktu"], errors="coerce")
+    invalid_time_rows = df_clean.index[parsed_times.isna()].tolist()
+    if invalid_time_rows:
+        baris_err = ", ".join(str(i + 2) for i in invalid_time_rows[:10])
+        errors.append(f"Format kolom `Waktu` tidak valid pada baris Excel/CSV: {baris_err}.")
+    df_clean["Waktu"] = parsed_times.dt.strftime("%Y-%m-%d %H:%M:%S")
+
+    qty_numeric = pd.to_numeric(df_clean["Jumlah_Bungkus"], errors="coerce")
+    invalid_qty_rows = df_clean.index[qty_numeric.isna() | (qty_numeric <= 0)].tolist()
+    if invalid_qty_rows:
+        baris_err = ", ".join(str(i + 2) for i in invalid_qty_rows[:10])
+        errors.append(f"`Jumlah_Bungkus` harus angka lebih dari 0 pada baris: {baris_err}.")
+    df_clean["Jumlah_Bungkus"] = qty_numeric.fillna(0).astype(int)
+
+    required_text_cols = ["Promotor", "Nama_SPG", "Kota_Kab", "Kecamatan", "Warkop_LKK", "Brand_Rokok", "Nama_Konsumen"]
+    for col in required_text_cols:
+        series_str = df_clean[col].fillna("").astype(str).str.strip()
+        df_clean[col] = series_str
+        empty_rows = df_clean.index[series_str.isin(["", "-", "nan", "None"])].tolist()
+        if empty_rows:
+            baris_err = ", ".join(str(i + 2) for i in empty_rows[:10])
+            errors.append(f"Kolom `{col}` wajib diisi pada baris: {baris_err}.")
+
+    optional_text_cols = ["Plat_Mobil", "Alamat_Warkop", "Range_Umur", "No_HP", "Instagram", "Rokok_Asal_BUMO"]
+    for col in optional_text_cols:
+        df_clean[col] = (
+            df_clean[col]
+            .fillna("-")
+            .astype(str)
+            .str.strip()
+            .replace({"": "-", "nan": "-", "None": "-"})
+        )
+
+    df_clean["Gender"] = (
+        df_clean["Gender"]
+        .fillna("L")
+        .astype(str)
+        .str.strip()
+        .str.upper()
+        .apply(lambda g: "P" if g.startswith("P") or g == "F" else "L")
+    )
+    df_clean["Instagram"] = df_clean["Instagram"].apply(
+        lambda ig: "-" if ig in {"", "-"} else f"@{ig.lstrip('@')}"
+    )
+    df_clean["Latitude"] = pd.to_numeric(df_clean["Latitude"], errors="coerce")
+    df_clean["Longitude"] = pd.to_numeric(df_clean["Longitude"], errors="coerce")
+
+    return df_clean[EXPECTED_COLUMNS], errors
+
+
 def load_master_lokasi_excel():
     if os.path.exists(MASTER_LOKASI_FILE):
         try:
@@ -2517,6 +2688,11 @@ def render_admin_dashboard():
                 "Master_Laporan",
                 "admin_card_records",
             )
+            _render_admin_menu_card(
+                "📤  Upload Penjualan\nImport Excel/CSV & template",
+                "Upload_Penjualan",
+                "admin_card_upload_sales",
+            )
         with operational_columns[1]:
             _render_admin_menu_card(
                 "🛠️  Supabase SQL\nKelola database Supabase",
@@ -4382,6 +4558,99 @@ def render_admin_today_schedule():
         st.rerun()
     st.stop()
 
+def render_admin_upload_sales():
+    st.markdown("## 📤 Upload Data Penjualan (Excel & CSV)")
+    st.caption(
+        "Unduh template resmi Excel (.xlsx) atau CSV (.csv), isi data transaksi penjualan SPG, "
+        "lalu unggah untuk menambahkan atau mengganti database penjualan aplikasi."
+    )
+
+    with st.container(border=True):
+        st.markdown("### 1️⃣ Download Template File")
+        st.caption("Gunakan template berikut agar nama kolom dan format tanggal sesuai dengan sistem (`EXPECTED_COLUMNS`).")
+        col_tpl1, col_tpl2 = st.columns(2)
+        with col_tpl1:
+            st.download_button(
+                "⬇️ Download Template Excel (.xlsx)",
+                data=build_sales_upload_template_excel(),
+                file_name="Template_Upload_Penjualan_SPG.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                key="dl_tpl_sales_xlsx",
+            )
+        with col_tpl2:
+            st.download_button(
+                "⬇️ Download Template CSV (.csv)",
+                data=build_sales_upload_template_csv(),
+                file_name="Template_Upload_Penjualan_SPG.csv",
+                mime="text/csv",
+                use_container_width=True,
+                key="dl_tpl_sales_csv",
+            )
+
+    with st.container(border=True):
+        st.markdown("### 2️⃣ Upload & Validasi File Penjualan")
+        uploaded_sales = st.file_uploader(
+            "Pilih file Excel (.xlsx) atau CSV (.csv)",
+            type=["xlsx", "csv"],
+            key="uploader_sales_admin",
+        )
+
+        if uploaded_sales is not None:
+            df_parsed, validation_errors = parse_and_validate_sales_upload(uploaded_sales)
+            if validation_errors:
+                for err_msg in validation_errors:
+                    st.error(f"❌ {err_msg}")
+            elif df_parsed is not None:
+                total_bks_up = int(df_parsed["Jumlah_Bungkus"].sum())
+                st.success(
+                    f"✅ Validasi berhasil! Ditemukan **{len(df_parsed):,} baris transaksi** "
+                    f"dengan total **{total_bks_up:,} bungkus**."
+                )
+                st.dataframe(format_sales_table(df_parsed.head(50)), use_container_width=True, hide_index=True)
+
+                import_mode = st.radio(
+                    "Mode Penyimpanan Data",
+                    options=[
+                        "Tambahkan ke data yang sudah ada (Append)",
+                        "Ganti seluruh data penjualan lama (Replace)",
+                    ],
+                    key="sales_upload_import_mode",
+                )
+                sync_supabase = st.checkbox(
+                    "Ikut kirim entry baru ke antrean sinkronisasi Supabase",
+                    value=True,
+                    key="sales_upload_sync_supabase",
+                )
+
+                if st.button("💾 Proses & Simpan Data Penjualan", type="primary", use_container_width=True, key="btn_commit_upload_sales"):
+                    if import_mode.startswith("Tambahkan"):
+                        df_existing = load_database()
+                        df_final = pd.concat([df_existing, df_parsed], ignore_index=True)
+                    else:
+                        df_final = df_parsed.copy()
+
+                    save_database(df_final)
+
+                    if sync_supabase:
+                        try:
+                            for row_dict in df_parsed.where(pd.notna(df_parsed), None).to_dict(orient="records"):
+                                enqueue_supabase_entry("spg_sale", row_dict)
+                            flush_supabase_entry_queue()
+                        except Exception as exc:
+                            st.warning(f"Data tersimpan lokal, tetapi sinkronisasi Supabase tertunda: {exc}")
+
+                    st.success(
+                        f"🎉 Berhasil menyimpan **{len(df_parsed):,} transaksi** ke database (`{DB_FILE}`)!"
+                    )
+
+    st.markdown("---")
+    if st.button("⬅️ Kembali ke Dashboard", key="btn_back_upload_sales"):
+        st.session_state["admin_view"] = "Dashboard"
+        st.rerun()
+    st.stop()
+
+
 # Source: pages/admin/sidebar.py
 def render_admin_sidebar():
     with st.sidebar:
@@ -4419,6 +4688,9 @@ def render_admin_sidebar():
                 st.rerun()
             if st.button("🗺️ Peta Rute & Poligon", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Peta_Rute" else "secondary"):
                 st.session_state["admin_view"] = "Peta_Rute"
+                st.rerun()
+            if st.button("📤 Upload Data Penjualan", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Upload_Penjualan" else "secondary"):
+                st.session_state["admin_view"] = "Upload_Penjualan"
                 st.rerun()
             st.markdown("##### ⚙️ :red[Master Data]")
             if st.button("🔑 PIN & Hak Akses User", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Master_Akses" else "secondary"):
@@ -7276,6 +7548,7 @@ ADMIN_PAGES = {
     'Analitik': render_admin_analytics,
     'Peta_Rute': render_admin_map,
     'Master_Laporan': render_admin_records,
+    'Upload_Penjualan': render_admin_upload_sales,
     'Supabase_SQL': render_admin_sql_editor,
 }
 
