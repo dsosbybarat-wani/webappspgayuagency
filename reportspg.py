@@ -2285,7 +2285,7 @@ def _open_admin_view(view: str) -> None:
     st.rerun()
 
 
-def _set_admin_sales_range(preset: str) -> None:
+def _set_admin_date_range_preset(preset: str, key_prefix: str) -> None:
     today = (datetime.utcnow() + timedelta(hours=7)).date()
     if preset == "7 Hari":
         start = today - timedelta(days=6)
@@ -2293,9 +2293,67 @@ def _set_admin_sales_range(preset: str) -> None:
         start = today.replace(day=1)
     else:
         start = today
-    st.session_state["admin_sales_start"] = start
-    st.session_state["admin_sales_end"] = today
-    st.session_state["admin_sales_chart_requested"] = False
+    st.session_state[f"{key_prefix}_start"] = start
+    st.session_state[f"{key_prefix}_end"] = today
+
+
+def _render_admin_date_range_filter(
+    key_prefix: str,
+    default_start: date | None = None,
+    default_end: date | None = None,
+) -> tuple[date, date]:
+    today = (datetime.utcnow() + timedelta(hours=7)).date()
+    start_key = f"{key_prefix}_start"
+    end_key = f"{key_prefix}_end"
+    applied_start_key = f"{key_prefix}_applied_start"
+    applied_end_key = f"{key_prefix}_applied_end"
+    st.session_state.setdefault(start_key, default_start or today)
+    st.session_state.setdefault(end_key, default_end or today)
+    st.session_state.setdefault(applied_start_key, st.session_state[start_key])
+    st.session_state.setdefault(applied_end_key, st.session_state[end_key])
+
+    date_columns = st.columns(2)
+    with date_columns[0]:
+        st.date_input("Dari", key=start_key)
+    with date_columns[1]:
+        st.date_input("Sampai", key=end_key)
+
+    preset_columns = st.columns(3)
+    for column, preset in zip(
+        preset_columns, ("Hari Ini", "7 Hari", "Bulan Ini")
+    ):
+        with column:
+            st.button(
+                preset,
+                key=f"{key_prefix}_preset_{preset}",
+                on_click=_set_admin_date_range_preset,
+                args=(preset, key_prefix),
+                type="secondary",
+                use_container_width=True,
+            )
+
+    if st.button(
+        "⌕  Tampilkan",
+        key=f"{key_prefix}_apply",
+        type="primary",
+        use_container_width=True,
+    ):
+        start = st.session_state[start_key]
+        end = st.session_state[end_key]
+        if start > end:
+            st.session_state[f"{key_prefix}_invalid_range"] = True
+        else:
+            st.session_state[applied_start_key] = start
+            st.session_state[applied_end_key] = end
+            st.session_state[f"{key_prefix}_invalid_range"] = False
+
+    if st.session_state.get(f"{key_prefix}_invalid_range"):
+        st.warning("Tanggal mulai harus sebelum atau sama dengan tanggal akhir.")
+
+    return (
+        st.session_state[applied_start_key],
+        st.session_state[applied_end_key],
+    )
 
 
 def _render_admin_menu_card(label: str, view: str, key: str) -> None:
@@ -2356,69 +2414,46 @@ def render_admin_dashboard():
                 _render_admin_menu_card(label, view, key)
 
     with st.container(border=True):
-        st.markdown("### Grafik Penjualan")
+        st.markdown("### Filter Tanggal Dashboard")
+        st.caption(
+            "Rentang tanggal ini mengatur ringkasan, tabel penjualan, dan grafik "
+            "di Dashboard Utama."
+        )
         today = (datetime.utcnow() + timedelta(hours=7)).date()
         st.session_state.setdefault("admin_sales_start", today)
         st.session_state.setdefault("admin_sales_end", today)
-        st.session_state.setdefault("admin_sales_chart_requested", False)
+        dashboard_start_date, dashboard_end_date = (
+            _render_admin_date_range_filter("admin_sales")
+        )
 
-        preset_columns = st.columns(3)
-        for column, preset in zip(preset_columns, ("Hari Ini", "7 Hari", "Bulan Ini")):
-            with column:
-                st.button(
-                    preset,
-                    key=f"admin_sales_preset_{preset}",
-                    on_click=_set_admin_sales_range,
-                    args=(preset,),
-                    type="secondary",
+        st.markdown("### Grafik Penjualan")
+        sales = load_database()
+        if sales.empty or "Waktu" not in sales.columns:
+            st.info("Belum ada data penjualan pada rentang tanggal ini.")
+        else:
+            sales["Tanggal_Grafik"] = pd.to_datetime(
+                sales["Waktu"], errors="coerce"
+            ).dt.date
+            sales["Jumlah_Bungkus"] = pd.to_numeric(
+                sales["Jumlah_Bungkus"], errors="coerce"
+            ).fillna(0)
+            sales = sales[
+                sales["Tanggal_Grafik"].between(
+                    dashboard_start_date, dashboard_end_date
+                )
+            ]
+            if sales.empty:
+                st.info("Belum ada data penjualan pada rentang tanggal ini.")
+            else:
+                chart = (
+                    sales.groupby("Tanggal_Grafik")["Jumlah_Bungkus"]
+                    .sum()
+                    .sort_index()
+                )
+                st.line_chart(
+                    chart.rename("Bungkus terjual"),
                     use_container_width=True,
                 )
-
-        with st.form("admin_sales_chart_form"):
-            date_columns = st.columns(2)
-            with date_columns[0]:
-                start_date = st.date_input("Dari", key="admin_sales_start")
-            with date_columns[1]:
-                end_date = st.date_input("Sampai", key="admin_sales_end")
-            show_sales_chart = st.form_submit_button(
-                "⌕  Tampilkan",
-                type="primary",
-                use_container_width=True,
-            )
-
-        if show_sales_chart:
-            st.session_state["admin_sales_chart_requested"] = True
-        if st.session_state["admin_sales_chart_requested"]:
-            if start_date > end_date:
-                st.warning("Tanggal mulai harus sebelum atau sama dengan tanggal akhir.")
-            else:
-                sales = load_database()
-                if sales.empty or "Waktu" not in sales.columns:
-                    st.info("Belum ada data penjualan pada rentang tanggal ini.")
-                else:
-                    sales["Tanggal_Grafik"] = pd.to_datetime(
-                        sales["Waktu"], errors="coerce"
-                    ).dt.date
-                    sales["Jumlah_Bungkus"] = pd.to_numeric(
-                        sales["Jumlah_Bungkus"], errors="coerce"
-                    ).fillna(0)
-                    sales = sales[
-                        sales["Tanggal_Grafik"].between(start_date, end_date)
-                    ]
-                    if sales.empty:
-                        st.info("Belum ada data penjualan pada rentang tanggal ini.")
-                    else:
-                        chart = (
-                            sales.groupby("Tanggal_Grafik")["Jumlah_Bungkus"]
-                            .sum()
-                            .sort_index()
-                        )
-                        st.line_chart(
-                            chart.rename("Bungkus terjual"),
-                            use_container_width=True,
-                        )
-        else:
-            st.caption("Pilih rentang tanggal untuk melihat grafik penjualan.")
 
     with st.container(border=True):
         st.markdown("### Analitik")
@@ -2466,135 +2501,101 @@ def render_admin_dashboard():
 
     if not df_all_users.empty:
         df_all_users["Waktu_Dt"] = pd.to_datetime(df_all_users["Waktu"], errors="coerce")
+        df_all_users["Tanggal_Date"] = df_all_users["Waktu_Dt"].dt.date
+        df_all_users = df_all_users[
+            df_all_users["Tanggal_Date"].between(
+                dashboard_start_date, dashboard_end_date
+            )
+        ].copy()
+        if df_all_users.empty:
+            st.info("Tidak ada data penjualan pada rentang tanggal yang dipilih.")
+            return
         df_all_users["Tanggal"] = df_all_users["Waktu_Dt"].dt.strftime("%d-%m-%Y")
         df_all_users = add_custom_week_columns(df_all_users, "Waktu_Dt")
         df_all_users["Jumlah_Bungkus"] = pd.to_numeric(df_all_users["Jumlah_Bungkus"], errors="coerce").fillna(0)
 
-        today_dt = datetime.utcnow() + timedelta(hours=7)
-        today_str = today_dt.strftime("%d-%m-%Y")
-        current_month_str = today_dt.strftime("%m-%Y")
-        current_week_label, _ = get_custom_week_info(today_dt)
-
-        df_today = df_all_users[df_all_users["Tanggal"] == today_str].copy()
-        omset_hari_ini = int(df_today["Jumlah_Bungkus"].sum())
-        konsumen_hari_ini = len(df_today)
-
-        if not df_today.empty:
-            df_today_lb = (
-                df_today.groupby(["Tanggal", "Periode_Minggu", "Promotor", "Kota_Kab", "Brand_Rokok"])
-                .agg(Total_Omset_Team=("Jumlah_Bungkus", "sum"))
-                .reset_index()
+        total_packs_range = int(df_all_users["Jumlah_Bungkus"].sum())
+        total_consumers_range = len(df_all_users)
+        target_groups = (
+            df_all_users.groupby(
+                ["Tanggal", "Promotor", "Kota_Kab", "Brand_Rokok"],
+                dropna=False,
             )
-            df_today_lb["Brand_Rokok_Clean"] = df_today_lb["Brand_Rokok"].apply(clean_brand_target_name)
-            df_today_lb = (
-                df_today_lb.groupby(["Tanggal", "Periode_Minggu", "Promotor", "Kota_Kab", "Brand_Rokok_Clean"])
-                .agg(Total_Omset_Team=("Total_Omset_Team", "sum"))
-                .reset_index()
-                .rename(columns={"Brand_Rokok_Clean": "Brand_Rokok"})
-            )
-            df_today_lb["Target_Team"] = df_today_lb["Brand_Rokok"].apply(
-                lambda brand: get_target_for_brand(brand, "target_team", 50)
-            )
-            target_hari_ini = int(df_today_lb["Target_Team"].sum())
-        else:
-            target_hari_ini = 100
+            .size()
+            .reset_index(name="Jumlah_Entry")
+        )
+        target_groups["Brand_Rokok_Clean"] = target_groups[
+            "Brand_Rokok"
+        ].apply(clean_brand_target_name)
+        target_groups = target_groups.drop_duplicates(
+            ["Tanggal", "Promotor", "Kota_Kab", "Brand_Rokok_Clean"]
+        )
+        target_total_range = int(
+            target_groups["Brand_Rokok_Clean"]
+            .apply(lambda brand: get_target_for_brand(brand, "target_team", 50))
+            .sum()
+        )
+        achievement_range = (
+            int(total_packs_range / target_total_range * 100)
+            if target_total_range > 0
+            else 0
+        )
 
-        if target_hari_ini <= 0:
-            target_hari_ini = 100
-
-        persen_pencapaian = int((omset_hari_ini / target_hari_ini) * 100) if target_hari_ini > 0 else 0
-
-        df_week = df_all_users[df_all_users["Periode_Minggu"] == current_week_label]
-        omset_minggu_ini = int(df_week["Jumlah_Bungkus"].sum())
-        konsumen_minggu_ini = len(df_week)
-
-        df_all_users["Bulan_Tahun"] = df_all_users["Waktu_Dt"].dt.strftime("%m-%Y")
-        df_month = df_all_users[df_all_users["Bulan_Tahun"] == current_month_str]
-        omset_bulan_ini = int(df_month["Jumlah_Bungkus"].sum())
-        konsumen_bulan_ini = len(df_month)
-
-        kpi_col1, kpi_col2, kpi_col3 = st.columns(3)
+        range_label = (
+            f"{dashboard_start_date.strftime('%d-%m-%Y')} – "
+            f"{dashboard_end_date.strftime('%d-%m-%Y')}"
+        )
+        kpi_col1, kpi_col2, kpi_col3, kpi_col4 = st.columns(4)
         with kpi_col1:
             render_dashboard_card(
                 f"""
                 <div>
-                    <div class="card-value">{omset_hari_ini:,} bks</div>
-                    <div class="card-subtext">dari {target_hari_ini} target bks</div>
+                    <div class="card-value">{total_packs_range:,} bks</div>
+                    <div class="card-subtext">{range_label}</div>
                 </div>""",
-                "Omset Hari Ini",
+                "Omset Periode Dipilih",
             )
         with kpi_col2:
-            bar_width = min(persen_pencapaian, 100)
             render_dashboard_card(
                 f"""
                 <div>
-                    <div class="card-value-green">{persen_pencapaian}%</div>
-                    <div class="progress-bar-container">
-                        <div class="progress-bar-fill" style="width: {bar_width}%;"></div>
-                    </div>
+                    <div class="card-value">{target_total_range:,} bks</div>
+                    <div class="card-subtext">{range_label}</div>
                 </div>""",
-                "Pencapaian Omset Hari Ini",
+                "Target Team Periode Dipilih",
             )
         with kpi_col3:
             render_dashboard_card(
                 f"""
                 <div>
-                    <div class="card-value">{konsumen_hari_ini:,}</div>
-                    <div class="card-subtext" style="opacity: 0;">-</div>
+                    <div class="card-value-green">{achievement_range}%</div>
                 </div>""",
-                "Konsumen Beli Hari Ini",
+                "Pencapaian Target Periode Dipilih",
             )
-
-        kpi_col4, kpi_col5, kpi_col6 = st.columns(3)
         with kpi_col4:
             render_dashboard_card(
                 f"""
                 <div>
-                    <div class="card-value">{omset_minggu_ini:,} bks</div>
-                    <div class="card-subtext">{konsumen_minggu_ini:,} Konsumen Minggu Ini</div>
+                    <div class="card-value">{total_consumers_range:,}</div>
+                    <div class="card-subtext">{range_label}</div>
                 </div>""",
-                "Omset Minggu Ini",
-            )
-        with kpi_col5:
-            render_dashboard_card(
-                f"""
-                <div>
-                    <div class="card-value">{omset_bulan_ini:,} bks</div>
-                    <div class="card-subtext" style="opacity: 0;">-</div>
-                </div>""",
-                "Omset Bulan Ini",
-            )
-        with kpi_col6:
-            render_dashboard_card(
-                f"""
-                <div>
-                    <div class="card-value">{konsumen_bulan_ini:,}</div>
-                    <div class="card-subtext" style="opacity: 0;">-</div>
-                </div>""",
-                "Konsumen Beli Bulan Ini",
+                "Konsumen Beli Periode Dipilih",
             )
 
-        all_weeks_admin = sorted(df_all_users["Periode_Minggu"].dropna().unique().tolist(), reverse=True)
-        all_dates_admin = sorted(df_all_users["Tanggal"].dropna().unique().tolist(), reverse=True)
         all_teams_admin = sorted(df_all_users["Promotor"].dropna().unique().tolist())
         all_spgs_admin = sorted(df_all_users["Nama_SPG"].dropna().unique().tolist())
 
         st.markdown("---")
         st.markdown("### 🏆 Leaderboard Team SPG (Berdasarkan Target Team)")
 
-        col_lb_w, col_lb_tgl, col_lb_team = st.columns(3)
-        with col_lb_w:
-            filter_lb_week = st.multiselect("Filter Periode Minggu (Leaderboard)", options=all_weeks_admin, default=all_weeks_admin, key="admin_lb_week")
-        with col_lb_tgl:
-            filter_lb_tgl = st.multiselect("Filter Tanggal (Leaderboard)", options=all_dates_admin, default=all_dates_admin, key="admin_lb_tgl")
-        with col_lb_team:
-            filter_lb_team = st.multiselect("Filter Team SPG (Leaderboard)", options=all_teams_admin, default=all_teams_admin, key="admin_lb_team")
+        filter_lb_team = st.multiselect(
+            "Filter Team SPG (Leaderboard)",
+            options=all_teams_admin,
+            default=all_teams_admin,
+            key="admin_lb_team",
+        )
 
         df_lb_filtered = df_all_users.copy()
-        if filter_lb_week:
-            df_lb_filtered = df_lb_filtered[df_lb_filtered["Periode_Minggu"].isin(filter_lb_week)]
-        if filter_lb_tgl:
-            df_lb_filtered = df_lb_filtered[df_lb_filtered["Tanggal"].isin(filter_lb_tgl)]
         if filter_lb_team:
             df_lb_filtered = df_lb_filtered[df_lb_filtered["Promotor"].isin(filter_lb_team)]
 
@@ -2634,21 +2635,13 @@ def render_admin_dashboard():
         st.markdown("---")
         st.markdown("### 🚬 Jumlah Rokok Laku Per SPG dan Per Merk")
 
-        col_rk_w, col_rk1, col_rk2, col_rk3 = st.columns(4)
-        with col_rk_w:
-            filter_rk_week = st.multiselect("Filter Minggu (Rokok Laku)", options=all_weeks_admin, default=all_weeks_admin, key="admin_rk_week")
-        with col_rk1:
-            filter_rk_tgl = st.multiselect("Filter Tanggal (Rokok Laku)", options=all_dates_admin, default=all_dates_admin, key="admin_rk_tgl")
-        with col_rk2:
+        col_rk_team, col_rk_spg = st.columns(2)
+        with col_rk_team:
             filter_rk_team = st.multiselect("Filter Team (Rokok Laku)", options=all_teams_admin, default=all_teams_admin, key="admin_rk_team")
-        with col_rk3:
+        with col_rk_spg:
             filter_rk_spg = st.multiselect("Filter Nama SPG (Rokok Laku)", options=all_spgs_admin, default=all_spgs_admin, key="admin_rk_spg")
 
         df_rk_filtered = df_all_users.copy()
-        if filter_rk_week:
-            df_rk_filtered = df_rk_filtered[df_rk_filtered["Periode_Minggu"].isin(filter_rk_week)]
-        if filter_rk_tgl:
-            df_rk_filtered = df_rk_filtered[df_rk_filtered["Tanggal"].isin(filter_rk_tgl)]
         if filter_rk_team:
             df_rk_filtered = df_rk_filtered[df_rk_filtered["Promotor"].isin(filter_rk_team)]
         if filter_rk_spg:
@@ -3732,11 +3725,17 @@ def _get_spg_schedule_data():
     return scheduled_days, weekly_shifts
 
 
-def _build_spg_weekly_leaderboard(sales, shifts, scheduled_days, selected_weeks):
-    weekly_shifts = shifts[shifts["Minggu_Akhir"].isin(selected_weeks)]
+def _build_spg_date_range_leaderboard(sales, scheduled_days, start_date, end_date):
     selected_days = scheduled_days[
-        scheduled_days["Minggu_Akhir"].isin(selected_weeks)
+        scheduled_days["Tanggal"].between(start_date, end_date)
     ]
+    weekly_shifts = (
+        selected_days.groupby(["Minggu_Akhir", "SPG_Key"], as_index=False)
+        .agg(
+            Nama_SPG=("Nama_SPG", "first"),
+            Jumlah_Shift=("Tanggal", "nunique"),
+        )[["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]]
+    )
     scheduled_weeks = (
         weekly_shifts.groupby("SPG_Key", as_index=False)
         .agg(
@@ -3754,7 +3753,7 @@ def _build_spg_weekly_leaderboard(sales, shifts, scheduled_days, selected_weeks)
         Target_SPG=("Target_SPG", "sum")
     )
     scheduled_dates = selected_days[["SPG_Key", "Tanggal"]].drop_duplicates()
-    period_sales = sales[sales["Minggu_Akhir"].isin(selected_weeks)].merge(
+    period_sales = sales[sales["Tanggal"].between(start_date, end_date)].merge(
         scheduled_dates,
         on=["SPG_Key", "Tanggal"],
         how="inner",
@@ -3956,7 +3955,7 @@ def render_admin_spg_leaderboard():
         "Peringkat berurutan menurut % pencapaian (bungkus terjual ÷ total target "
         "merek pada tanggal terjadwal), rata-rata bungkus/hari, lalu konsumen/hari. "
         "Kartu menampilkan rata-rata pencapaian target, omset, dan konsumen beli per "
-        "hari jadwal aktif."
+        "hari jadwal aktif dalam rentang tanggal yang dipilih."
     )
 
     sales = load_database()
@@ -3995,36 +3994,37 @@ def render_admin_spg_leaderboard():
             ]
         )
 
-    scheduled_days, shifts = _get_spg_schedule_data()
-    available_weeks = set(sales["Minggu_Akhir"].dropna())
-    available_weeks.update(shifts["Minggu_Akhir"].dropna())
-    if not available_weeks:
-        st.info("Belum ada data penjualan atau jadwal SPG untuk ditampilkan.")
-        return
-
-    selected_weeks = st.multiselect(
-        "Periode minggu yang dihitung (Sabtu–Jumat)",
-        options=sorted(available_weeks, reverse=True),
-        format_func=lambda week_end: (
-            f"{(week_end - timedelta(days=6)).strftime('%d-%m-%Y')} – "
-            f"{week_end.strftime('%d-%m-%Y')}"
-        ),
-        default=sorted(available_weeks, reverse=True),
-        key="admin_spg_leaderboard_weeks",
+    scheduled_days, _ = _get_spg_schedule_data()
+    available_dates = pd.concat(
+        [
+            sales["Tanggal"],
+            scheduled_days["Tanggal"],
+        ],
+        ignore_index=True,
+    ).dropna()
+    today = (datetime.utcnow() + timedelta(hours=7)).date()
+    default_start = available_dates.min() if not available_dates.empty else today
+    default_end = available_dates.max() if not available_dates.empty else today
+    st.markdown("### Filter Tanggal")
+    selected_start, selected_end = _render_admin_date_range_filter(
+        "admin_spg_leaderboard",
+        default_start=default_start,
+        default_end=default_end,
     )
-    if not selected_weeks:
-        st.info("Pilih minimal satu minggu untuk melihat peringkat dan shift SPG.")
-        return
+    st.caption(
+        f"Periode leaderboard: {selected_start.strftime('%d-%m-%Y')} – "
+        f"{selected_end.strftime('%d-%m-%Y')}."
+    )
 
-    ranking, weekly_shifts = _build_spg_weekly_leaderboard(
+    ranking, weekly_shifts = _build_spg_date_range_leaderboard(
         sales,
-        shifts,
         scheduled_days,
-        selected_weeks,
+        selected_start,
+        selected_end,
     )
 
     if ranking.empty:
-        st.info("Tidak ada jadwal shift SPG pada minggu yang dipilih.")
+        st.info("Tidak ada jadwal shift SPG pada rentang tanggal yang dipilih.")
     else:
         st.markdown("### 🏆 Peringkat SPG")
         _render_spg_leaderboard_podium(ranking)

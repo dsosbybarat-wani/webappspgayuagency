@@ -43,8 +43,8 @@ class SpgLeaderboardTests(unittest.TestCase):
             ]
         )
 
-        ranking, _ = reportspg._build_spg_weekly_leaderboard(
-            sales, shifts, scheduled_days, [week_end]
+        ranking, _ = reportspg._build_spg_date_range_leaderboard(
+            sales, scheduled_days, workday, workday
         )
 
         self.assertEqual(ranking["Nama_SPG"].tolist(), ["Ayu"])
@@ -105,46 +105,11 @@ class SpgLeaderboardTests(unittest.TestCase):
                 "Target_SPG": 50,
             }
         )
-        shifts = pd.DataFrame(
-            [
-                {
-                    "Minggu_Akhir": first_week,
-                    "SPG_Key": "ayu",
-                    "Nama_SPG": "Ayu",
-                    "Jumlah_Shift": 1,
-                },
-                {
-                    "Minggu_Akhir": second_week,
-                    "SPG_Key": "ayu",
-                    "Nama_SPG": "Ayu",
-                    "Jumlah_Shift": 1,
-                },
-                {
-                    "Minggu_Akhir": first_week,
-                    "SPG_Key": "bela",
-                    "Nama_SPG": "Bela",
-                    "Jumlah_Shift": 1,
-                },
-                {
-                    "Minggu_Akhir": first_week,
-                    "SPG_Key": "citra",
-                    "Nama_SPG": "Citra",
-                    "Jumlah_Shift": 1,
-                },
-                {
-                    "Minggu_Akhir": first_week,
-                    "SPG_Key": "dara",
-                    "Nama_SPG": "Dara",
-                    "Jumlah_Shift": 1,
-                },
-            ]
-        )
-
-        ranking, _ = reportspg._build_spg_weekly_leaderboard(
+        ranking, weekly_shifts = reportspg._build_spg_date_range_leaderboard(
             pd.DataFrame(sales_rows),
-            shifts,
             pd.DataFrame(scheduled_days),
-            [first_week, second_week],
+            first_day,
+            second_day,
         )
 
         self.assertEqual(
@@ -158,6 +123,61 @@ class SpgLeaderboardTests(unittest.TestCase):
         self.assertAlmostEqual(ayu["Rata2_Konsumen_Per_Hari"], 10 / 3)
         self.assertEqual(ayu["Rata2_Pencapaian_Harian"], 60)
         self.assertAlmostEqual(ayu["Rata2_Omset_Rp_Per_Hari"], 100_000_000 / 3)
+        ayu_week_shifts = weekly_shifts[
+            weekly_shifts["SPG_Key"] == "ayu"
+        ].set_index("Minggu_Akhir")["Jumlah_Shift"]
+        self.assertEqual(ayu_week_shifts[first_week], 2)
+        self.assertEqual(ayu_week_shifts[second_week], 1)
+
+    def test_date_range_excludes_sales_and_shifts_outside_selected_dates(self):
+        selected_day = date(2026, 1, 3)
+        following_day = date(2026, 1, 4)
+        week_end = date(2026, 1, 9)
+        sales = pd.DataFrame(
+            [
+                {
+                    "Minggu_Akhir": week_end,
+                    "Tanggal": selected_day,
+                    "SPG_Key": "ayu",
+                    "Jumlah_Bungkus": 40,
+                    "Omset_Rp": 400_000,
+                    "Nama_Konsumen": "Buyer 1",
+                },
+                {
+                    "Minggu_Akhir": week_end,
+                    "Tanggal": following_day,
+                    "SPG_Key": "ayu",
+                    "Jumlah_Bungkus": 60,
+                    "Omset_Rp": 600_000,
+                    "Nama_Konsumen": "Buyer 2",
+                },
+            ]
+        )
+        scheduled_days = pd.DataFrame(
+            [
+                {
+                    "Minggu_Akhir": week_end,
+                    "Tanggal": day,
+                    "SPG_Key": "ayu",
+                    "Nama_SPG": "Ayu",
+                    "Target_SPG": 50,
+                }
+                for day in [selected_day, following_day]
+            ]
+        )
+
+        ranking, weekly_shifts = reportspg._build_spg_date_range_leaderboard(
+            sales,
+            scheduled_days,
+            selected_day,
+            selected_day,
+        )
+
+        ayu = ranking.iloc[0]
+        self.assertEqual(ayu["Hari_Berjadwal"], 1)
+        self.assertEqual(ayu["Omset_Bungkus"], 40)
+        self.assertEqual(ayu["Konsumen_Beli"], 1)
+        self.assertEqual(weekly_shifts.iloc[0]["Jumlah_Shift"], 1)
 
     def test_shift_count_deduplicates_same_spg_and_date_across_sectors(self):
         details = {
