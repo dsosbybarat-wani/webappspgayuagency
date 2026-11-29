@@ -53,7 +53,7 @@ flowchart TB
 | Filter Dashboard Utama | Admin → Dashboard | Rentang tanggal dan dropdown brand dengan Pilih Semua untuk ringkasan, tabel penjualan, dan grafik batang |
 | Pengaturan geotag | Admin → Pengaturan Geotag | Mengatur apakah laporan penjualan SPG wajib berada di dalam poligon |
 | Jadwal hari ini | Admin → Hari Ini | Menambah jadwal mendadak untuk sektor yang belum terisi serta mengedit team, personel, supervisi, dan brand |
-| Leaderboard SPG | Admin → Leaderboard SPG | Filter rentang tanggal dan dropdown Nama SPG dengan Pilih Semua; pencapaian membandingkan total bungkus dengan total target SPG pada tanggal terjadwal, sedangkan omset dan konsumen menampilkan total sesuai rentang tanggal |
+| Leaderboard SPG | Admin → Leaderboard SPG | Filter rentang tanggal dan dropdown Nama SPG dengan Pilih Semua; pencapaian membandingkan bungkus terjual dengan target SPG untuk brand yang terjual pada tanggal terjadwal, sedangkan omset dan konsumen menampilkan total sesuai rentang tanggal |
 | Penyimpanan operasional | `*.csv`, `*.xlsx`, `*.json` | Menyimpan rekap laporan, kontak supervisi, jadwal, master data, dan detail penugasan |
 | Batas geografis | `Surabaya Barat.geojson`, `Gresik.geojson` | Memvalidasi posisi pengguna terhadap wilayah kerja |
 | Sinkronisasi awan | Google Apps Script + Google Spreadsheet; Supabase REST API | Backup dan pemuatan data melalui Google Sheets, serta snapshot backup ke Supabase |

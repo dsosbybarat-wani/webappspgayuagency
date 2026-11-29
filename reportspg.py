@@ -3854,7 +3854,7 @@ def _get_spg_schedule_data():
     target_columns = ["SPG_Key", "Tanggal", "Target_SPG"]
     if not shift_days:
         scheduled_days = pd.DataFrame(
-            columns=[*shift_day_columns, "Target_SPG"]
+            columns=[*shift_day_columns, "Target_SPG", "Target_Per_Brand"]
         )
         weekly_shifts = pd.DataFrame(
             columns=["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]
@@ -3866,11 +3866,18 @@ def _get_spg_schedule_data():
         {
             "SPG_Key": spg_key,
             "Tanggal": work_date,
+            "Brand_Key": brand_key,
             "Target_SPG": target,
         }
-        for (spg_key, work_date, _), target in shift_targets.items()
+        for (spg_key, work_date, brand_key), target in shift_targets.items()
     ]
     target_by_day = pd.DataFrame(target_rows, columns=target_columns)
+    target_per_brand = {}
+    for row in target_rows:
+        day_key = (row["SPG_Key"], row["Tanggal"])
+        target_per_brand.setdefault(day_key, {})[row["Brand_Key"]] = row[
+            "Target_SPG"
+        ]
     if not target_by_day.empty:
         target_by_day = target_by_day.groupby(
             ["SPG_Key", "Tanggal"], as_index=False
@@ -3883,6 +3890,10 @@ def _get_spg_schedule_data():
     else:
         scheduled_days["Target_SPG"] = 0
     scheduled_days["Target_SPG"] = scheduled_days["Target_SPG"].fillna(0)
+    scheduled_days["Target_Per_Brand"] = [
+        target_per_brand.get((row["SPG_Key"], row["Tanggal"]), {})
+        for _, row in scheduled_days.iterrows()
+    ]
 
     weekly_shifts = (
         scheduled_days.groupby(
@@ -3942,7 +3953,7 @@ def _build_spg_date_range_leaderboard(
     scheduled_targets = selected_days.groupby("SPG_Key", as_index=False).agg(
         Target_SPG=("Target_SPG", "sum")
     )
-    period_sales = sales[sales["Tanggal"].between(start_date, end_date)]
+    period_sales = sales[sales["Tanggal"].between(start_date, end_date)].copy()
     if selected_spg_keys is not None:
         period_sales = period_sales[
             period_sales["SPG_Key"].isin(selected_spg_keys)
@@ -3959,6 +3970,67 @@ def _build_spg_date_range_leaderboard(
         scheduled_weeks.merge(scheduled_targets, on="SPG_Key", how="left")
         .merge(sales_totals, on="SPG_Key", how="left")
     )
+    if "Brand_Rokok" in period_sales.columns and "Target_Per_Brand" in selected_days:
+        target_rows = []
+        for _, scheduled_day in selected_days.iterrows():
+            targets = scheduled_day["Target_Per_Brand"]
+            if not isinstance(targets, dict):
+                continue
+            target_rows.extend(
+                {
+                    "SPG_Key": scheduled_day["SPG_Key"],
+                    "Brand_Key": brand_key,
+                    "Target_SPG": target,
+                }
+                for brand_key, target in targets.items()
+            )
+        target_by_spg_brand = pd.DataFrame(
+            target_rows,
+            columns=["SPG_Key", "Brand_Key", "Target_SPG"],
+        )
+        period_sales["Brand_Key"] = (
+            period_sales["Brand_Rokok"]
+            .fillna("")
+            .apply(normalize_brand_key)
+        )
+        bundles_by_spg_brand = (
+            period_sales.groupby(
+                ["SPG_Key", "Brand_Key"], as_index=False
+            )["Jumlah_Bungkus"]
+            .sum()
+            .rename(columns={"Jumlah_Bungkus": "Pencapaian_Bungkus"})
+        )
+        brands_with_sales = bundles_by_spg_brand[
+            ["SPG_Key", "Brand_Key"]
+        ].drop_duplicates()
+        matching_targets = target_by_spg_brand.merge(
+            brands_with_sales,
+            on=["SPG_Key", "Brand_Key"],
+            how="inner",
+        )
+        matching_sales = bundles_by_spg_brand.merge(
+            target_by_spg_brand[["SPG_Key", "Brand_Key"]].drop_duplicates(),
+            on=["SPG_Key", "Brand_Key"],
+            how="inner",
+        )
+        achievement_targets = matching_targets.groupby(
+            "SPG_Key", as_index=False
+        ).agg(Target_Pencapaian=("Target_SPG", "sum"))
+        achievement_bundles = matching_sales.groupby(
+            "SPG_Key", as_index=False
+        ).agg(Pencapaian_Bungkus=("Pencapaian_Bungkus", "sum"))
+        performance = performance.merge(
+            achievement_targets, on="SPG_Key", how="left"
+        ).merge(achievement_bundles, on="SPG_Key", how="left")
+        performance["Target_Pencapaian"] = performance[
+            "Target_Pencapaian"
+        ].fillna(0)
+        performance["Pencapaian_Bungkus"] = performance[
+            "Pencapaian_Bungkus"
+        ].fillna(0)
+    else:
+        performance["Target_Pencapaian"] = performance["Target_SPG"]
+        performance["Pencapaian_Bungkus"] = performance["Omset_Bungkus"]
     for column in (
         "Hari_Berjadwal",
         "Target_SPG",
@@ -3968,8 +4040,12 @@ def _build_spg_date_range_leaderboard(
     ):
         performance[column] = performance[column].fillna(0)
     performance["Pencapaian_Target_Persen"] = (
-        performance["Omset_Bungkus"]
-        .div(performance["Target_SPG"].where(performance["Target_SPG"] > 0))
+        performance["Pencapaian_Bungkus"]
+        .div(
+            performance["Target_Pencapaian"].where(
+                performance["Target_Pencapaian"] > 0
+            )
+        )
         .mul(100)
         .fillna(0)
     )
@@ -4091,9 +4167,10 @@ def _render_spg_leaderboard_podium(ranking):
 def render_admin_spg_leaderboard():
     st.markdown("## 🏆 Leaderboard SPG")
     st.caption(
-        "Pencapaian dihitung dari total bungkus terjual ÷ total target SPG per merek "
-        "pada tanggal yang memiliki jadwal (bukan target team). Omset dan konsumen "
-        "menampilkan total pada rentang tanggal yang dipilih."
+        "Pencapaian membandingkan total bungkus terjual dengan target SPG untuk "
+        "brand yang terjual pada tanggal terjadwal; target brand tanpa penjualan "
+        "tidak masuk pembagi. Omset dan konsumen menampilkan total pada rentang "
+        "tanggal yang dipilih."
     )
 
     sales = load_database()

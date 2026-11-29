@@ -301,14 +301,17 @@ class SpgLeaderboardTests(unittest.TestCase):
             "2026-01-03 00:00:00|surabaya|a": {
                 "tanggal": "2026-01-03",
                 "spg_1": "Dewi",
-                "brands": ["D.76 Apel"],
+                "brands": ["D.76 Apel", "D.76 Apel Royal"],
             }
         }
 
         def target_rule_for_brand(brand):
+            target_spg, target_team = (
+                (30, 60) if brand == "D.76 Apel" else (40, 80)
+            )
             return {
-                "target_spg": 30,
-                "target_team": 60,
+                "target_spg": target_spg,
+                "target_team": target_team,
                 "group": "D_76_Apel",
             }
 
@@ -334,6 +337,7 @@ class SpgLeaderboardTests(unittest.TestCase):
                     "Minggu_Akhir": week_end,
                     "SPG_Key": "dewi",
                     "Nama_SPG": "Dewi",
+                    "Brand_Rokok": "D.76 Apel",
                     "Jumlah_Bungkus": 55,
                     "Omset_Rp": 300_000,
                     "Nama_Konsumen": "Buyer A",
@@ -347,7 +351,11 @@ class SpgLeaderboardTests(unittest.TestCase):
             workday,
         )
 
-        self.assertEqual(scheduled_days.iloc[0]["Target_SPG"], 30)
+        self.assertEqual(scheduled_days.iloc[0]["Target_SPG"], 70)
+        self.assertEqual(
+            scheduled_days.iloc[0]["Target_Per_Brand"],
+            {"d.76apel": 30, "d.76apelroyal": 40},
+        )
         self.assertAlmostEqual(
             ranking.iloc[0]["Pencapaian_Target_Persen"], 183.33, places=2
         )
