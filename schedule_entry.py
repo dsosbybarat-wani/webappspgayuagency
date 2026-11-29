@@ -697,8 +697,23 @@ VEHICLES_FILE = "master_plat_kendaraan.json"
 CITIES = ["Surabaya", "Gresik"]
 DEFAULT_VEHICLES = ["L 1234 ABC"]
 DEFAULT_BRANDS = [
-    "D.Super 12", "D.76 Apel", "D.76 Apel Royal", "Black Matcha K12",
-    "Djarum 76 Aksara", "Black Matcha Siro", "Black Matcha Kuro",
+    "D.Super 12",
+    "D.Super Kretek 12",
+    "MLD Fresh Cola 16",
+    "D.76 Apel 12",
+    "D.76 Apel Royal 12",
+    "Djarum 76 Aksara 12",
+    "Black Matcha K12",
+    "Black Matcha Siro 16",
+    "Black Matcha Kuro 16",
+    "Forte Fuji Apple 20",
+    "Forte Hokkaido Melon 20",
+    "LA Lights 16",
+    "LA Ice 16",
+    "LA Ice Purple Boost 16",
+    "LA Ice Mangoboost 16",
+    "LA Bold 16",
+    "LA Bold 20",
 ]
 
 FLAT_SCHEDULE_REQUIRED_COLS = {
