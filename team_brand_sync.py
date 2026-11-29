@@ -338,8 +338,8 @@ DEFAULT_HARGA_KONSUMEN_FALLBACK = {
     "LA Ice 16": 36000,
     "LA Ice Purple Boost 16": 36000,
     "LA Ice Mangoboost 16": 36000,
-    "LA Bold 20": 36000,
-    "LA Bold 16": 40000,
+    "LA Bold 20": 40000,
+    "LA Bold 16": 31000,
 }
 
 
