@@ -308,177 +308,6 @@ def save_supervisi_database(df):
     write_dataframe_atomic(df, DB_SUPERVISI_KONTAK_FILE)
 
 
-def build_sales_upload_template_csv() -> bytes:
-    sample_row = {
-        "Waktu": (datetime.utcnow() + timedelta(hours=7)).strftime("%Y-%m-%d %H:%M:%S"),
-        "Promotor": "Team Matcha",
-        "Plat_Mobil": "L 1234 ABC",
-        "Nama_SPG": "Nanda",
-        "Kota_Kab": "Surabaya",
-        "Kecamatan": "Tegalsari",
-        "Warkop_LKK": "Warkop Cak No",
-        "Alamat_Warkop": "Jl. Basuki Rahmat No. 10",
-        "Brand_Rokok": "Black Matcha K12",
-        "Nama_Konsumen": "Budi Santoso",
-        "Gender": "L",
-        "Range_Umur": "25-30",
-        "No_HP": "081234567890",
-        "Instagram": "@budisantoso",
-        "Jumlah_Bungkus": 2,
-        "Rokok_Asal_BUMO": "Sampoerna Mild",
-        "Latitude": -7.265757,
-        "Longitude": 112.734146,
-    }
-    df_template = pd.DataFrame([sample_row], columns=EXPECTED_COLUMNS)
-    return df_template.to_csv(index=False).encode("utf-8-sig")
-
-
-def build_sales_upload_template_excel() -> bytes:
-    sample_row = {
-        "Waktu": (datetime.utcnow() + timedelta(hours=7)).strftime("%Y-%m-%d %H:%M:%S"),
-        "Promotor": "Team Matcha",
-        "Plat_Mobil": "L 1234 ABC",
-        "Nama_SPG": "Nanda",
-        "Kota_Kab": "Surabaya",
-        "Kecamatan": "Tegalsari",
-        "Warkop_LKK": "Warkop Cak No",
-        "Alamat_Warkop": "Jl. Basuki Rahmat No. 10",
-        "Brand_Rokok": "Black Matcha K12",
-        "Nama_Konsumen": "Budi Santoso",
-        "Gender": "L",
-        "Range_Umur": "25-30",
-        "No_HP": "081234567890",
-        "Instagram": "@budisantoso",
-        "Jumlah_Bungkus": 2,
-        "Rokok_Asal_BUMO": "Sampoerna Mild",
-        "Latitude": -7.265757,
-        "Longitude": 112.734146,
-    }
-    df_template = pd.DataFrame([sample_row], columns=EXPECTED_COLUMNS)
-    df_petunjuk = pd.DataFrame(
-        [
-            {"Kolom": "Waktu", "Wajib": "Ya", "Format / Contoh": "YYYY-MM-DD HH:MM:SS (contoh: 2026-11-29 14:30:00)"},
-            {"Kolom": "Promotor", "Wajib": "Ya", "Format / Contoh": "Nama Team sesuai Master Team"},
-            {"Kolom": "Plat_Mobil", "Wajib": "Opsional", "Format / Contoh": "Plat nomor kendaraan (isi '-' jika kosong)"},
-            {"Kolom": "Nama_SPG", "Wajib": "Ya", "Format / Contoh": "Nama SPG bertugas"},
-            {"Kolom": "Kota_Kab", "Wajib": "Ya", "Format / Contoh": "Surabaya atau Gresik"},
-            {"Kolom": "Kecamatan", "Wajib": "Ya", "Format / Contoh": "Nama Kecamatan sesuai wilayah"},
-            {"Kolom": "Warkop_LKK", "Wajib": "Ya", "Format / Contoh": "Nama Warkop atau titik LKK"},
-            {"Kolom": "Alamat_Warkop", "Wajib": "Opsional", "Format / Contoh": "Alamat lokasi atau '-'"},
-            {"Kolom": "Brand_Rokok", "Wajib": "Ya", "Format / Contoh": "Nama brand sesuai Master Brand"},
-            {"Kolom": "Nama_Konsumen", "Wajib": "Ya", "Format / Contoh": "Nama pembeli"},
-            {"Kolom": "Gender", "Wajib": "Opsional", "Format / Contoh": "L atau P"},
-            {"Kolom": "Range_Umur", "Wajib": "Opsional", "Format / Contoh": "18-24, 25-30, 31-35, 36-44, 45+"},
-            {"Kolom": "No_HP", "Wajib": "Opsional", "Format / Contoh": "Nomor HP konsumen"},
-            {"Kolom": "Instagram", "Wajib": "Opsional", "Format / Contoh": "@username atau '-'"},
-            {"Kolom": "Jumlah_Bungkus", "Wajib": "Ya", "Format / Contoh": "Angka bulat > 0"},
-            {"Kolom": "Rokok_Asal_BUMO", "Wajib": "Opsional", "Format / Contoh": "Merk rokok sebelumnya"},
-            {"Kolom": "Latitude", "Wajib": "Opsional", "Format / Contoh": "Titik desimal (contoh: -7.265757)"},
-            {"Kolom": "Longitude", "Wajib": "Opsional", "Format / Contoh": "Titik desimal (contoh: 112.734146)"},
-        ]
-    )
-
-    buffer = BytesIO()
-    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        df_template.to_excel(writer, sheet_name="Data_Penjualan", index=False)
-        df_petunjuk.to_excel(writer, sheet_name="Petunjuk_Pengisian", index=False)
-        ws = writer.sheets["Data_Penjualan"]
-        ws.freeze_panes = "A2"
-        for col_idx, col_name in enumerate(EXPECTED_COLUMNS, start=1):
-            ws.column_dimensions[ws.cell(row=1, column=col_idx).column_letter].width = max(len(col_name) + 6, 18)
-    return buffer.getvalue()
-
-
-def parse_and_validate_sales_upload(uploaded_file) -> tuple[pd.DataFrame | None, list[str]]:
-    file_name = str(getattr(uploaded_file, "name", "")).lower()
-    try:
-        uploaded_file.seek(0)
-        if file_name.endswith(".csv"):
-            try:
-                raw_df = pd.read_csv(uploaded_file, dtype={"No_HP": str})
-            except UnicodeDecodeError:
-                uploaded_file.seek(0)
-                raw_df = pd.read_csv(uploaded_file, encoding="latin1", dtype={"No_HP": str})
-        elif file_name.endswith((".xlsx", ".xls")):
-            xls = pd.ExcelFile(uploaded_file)
-            target_sheet = "Data_Penjualan" if "Data_Penjualan" in xls.sheet_names else xls.sheet_names[0]
-            raw_df = pd.read_excel(xls, sheet_name=target_sheet, dtype={"No_HP": str})
-        else:
-            return None, ["Format file tidak didukung. Gunakan file `.csv` atau `.xlsx`."]
-    except Exception as exc:
-        return None, [f"File gagal dibaca: {exc}"]
-
-    if raw_df is None or raw_df.empty:
-        return None, ["File kosong atau tidak memiliki baris data."]
-
-    raw_df.columns = [str(col).strip() for col in raw_df.columns]
-    if "Usia" in raw_df.columns and "Range_Umur" not in raw_df.columns:
-        raw_df = raw_df.rename(columns={"Usia": "Range_Umur"})
-
-    col_lookup = {col.casefold(): col for col in raw_df.columns}
-    missing_cols = [col for col in EXPECTED_COLUMNS if col.casefold() not in col_lookup]
-    if missing_cols:
-        return None, [f"Kolom wajib tidak ditemukan: {', '.join(missing_cols)}"]
-
-    df_clean = pd.DataFrame()
-    for expected_col in EXPECTED_COLUMNS:
-        df_clean[expected_col] = raw_df[col_lookup[expected_col.casefold()]]
-
-    df_clean = df_clean.dropna(how="all").reset_index(drop=True)
-    if df_clean.empty:
-        return None, ["Tidak ada baris transaksi valid di dalam file."]
-
-    errors = []
-    parsed_times = pd.to_datetime(df_clean["Waktu"], errors="coerce")
-    invalid_time_rows = df_clean.index[parsed_times.isna()].tolist()
-    if invalid_time_rows:
-        baris_err = ", ".join(str(i + 2) for i in invalid_time_rows[:10])
-        errors.append(f"Format kolom `Waktu` tidak valid pada baris Excel/CSV: {baris_err}.")
-    df_clean["Waktu"] = parsed_times.dt.strftime("%Y-%m-%d %H:%M:%S")
-
-    qty_numeric = pd.to_numeric(df_clean["Jumlah_Bungkus"], errors="coerce")
-    invalid_qty_rows = df_clean.index[qty_numeric.isna() | (qty_numeric <= 0)].tolist()
-    if invalid_qty_rows:
-        baris_err = ", ".join(str(i + 2) for i in invalid_qty_rows[:10])
-        errors.append(f"`Jumlah_Bungkus` harus angka lebih dari 0 pada baris: {baris_err}.")
-    df_clean["Jumlah_Bungkus"] = qty_numeric.fillna(0).astype(int)
-
-    required_text_cols = ["Promotor", "Nama_SPG", "Kota_Kab", "Kecamatan", "Warkop_LKK", "Brand_Rokok", "Nama_Konsumen"]
-    for col in required_text_cols:
-        series_str = df_clean[col].fillna("").astype(str).str.strip()
-        df_clean[col] = series_str
-        empty_rows = df_clean.index[series_str.isin(["", "-", "nan", "None"])].tolist()
-        if empty_rows:
-            baris_err = ", ".join(str(i + 2) for i in empty_rows[:10])
-            errors.append(f"Kolom `{col}` wajib diisi pada baris: {baris_err}.")
-
-    optional_text_cols = ["Plat_Mobil", "Alamat_Warkop", "Range_Umur", "No_HP", "Instagram", "Rokok_Asal_BUMO"]
-    for col in optional_text_cols:
-        df_clean[col] = (
-            df_clean[col]
-            .fillna("-")
-            .astype(str)
-            .str.strip()
-            .replace({"": "-", "nan": "-", "None": "-"})
-        )
-
-    df_clean["Gender"] = (
-        df_clean["Gender"]
-        .fillna("L")
-        .astype(str)
-        .str.strip()
-        .str.upper()
-        .apply(lambda g: "P" if g.startswith("P") or g == "F" else "L")
-    )
-    df_clean["Instagram"] = df_clean["Instagram"].apply(
-        lambda ig: "-" if ig in {"", "-"} else f"@{ig.lstrip('@')}"
-    )
-    df_clean["Latitude"] = pd.to_numeric(df_clean["Latitude"], errors="coerce")
-    df_clean["Longitude"] = pd.to_numeric(df_clean["Longitude"], errors="coerce")
-
-    return df_clean[EXPECTED_COLUMNS], errors
-
-
 def load_master_lokasi_excel():
     if os.path.exists(MASTER_LOKASI_FILE):
         try:
@@ -2688,11 +2517,6 @@ def render_admin_dashboard():
                 "Master_Laporan",
                 "admin_card_records",
             )
-            _render_admin_menu_card(
-                "📤  Upload Penjualan\nImport Excel/CSV & template",
-                "Upload_Penjualan",
-                "admin_card_upload_sales",
-            )
         with operational_columns[1]:
             _render_admin_menu_card(
                 "🛠️  Supabase SQL\nKelola database Supabase",
@@ -4558,99 +4382,6 @@ def render_admin_today_schedule():
         st.rerun()
     st.stop()
 
-def render_admin_upload_sales():
-    st.markdown("## 📤 Upload Data Penjualan (Excel & CSV)")
-    st.caption(
-        "Unduh template resmi Excel (.xlsx) atau CSV (.csv), isi data transaksi penjualan SPG, "
-        "lalu unggah untuk menambahkan atau mengganti database penjualan aplikasi."
-    )
-
-    with st.container(border=True):
-        st.markdown("### 1️⃣ Download Template File")
-        st.caption("Gunakan template berikut agar nama kolom dan format tanggal sesuai dengan sistem (`EXPECTED_COLUMNS`).")
-        col_tpl1, col_tpl2 = st.columns(2)
-        with col_tpl1:
-            st.download_button(
-                "⬇️ Download Template Excel (.xlsx)",
-                data=build_sales_upload_template_excel(),
-                file_name="Template_Upload_Penjualan_SPG.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-                key="dl_tpl_sales_xlsx",
-            )
-        with col_tpl2:
-            st.download_button(
-                "⬇️ Download Template CSV (.csv)",
-                data=build_sales_upload_template_csv(),
-                file_name="Template_Upload_Penjualan_SPG.csv",
-                mime="text/csv",
-                use_container_width=True,
-                key="dl_tpl_sales_csv",
-            )
-
-    with st.container(border=True):
-        st.markdown("### 2️⃣ Upload & Validasi File Penjualan")
-        uploaded_sales = st.file_uploader(
-            "Pilih file Excel (.xlsx) atau CSV (.csv)",
-            type=["xlsx", "csv"],
-            key="uploader_sales_admin",
-        )
-
-        if uploaded_sales is not None:
-            df_parsed, validation_errors = parse_and_validate_sales_upload(uploaded_sales)
-            if validation_errors:
-                for err_msg in validation_errors:
-                    st.error(f"❌ {err_msg}")
-            elif df_parsed is not None:
-                total_bks_up = int(df_parsed["Jumlah_Bungkus"].sum())
-                st.success(
-                    f"✅ Validasi berhasil! Ditemukan **{len(df_parsed):,} baris transaksi** "
-                    f"dengan total **{total_bks_up:,} bungkus**."
-                )
-                st.dataframe(format_sales_table(df_parsed.head(50)), use_container_width=True, hide_index=True)
-
-                import_mode = st.radio(
-                    "Mode Penyimpanan Data",
-                    options=[
-                        "Tambahkan ke data yang sudah ada (Append)",
-                        "Ganti seluruh data penjualan lama (Replace)",
-                    ],
-                    key="sales_upload_import_mode",
-                )
-                sync_supabase = st.checkbox(
-                    "Ikut kirim entry baru ke antrean sinkronisasi Supabase",
-                    value=True,
-                    key="sales_upload_sync_supabase",
-                )
-
-                if st.button("💾 Proses & Simpan Data Penjualan", type="primary", use_container_width=True, key="btn_commit_upload_sales"):
-                    if import_mode.startswith("Tambahkan"):
-                        df_existing = load_database()
-                        df_final = pd.concat([df_existing, df_parsed], ignore_index=True)
-                    else:
-                        df_final = df_parsed.copy()
-
-                    save_database(df_final)
-
-                    if sync_supabase:
-                        try:
-                            for row_dict in df_parsed.where(pd.notna(df_parsed), None).to_dict(orient="records"):
-                                enqueue_supabase_entry("spg_sale", row_dict)
-                            flush_supabase_entry_queue()
-                        except Exception as exc:
-                            st.warning(f"Data tersimpan lokal, tetapi sinkronisasi Supabase tertunda: {exc}")
-
-                    st.success(
-                        f"🎉 Berhasil menyimpan **{len(df_parsed):,} transaksi** ke database (`{DB_FILE}`)!"
-                    )
-
-    st.markdown("---")
-    if st.button("⬅️ Kembali ke Dashboard", key="btn_back_upload_sales"):
-        st.session_state["admin_view"] = "Dashboard"
-        st.rerun()
-    st.stop()
-
-
 # Source: pages/admin/sidebar.py
 def render_admin_sidebar():
     with st.sidebar:
@@ -4688,9 +4419,6 @@ def render_admin_sidebar():
                 st.rerun()
             if st.button("🗺️ Peta Rute & Poligon", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Peta_Rute" else "secondary"):
                 st.session_state["admin_view"] = "Peta_Rute"
-                st.rerun()
-            if st.button("📤 Upload Data Penjualan", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Upload_Penjualan" else "secondary"):
-                st.session_state["admin_view"] = "Upload_Penjualan"
                 st.rerun()
             st.markdown("##### ⚙️ :red[Master Data]")
             if st.button("🔑 PIN & Hak Akses User", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Master_Akses" else "secondary"):
@@ -7398,131 +7126,91 @@ def run_app():
                 "Konsumen Beli Bulan Ini",
             )
 
-        all_weeks_u = sorted(df_user["Periode_Minggu"].dropna().unique().tolist(), reverse=True)
-        all_dates_u = sorted(df_user["Tanggal"].dropna().unique().tolist(), reverse=True)
-        all_spgs_u = [active_spg_name] if active_spg_name else sorted(
-            df_user["Nama_SPG"].dropna().unique().tolist()
+        harga_konsumen_u = load_harga_konsumen()
+        df_user["Harga_Konsumen"] = df_user["Brand_Rokok"].apply(
+            lambda b: get_harga_konsumen_brand(b, harga_konsumen_u)
         )
+        df_user["Total_Uang_Rp"] = (
+            df_user["Jumlah_Bungkus"] * df_user["Harga_Konsumen"]
+        ).astype(int)
+
+        df_today_u = df_today_u.copy()
+        if not df_today_u.empty:
+            df_today_u["Harga_Konsumen"] = df_today_u["Brand_Rokok"].apply(
+                lambda b: get_harga_konsumen_brand(b, harga_konsumen_u)
+            )
+            df_today_u["Total_Uang_Rp"] = (
+                df_today_u["Jumlah_Bungkus"] * df_today_u["Harga_Konsumen"]
+            ).astype(int)
+
+        spg_breakdown_names = []
+        for s_name in (
+            ([active_spg_name] if active_spg_name else [])
+            + (
+                df_today_u["Nama_SPG"].dropna().astype(str).str.strip().unique().tolist()
+                if not df_today_u.empty and "Nama_SPG" in df_today_u.columns
+                else []
+            )
+        ):
+            clean_s = str(s_name or "").strip()
+            if clean_s and clean_s.casefold() not in {x.casefold() for x in spg_breakdown_names}:
+                spg_breakdown_names.append(clean_s)
+        if not spg_breakdown_names:
+            spg_breakdown_names = [active_spg_name or "SPG"]
 
         st.markdown("---")
-        st.markdown("### 👩‍💼 Pencapaian Per SPG (Berdasarkan Target SPG)")
+        st.markdown("### 2️⃣ Breakdown Penjualan Per Nama SPG Hari Ini")
+        spg_cols = st.columns(min(2, len(spg_breakdown_names)))
+        for idx_s, spg_nm in enumerate(spg_breakdown_names[:2]):
+            df_s = (
+                df_today_u[
+                    df_today_u["Nama_SPG"].astype(str).str.strip().str.casefold()
+                    == spg_nm.strip().casefold()
+                ]
+                if not df_today_u.empty and "Nama_SPG" in df_today_u.columns
+                else pd.DataFrame()
+            )
+            bks_s = int(df_s["Jumlah_Bungkus"].sum()) if not df_s.empty else 0
+            uang_s = int(df_s["Total_Uang_Rp"].sum()) if not df_s.empty else 0
+            trx_s = int(len(df_s)) if not df_s.empty else 0
+            with spg_cols[idx_s % len(spg_cols)]:
+                render_dashboard_card(
+                    f"""
+                    <div>
+                        <div class="card-person-name" style="font-size:0.85rem;font-weight:700;">👩‍💼 {spg_nm}</div>
+                        <div class="card-value" style="margin-top:6px;">{bks_s:,} bks</div>
+                        <div class="card-subtext">Rp {uang_s:,} • {trx_s} transaksi</div>
+                    </div>
+                    """,
+                    f"Penjualan SPG #{idx_s + 1} Hari Ini",
+                )
 
-        col_spg_w, col_spg_tgl, col_spg_nm = st.columns(3)
-        with col_spg_w:
-            filter_spg_week = st.multiselect("Filter Periode Minggu (Pencapaian SPG)", options=all_weeks_u, default=all_weeks_u, key="user_spg_week")
-        with col_spg_tgl:
-            filter_spg_tgl = st.multiselect("Filter Tanggal (Pencapaian SPG)", options=all_dates_u, default=all_dates_u, key="user_spg_tgl")
-        with col_spg_nm:
-            filter_spg_nm = st.multiselect("Filter Nama SPG (Pencapaian SPG)", options=all_spgs_u, default=all_spgs_u, key="user_spg_nm")
-
-        df_spg_filtered = df_user.copy()
-        if filter_spg_week:
-            df_spg_filtered = df_spg_filtered[df_spg_filtered["Periode_Minggu"].isin(filter_spg_week)]
-        if filter_spg_tgl:
-            df_spg_filtered = df_spg_filtered[df_spg_filtered["Tanggal"].isin(filter_spg_tgl)]
-        if filter_spg_nm:
-            df_spg_filtered = df_spg_filtered[df_spg_filtered["Nama_SPG"].isin(filter_spg_nm)]
-        if active_spg_name:
-            df_spg_filtered = df_spg_filtered[
-                df_spg_filtered["Nama_SPG"].astype(str).str.strip() == active_spg_name
-            ]
-
-        if not df_spg_filtered.empty:
-            df_spg_achievement = (
-                df_spg_filtered.groupby(["Tanggal", "Periode_Minggu", "Promotor", "Nama_SPG", "Kota_Kab", "Brand_Rokok"])
-                .agg(Total_Omset_SPG=("Jumlah_Bungkus", "sum"), Total_Konsumen_Beli=("Nama_Konsumen", "count"))
+        if not df_today_u.empty:
+            df_breakdown_spg_merk = (
+                df_today_u.groupby(["Nama_SPG", "Brand_Rokok"])
+                .agg(
+                    Transaksi=("Nama_Konsumen", "count"),
+                    Terjual_Bungkus=("Jumlah_Bungkus", "sum"),
+                    Total_Uang_Rp=("Total_Uang_Rp", "sum"),
+                )
                 .reset_index()
             )
-            df_spg_achievement["Brand_Rokok_Clean"] = df_spg_achievement["Brand_Rokok"].apply(clean_brand_target_name)
-            df_spg_achievement = (
-                df_spg_achievement.groupby(["Tanggal", "Periode_Minggu", "Promotor", "Nama_SPG", "Kota_Kab", "Brand_Rokok_Clean"])
-                .agg(Total_Omset_SPG=("Total_Omset_SPG", "sum"), Total_Konsumen_Beli=("Total_Konsumen_Beli", "sum"))
-                .reset_index()
-                .rename(columns={"Brand_Rokok_Clean": "Brand_Rokok"})
-            )
-            df_spg_achievement["Target_SPG"] = df_spg_achievement["Brand_Rokok"].apply(
-                lambda brand: get_target_for_brand(brand, "target_spg", 25)
-            )
-            df_spg_achievement["Status_Target_SPG"] = df_spg_achievement.apply(
-                lambda r: "Achieved" if r["Total_Omset_SPG"] >= r["Target_SPG"] else "Not Achieved",
-                axis=1
-            )
-            cols_spg_order = ["Tanggal", "Periode_Minggu", "Promotor", "Nama_SPG", "Kota_Kab", "Brand_Rokok", "Total_Omset_SPG", "Total_Konsumen_Beli", "Target_SPG", "Status_Target_SPG"]
-            df_spg_achievement = df_spg_achievement[[c for c in cols_spg_order if c in df_spg_achievement.columns]]
-
-            st.dataframe(
-                format_sales_table(
-                    df_spg_achievement.style.map(style_status_target, subset=["Status_Target_SPG"])
-                ),
-                use_container_width=True,
-            )
+            df_breakdown_spg_merk["Terjual_Bungkus"] = df_breakdown_spg_merk["Terjual_Bungkus"].astype(int)
+            df_breakdown_spg_merk["Total_Uang_Rp"] = df_breakdown_spg_merk["Total_Uang_Rp"].astype(int)
+            st.dataframe(format_sales_table(df_breakdown_spg_merk), use_container_width=True, hide_index=True)
         else:
-            st.info("Tidak ada data untuk filter Pencapaian SPG yang dipilih.")
-
-        st.markdown("---")
-        st.markdown("### 🏆 Pencapaian Team SPG (Berdasarkan Target Team)")
-
-        all_weeks_team_u = sorted(
-            df_team_user["Periode_Minggu"].dropna().unique().tolist(), reverse=True
-        )
-        all_dates_team_u = sorted(
-            df_team_user["Tanggal"].dropna().unique().tolist(), reverse=True
-        )
-        col_tm_w, col_tm_tgl = st.columns(2)
-        with col_tm_w:
-            filter_tm_week = st.multiselect("Filter Periode Minggu (Pencapaian Team)", options=all_weeks_team_u, default=all_weeks_team_u, key="user_tm_week")
-        with col_tm_tgl:
-            filter_tm_tgl = st.multiselect("Filter Tanggal (Pencapaian Team)", options=all_dates_team_u, default=all_dates_team_u, key="user_tm_tgl")
-
-        df_tm_filtered = df_team_user.copy()
-        if filter_tm_week:
-            df_tm_filtered = df_tm_filtered[df_tm_filtered["Periode_Minggu"].isin(filter_tm_week)]
-        if filter_tm_tgl:
-            df_tm_filtered = df_tm_filtered[df_tm_filtered["Tanggal"].isin(filter_tm_tgl)]
-
-        if not df_tm_filtered.empty:
-            df_tm_achievement = (
-                df_tm_filtered.groupby(["Tanggal", "Periode_Minggu", "Promotor", "Kota_Kab", "Brand_Rokok"])
-                .agg(Total_Omset_Team=("Jumlah_Bungkus", "sum"), Total_Konsumen_Beli=("Nama_Konsumen", "count"))
-                .reset_index()
-            )
-            df_tm_achievement["Brand_Rokok_Clean"] = df_tm_achievement["Brand_Rokok"].apply(clean_brand_target_name)
-            df_tm_achievement = (
-                df_tm_achievement.groupby(["Tanggal", "Periode_Minggu", "Promotor", "Kota_Kab", "Brand_Rokok_Clean"])
-                .agg(Total_Omset_Team=("Total_Omset_Team", "sum"), Total_Konsumen_Beli=("Total_Konsumen_Beli", "sum"))
-                .reset_index()
-                .rename(columns={"Brand_Rokok_Clean": "Brand_Rokok"})
-            )
-            df_tm_achievement["Target_Team"] = df_tm_achievement["Brand_Rokok"].apply(
-                lambda brand: get_target_for_brand(brand, "target_team", 50)
-            )
-            df_tm_achievement["Status_Target_Team"] = df_tm_achievement.apply(
-                lambda r: "Achieved" if r["Total_Omset_Team"] >= r["Target_Team"] else "Not Achieved",
-                axis=1
-            )
-            cols_tm_order = ["Tanggal", "Periode_Minggu", "Promotor", "Kota_Kab", "Brand_Rokok", "Total_Omset_Team", "Total_Konsumen_Beli", "Target_Team", "Status_Target_Team"]
-            df_tm_achievement = df_tm_achievement[[c for c in cols_tm_order if c in df_tm_achievement.columns]]
-
-            st.dataframe(
-                format_sales_table(
-                    df_tm_achievement.style.map(style_status_target, subset=["Status_Target_Team"])
-                ),
-                use_container_width=True,
-            )
-        else:
-            st.info("Tidak ada data untuk filter Pencapaian Team yang dipilih.")
+            st.info("Belum ada penjualan SPG tercatat pada hari ini.")
 
         st.markdown("---")
         st.markdown("### 📑 Riwayat Laporan Anda")
-        st.dataframe(
-            format_sales_table(
-                df_user.drop(
-                    columns=["Waktu_Dt", "Periode_Minggu", "Tanggal", "Bulan_Tahun"],
-                    errors="ignore",
-                ).tail(20)
-            ),
-            use_container_width=True,
+        df_riwayat_hari_ini = df_today_u.drop(
+            columns=["Waktu_Dt", "Periode_Minggu", "Tanggal", "Bulan_Tahun", "Harga_Konsumen", "Total_Uang_Rp"],
+            errors="ignore",
         )
+        if not df_riwayat_hari_ini.empty:
+            st.dataframe(format_sales_table(df_riwayat_hari_ini), use_container_width=True)
+        else:
+            st.info("Belum ada riwayat laporan untuk hari ini.")
     else:
         st.info("Belum ada data laporan untuk akun ini.")
 
@@ -7548,7 +7236,6 @@ ADMIN_PAGES = {
     'Analitik': render_admin_analytics,
     'Peta_Rute': render_admin_map,
     'Master_Laporan': render_admin_records,
-    'Upload_Penjualan': render_admin_upload_sales,
     'Supabase_SQL': render_admin_sql_editor,
 }
 
