@@ -134,39 +134,62 @@ KECAMATAN_BY_KOTA = {
 
 DEFAULT_BRANDS = [
     "D.Super 12",
-    "D.Super Kretek",
-    "D.76 Apel",
-    "D.76 Apel Royal",
+    "D.Super Kretek 12",
+    "MLD Fresh Cola 16",
+    "D.76 Apel 12",
+    "D.76 Apel Royal 12",
+    "Djarum 76 Aksara 12",
     "Black Matcha K12",
-    "Djarum 76 Aksara",
-    "Black Matcha Siro",
-    "Black Matcha Kuro",
+    "Black Matcha Siro 16",
+    "Black Matcha Kuro 16",
+    "Forte Fuji Apple 20",
+    "Forte Hokkaido Melon 20",
+    "LA Lights 16",
+    "LA Ice 16",
+    "LA Ice Purple Boost 16",
+    "LA Ice Mangoboost 16",
+    "LA Bold 16",
+    "LA Bold 20",
 ]
 DEFAULT_SPGS = ["Nanda"]
 DEFAULT_PLATS = ["L 1234 ABC"]
 
 DEFAULT_TARGET_RULES = {
-    "Black Matcha K12": {"target_spg": 40, "target_team": 80, "group": "Black_Matcha"},
     "D.Super 12": {"target_spg": 40, "target_team": 80, "group": "D_Super"},
-    "D.Super Kretek": {"target_spg": 40, "target_team": 80, "group": "D_Super"},
-    "D.76 Apel Royal": {"target_spg": 40, "target_team": 80, "group": "D_76_Apel"},
-    "D.76 Apel": {"target_spg": 30, "target_team": 60, "group": "D_76_Apel"},
-    "Djarum 76 Aksara": {"target_spg": 30, "target_team": 60},
-    "Black Matcha Siro": {"target_spg": 40, "target_team": 80, "group": "Black_Matcha"},
-    "Black Matcha Kuro": {"target_spg": 40, "target_team": 80, "group": "Black_Matcha"},
+    "D.Super Kretek 12": {"target_spg": 40, "target_team": 80, "group": "D_Super"},
+    "MLD Fresh Cola 16": {"target_spg": 40, "target_team": 80, "group": "D_Super"},
+    "D.76 Apel Royal 12": {"target_spg": 40, "target_team": 80, "group": "D_76_Apel"},
+    "D.76 Apel 12": {"target_spg": 40, "target_team": 80, "group": "D_76_Apel"},
+    "Djarum 76 Aksara 12": {"target_spg": 40, "target_team": 80},
+    "Black Matcha K12": {"target_spg": 40, "target_team": 80, "group": "Black_Matcha"},
+    "Black Matcha Siro 16": {"target_spg": 40, "target_team": 80, "group": "Black_Matcha"},
+    "Black Matcha Kuro 16": {"target_spg": 40, "target_team": 80, "group": "Black_Matcha"},
+    "Forte Fuji Apple 20": {"target_spg": 30, "target_team": 60, "group": "Forte"},
+    "Forte Hokkaido Melon 20": {"target_spg": 30, "target_team": 60, "group": "Forte"},
+    "LA Lights 16": {"target_spg": 40, "target_team": 80, "group": "LA_Family"},
+    "LA Ice 16": {"target_spg": 40, "target_team": 80, "group": "LA_Family"},
+    "LA Ice Purple Boost 16": {"target_spg": 40, "target_team": 80, "group": "LA_Family"},
+    "LA Ice Mangoboost 16": {"target_spg": 40, "target_team": 80, "group": "LA_Family"},
+    "LA Bold 16": {"target_spg": 40, "target_team": 80, "group": "Bold_Family"},
+    "LA Bold 20": {"target_spg": 40, "target_team": 80, "group": "Bold_Family"},
 }
 
 TARGET_GROUP_LABELS = {
     "D_Super": "D. Super (Gabungan)",
-    "D_76_Apel": "D.76 Apel & Apel Royal (Gabungan)",
+    "D_76_Apel": "D.76 Apel (Gabungan)",
     "Black_Matcha": "Black Matcha (Gabungan)",
-    "Black_Siro_Kuro": "Black Matcha (Gabungan)",
+    "Forte": "Forte (Gabungan)",
+    "LA_Family": "LA (Gabungan)",
+    "Bold_Family": "Bold (Gabungan)",
 }
 TARGET_GROUP_OPTIONS = {
     "": "Tidak digabungkan",
     "D_Super": TARGET_GROUP_LABELS["D_Super"],
     "D_76_Apel": TARGET_GROUP_LABELS["D_76_Apel"],
     "Black_Matcha": TARGET_GROUP_LABELS["Black_Matcha"],
+    "Forte": TARGET_GROUP_LABELS["Forte"],
+    "LA_Family": TARGET_GROUP_LABELS["LA_Family"],
+    "Bold_Family": TARGET_GROUP_LABELS["Bold_Family"],
 }
 
 # Source: core/storage.py
