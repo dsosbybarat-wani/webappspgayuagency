@@ -117,6 +117,8 @@ VISIT_STATUS_WAJIB = "Wajib Kunjung"
 VISIT_STATUS_TIDAK_WAJIB = "Opsional"
 VISIT_STATUS_OPTIONS = [VISIT_STATUS_WAJIB, VISIT_STATUS_TIDAK_WAJIB]
 
+MAX_KUNJUNGAN_LKK_PER_MINGGU = 2
+
 KECAMATAN_BY_KOTA = {
     "Surabaya": [
         "Asem Rowo", "Benowo", "Bubutan", "Dukuh Pakis", "Genteng",
@@ -5169,23 +5171,40 @@ def get_saved_contact_warkops_on_date(
             saved_pairs.add((kc_val, w_val))
     return saved_pairs
 
+def get_visit_count_warkop_in_week(
+    target_date: date,
+    df_sup: pd.DataFrame | None = None,
+) -> dict[tuple[str, str, str], int]:
+    """Hitung jumlah kunjungan (baris kontak tersimpan) per (kota, kecamatan, warkop)
+    dalam minggu yang sama dengan target_date, lintas semua team/supervisi.
 
+    Definisi minggu mengikuti _custom_week_ending (Sabtu–Jumat).
+    """
+    if df_sup is None:
+        df_sup = load_supervisi_database()
+    if df_sup is None or df_sup.empty:
+        return {}
 
+    week_end = _custom_week_ending(target_date)
+    if week_end is None:
+        return {}
+    week_start = week_end - timedelta(days=6)
 
+    df = df_sup.copy()
+    df["_dt"] = pd.to_datetime(df["Waktu"], errors="coerce")
+    df["_tgl"] = df["_dt"].dt.date
+    df = df[df["_tgl"].between(week_start, week_end)]
 
-
-
-
-
-
-
-
-
-
-
-
-
-
+    counts: dict[tuple[str, str, str], int] = {}
+    for _, row in df.iterrows():
+        kota = str(row.get("Kota_Kab", "") or "").strip().casefold()
+        kec = str(row.get("Kecamatan", "") or "").strip().casefold()
+        wrk = str(row.get("Warkop_LKK", "") or "").strip().casefold()
+        if not wrk:
+            continue
+        key = (kota, kec, wrk)
+        counts[key] = counts.get(key, 0) + 1
+    return counts
 
 
 def _sync_new_entry_to_supabase(entry_type, data, warning_key):
@@ -6448,6 +6467,12 @@ def run_app():
         )
         saved_contact_warkops_names = {w_n for _, w_n in saved_contact_pairs_today}
 
+        week_visit_counts = get_visit_count_warkop_in_week(
+            target_date=(datetime.utcnow() + timedelta(hours=7)).date(),
+            df_sup=df_sup_today_all,
+        )
+        kota_cf_sup = str(st.session_state.get("kota_kab", "")).strip().casefold()
+
         # Jika titik yang sedang di-lock sudah disimpan kontaknya hari ini, lepas lock-nya agar tidak mengunci warkop yang sudah selesai
         if locked_point_today:
             lp_kc = str(locked_point_today.get("kecamatan", "") or "").strip().casefold()
@@ -6553,16 +6578,21 @@ def run_app():
                     # Hilangkan warkop yang sudah disimpan datanya lewat Save Jumlah Kontak Konsumen hari ini
                     if (kc_cf, w_cf) in saved_contact_pairs_today or w_cf in saved_contact_warkops_names:
                         continue
+                    # Hilangkan warkop yang sudah mencapai batas kunjungan mingguan
+                    if week_visit_counts.get((kota_cf_sup, kc_cf, w_cf), 0) >= MAX_KUNJUNGAN_LKK_PER_MINGGU:
+                        continue
                     st_item = get_warkop_visit_status(st.session_state["kota_kab"], kecamatan_pilihan, w_item, status_map_sup)
                     if filter_kategori_w != "Semua" and st_item != filter_kategori_w:
                         continue
                     filtered_warkop_list.append(w_item)
-
+                    
             if not filtered_warkop_list:
                 st.info(
                     f"ℹ️ Semua warkop pada kategori **{filter_kategori_w}** di **{kecamatan_pilihan}** "
-                    "sudah disimpan jumlah kontaknya hari ini (atau belum ada titik tersisa)."
+                    "sudah disimpan kontaknya hari ini, sudah mencapai batas "
+                    f"{MAX_KUNJUNGAN_LKK_PER_MINGGU}x kunjungan minggu ini, atau belum ada titik tersisa."
                 )
+                
                 nama_warkop_manual = ""
                 status_warkop_terpilih = "-"
                 alamat_warkop_terpilih = "-"
@@ -6578,6 +6608,20 @@ def run_app():
                     format_func=lambda w_name: f"[{'WAJIB' if get_warkop_visit_status(st.session_state['kota_kab'], kecamatan_pilihan, w_name, status_map_sup) == VISIT_STATUS_WAJIB else 'OPSI'}] {w_name}",
                     help="Menampilkan warkop yang belum dikunjungi & disimpan kontaknya hari ini.",
                 )
+
+                _sisa_kuota = MAX_KUNJUNGAN_LKK_PER_MINGGU - week_visit_counts.get(
+                    (
+                        kota_cf_sup,
+                        str(kecamatan_pilihan).strip().casefold(),
+                        str(nama_warkop_manual).strip().casefold(),
+                    ),
+                    0,
+                )
+                st.caption(
+                    f"ℹ️ Sisa kuota kunjungan minggu ini untuk titik ini: **{max(_sisa_kuota, 0)}x** "
+                    f"(batas {MAX_KUNJUNGAN_LKK_PER_MINGGU}x per minggu, lintas semua supervisi)."
+                )
+                
                 status_warkop_terpilih = get_warkop_visit_status(
                     st.session_state["kota_kab"], kecamatan_pilihan, nama_warkop_manual, status_map_sup
                 )
@@ -6590,23 +6634,39 @@ def run_app():
                         alamat_warkop_terpilih = str(match_row.iloc[0][col_alamat_excel])
 
                 if st.button("🔒 Save Titik LKK (Buka Akses Input SPG)", type="primary", use_container_width=True, key="btn_save_lock_lkk"):
-                    saved_lock = save_locked_lkk_point(
-                        team_name=st.session_state["user_spg"],
-                        point_info={
-                            "kota": st.session_state["kota_kab"],
-                            "kecamatan": str(kecamatan_pilihan).strip(),
-                            "warkop": str(nama_warkop_manual).strip(),
-                            "alamat": alamat_warkop_terpilih,
-                            "status_kunjungan": status_warkop_terpilih,
-                        },
+                    lock_key = (
+                        str(st.session_state.get("kota_kab", "")).strip().casefold(),
+                        str(kecamatan_pilihan).strip().casefold(),
+                        str(nama_warkop_manual).strip().casefold(),
                     )
-                    if saved_lock:
-                        st.success(
-                            f"✅ Titik LKK **{str(nama_warkop_manual).strip()}** ({kecamatan_pilihan} • **{status_warkop_terpilih}**) berhasil di-save & di-lock! "
-                            "SPG kini dapat menginput laporan di titik ini."
+                    # Baca ulang CSV tepat sebelum save untuk memperkecil race condition antar-sesi
+                    fresh_counts = get_visit_count_warkop_in_week(
+                        target_date=(datetime.utcnow() + timedelta(hours=7)).date(),
+                    )
+                    if fresh_counts.get(lock_key, 0) >= MAX_KUNJUNGAN_LKK_PER_MINGGU:
+                        st.error(
+                            f"❌ Warkop **{str(nama_warkop_manual).strip()}** sudah dikunjungi "
+                            f"**{MAX_KUNJUNGAN_LKK_PER_MINGGU}x** pada minggu ini. "
+                            "Pilih titik LKK lain atau tunggu minggu berikutnya."
                         )
-                        st.rerun()
-
+                    else:
+                        saved_lock = save_locked_lkk_point(
+                            team_name=st.session_state["user_spg"],
+                            point_info={
+                                "kota": st.session_state["kota_kab"],
+                                "kecamatan": str(kecamatan_pilihan).strip(),
+                                "warkop": str(nama_warkop_manual).strip(),
+                                "alamat": alamat_warkop_terpilih,
+                                "status_kunjungan": status_warkop_terpilih,
+                            },
+                        )
+                        if saved_lock:
+                            st.success(
+                                f"✅ Titik LKK **{str(nama_warkop_manual).strip()}** ({kecamatan_pilihan} • **{status_warkop_terpilih}**) berhasil di-save & di-lock! "
+                                "SPG kini dapat menginput laporan di titik ini."
+                            )
+                            st.rerun()
+                            
             render_address_box(
                 kecamatan_pilihan,
                 nama_warkop_manual,
