@@ -130,15 +130,15 @@ DEFAULT_BRANDS = [
     
 ]
 DEFAULT_SPGS = ["Nanda"]
-DEFAULT_PLATS = ["L 1234 ABC"]
+DEFAULT_PLATS = ["-"]
 
 DEFAULT_TARGET_RULES = {
     "D.Super 12": {"target_spg": 40, "target_team": 80, "group": "D_Super"},
     "D.Super Kretek 12": {"target_spg": 40, "target_team": 80, "group": "D_Super"},
     "MLD Fresh Cola 16": {"target_spg": 40, "target_team": 80, "group": "D_Super"},
-    "D.76 Apel Royal 12": {"target_spg": 40, "target_team": 80, "group": "D_76_Apel"},
-    "D.76 Apel 12": {"target_spg": 40, "target_team": 80, "group": "D_76_Apel"},
-    "Djarum 76 Aksara 12": {"target_spg": 40, "target_team": 80},
+    "D.76 Apel Royal 12": {"target_spg": 50, "target_team": 100, "group": "D_76_Apel"},
+    "D.76 Apel 12": {"target_spg": 50, "target_team": 100, "group": "D_76_Apel"},
+    "Djarum 76 Aksara 12": {"target_spg": 50, "target_team": 100},
     "Black Matcha K12": {"target_spg": 40, "target_team": 80, "group": "Black_Matcha"},
     "Black Matcha Siro 16": {"target_spg": 40, "target_team": 80, "group": "Black_Matcha"},
     "Black Matcha Kuro 16": {"target_spg": 40, "target_team": 80, "group": "Black_Matcha"},
