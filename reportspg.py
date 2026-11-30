@@ -6658,18 +6658,6 @@ def run_app():
                     help="Pilih warkop yang ada, atau tambah LKK baru jika belum terdaftar.",
                 )
 
-                _sisa_kuota = MAX_KUNJUNGAN_LKK_PER_MINGGU - week_visit_counts.get(
-                    (
-                        kota_cf_sup,
-                        str(kecamatan_pilihan).strip().casefold(),
-                        str(nama_warkop_efektif).strip().casefold(),
-                    ),
-                    0,
-                )
-                st.caption(
-                    f"ℹ️ Sisa kuota kunjungan minggu ini untuk titik ini: **{max(_sisa_kuota, 0)}x** "
-                    f"(batas {MAX_KUNJUNGAN_LKK_PER_MINGGU}x per minggu, lintas semua supervisi)."
-                )
                 
                 is_manual_lkk = (nama_warkop_manual == MANUAL_LKK_SENTINEL)
                 manual_lkk_nama = ""
@@ -6730,6 +6718,19 @@ def run_app():
                     nama_warkop_efektif = manual_lkk_nama
                 else:
                     nama_warkop_efektif = nama_warkop_manual
+
+                _sisa_kuota = MAX_KUNJUNGAN_LKK_PER_MINGGU - week_visit_counts.get(
+                    (
+                        kota_cf_sup,
+                        str(kecamatan_pilihan).strip().casefold(),
+                        str(nama_warkop_efektif).strip().casefold(),
+                    ),
+                    0,
+                )
+                st.caption(
+                    f"ℹ️ Sisa kuota kunjungan minggu ini untuk titik ini: **{max(_sisa_kuota, 0)}x** "
+                    f"(batas {MAX_KUNJUNGAN_LKK_PER_MINGGU}x per minggu, lintas semua supervisi)."
+                )
 
                 if st.button("🔒 Save Titik LKK (Buka Akses Input SPG)", type="primary", use_container_width=True, key="btn_save_lock_lkk"):
                     if nama_warkop_manual == MANUAL_LKK_SENTINEL and not manual_lkk_nama:
