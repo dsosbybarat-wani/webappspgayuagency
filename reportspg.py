@@ -118,6 +118,7 @@ VISIT_STATUS_TIDAK_WAJIB = "Opsional"
 VISIT_STATUS_OPTIONS = [VISIT_STATUS_WAJIB, VISIT_STATUS_TIDAK_WAJIB]
 
 MAX_KUNJUNGAN_LKK_PER_MINGGU = 2
+MANUAL_LKK_SENTINEL = "➕ Tambah LKK baru (input manual)…"
 
 KECAMATAN_BY_KOTA = {
     "Surabaya": [
@@ -470,6 +471,49 @@ def save_master_lokasi_excel(df_excel):
     except Exception as exc:
         st.error(f"Gagal menyimpan file Excel: {exc}")
         return False
+
+
+def append_new_lkk_to_master(
+    kota: str,
+    kecamatan: str,
+    nama_warkop: str,
+    alamat: str,
+) -> bool:
+    """Tambahkan satu baris LKK baru ke Master WarkopLKK.xlsx.
+    Mengembalikan True jika berhasil, False jika duplikat atau gagal simpan."""
+    df_master = load_master_lokasi_excel()
+    if df_master is None:
+        df_master = pd.DataFrame(
+            columns=["Kota", "Kecamatan", "Nama Warkop / LKK", "Alamat Warkop / LKK"]
+        )
+
+    c_kota = next((c for c in df_master.columns if "kota" in str(c).lower()), "Kota")
+    c_kec = next((c for c in df_master.columns if "kec" in str(c).lower() or "wilayah" in str(c).lower()), "Kecamatan")
+    c_wrk = next((c for c in df_master.columns if "warkop" in str(c).lower() or "lkk" in str(c).lower() or "nama" in str(c).lower()), "Nama Warkop / LKK")
+    c_alm = next((c for c in df_master.columns if "alamat" in str(c).lower() or "address" in str(c).lower()), "Alamat Warkop / LKK")
+
+    kota_cf = str(kota or "").strip().casefold()
+    kec_cf = str(kecamatan or "").strip().casefold()
+    wrk_cf = str(nama_warkop or "").strip().casefold()
+
+    if not wrk_cf or not kec_cf:
+        return False
+
+    dup = (
+        df_master[c_kec].astype(str).str.strip().str.casefold().eq(kec_cf)
+        & df_master[c_wrk].astype(str).str.strip().str.casefold().eq(wrk_cf)
+    )
+    if dup.any():
+        return False
+
+    new_row = {
+        c_kota: str(kota or "Surabaya").strip(),
+        c_kec: str(kecamatan).strip(),
+        c_wrk: str(nama_warkop).strip(),
+        c_alm: str(alamat or "-").strip() or "-",
+    }
+    df_master = pd.concat([df_master, pd.DataFrame([new_row])], ignore_index=True)
+    return save_master_lokasi_excel(df_master)
 
 # Source: core/auth.py
 def _hash_pin(pin_plain: str) -> str:
@@ -6601,19 +6645,24 @@ def run_app():
                 if locked_point_today and locked_point_today.get("warkop") in filtered_warkop_list:
                     default_w_idx = filtered_warkop_list.index(locked_point_today["warkop"])
 
+                opsi_warkop_dengan_manual = filtered_warkop_list + [MANUAL_LKK_SENTINEL]
                 nama_warkop_manual = st.selectbox(
                     f"Warkop / LKK di {kecamatan_pilihan}",
-                    options=filtered_warkop_list,
+                    options=opsi_warkop_dengan_manual,
                     index=default_w_idx,
-                    format_func=lambda w_name: f"[{'WAJIB' if get_warkop_visit_status(st.session_state['kota_kab'], kecamatan_pilihan, w_name, status_map_sup) == VISIT_STATUS_WAJIB else 'OPSI'}] {w_name}",
-                    help="Menampilkan warkop yang belum dikunjungi & disimpan kontaknya hari ini.",
+                    format_func=lambda w_name: (
+                        MANUAL_LKK_SENTINEL
+                        if w_name == MANUAL_LKK_SENTINEL
+                        else f"[{'WAJIB' if get_warkop_visit_status(st.session_state['kota_kab'], kecamatan_pilihan, w_name, status_map_sup) == VISIT_STATUS_WAJIB else 'OPSI'}] {w_name}"
+                    ),
+                    help="Pilih warkop yang ada, atau tambah LKK baru jika belum terdaftar.",
                 )
 
                 _sisa_kuota = MAX_KUNJUNGAN_LKK_PER_MINGGU - week_visit_counts.get(
                     (
                         kota_cf_sup,
                         str(kecamatan_pilihan).strip().casefold(),
-                        str(nama_warkop_manual).strip().casefold(),
+                        str(nama_warkop_efektif).strip().casefold(),
                     ),
                     0,
                 )
@@ -6622,59 +6671,132 @@ def run_app():
                     f"(batas {MAX_KUNJUNGAN_LKK_PER_MINGGU}x per minggu, lintas semua supervisi)."
                 )
                 
-                status_warkop_terpilih = get_warkop_visit_status(
-                    st.session_state["kota_kab"], kecamatan_pilihan, nama_warkop_manual, status_map_sup
-                )
-                alamat_warkop_terpilih = "-"
-                if not df_master_excel.empty and col_warkop_excel and col_alamat_excel:
-                    match_row = df_master_excel[
-                        df_master_excel[col_warkop_excel].astype(str).str.strip() == str(nama_warkop_manual).strip()
-                    ]
-                    if not match_row.empty:
-                        alamat_warkop_terpilih = str(match_row.iloc[0][col_alamat_excel])
+                is_manual_lkk = (nama_warkop_manual == MANUAL_LKK_SENTINEL)
+                manual_lkk_nama = ""
+                manual_lkk_alamat = ""
+                manual_lkk_status = VISIT_STATUS_WAJIB
+
+                if is_manual_lkk:
+                    st.markdown("##### ➕ Input LKK Baru")
+                    st.caption(
+                        f"LKK baru akan ditambahkan ke Master Warkop pada kecamatan "
+                        f"**{kecamatan_pilihan}** ({st.session_state['kota_kab']})."
+                    )
+                    manual_lkk_nama = st.text_input(
+                        "Nama Warkop / LKK Baru",
+                        placeholder="Contoh: Warkop Barokah Jaya",
+                        key="sup_manual_lkk_nama",
+                    ).strip()
+                    manual_lkk_alamat = st.text_input(
+                        "Alamat Warkop / LKK Baru",
+                        placeholder="Contoh: Jl. Ngagel Tirto No. 10",
+                        key="sup_manual_lkk_alamat",
+                    ).strip()
+                    manual_lkk_status = st.radio(
+                        "Status Kunjungan LKK Baru",
+                        options=VISIT_STATUS_OPTIONS,
+                        index=0,
+                        horizontal=True,
+                        key="sup_manual_lkk_status",
+                    )
+                    if manual_lkk_nama and not df_master_excel.empty and col_kec_excel and col_warkop_excel:
+                        dup_mask = (
+                            df_master_excel[col_kec_excel].astype(str).str.strip().str.casefold()
+                            == str(kecamatan_pilihan).strip().casefold()
+                        ) & (
+                            df_master_excel[col_warkop_excel].astype(str).str.strip().str.casefold()
+                            == manual_lkk_nama.casefold()
+                        )
+                        if dup_mask.any():
+                            st.warning(
+                                f"⚠️ LKK dengan nama **{manual_lkk_nama}** sudah ada di kecamatan "
+                                f"**{kecamatan_pilihan}**. Gunakan nama lain atau pilih dari daftar."
+                            )
+                else:
+                    status_warkop_terpilih = get_warkop_visit_status(
+                        st.session_state["kota_kab"], kecamatan_pilihan, nama_warkop_manual, status_map_sup
+                    )
+                    alamat_warkop_terpilih = "-"
+                    if not df_master_excel.empty and col_warkop_excel and col_alamat_excel:
+                        match_row = df_master_excel[
+                            df_master_excel[col_warkop_excel].astype(str).str.strip() == str(nama_warkop_manual).strip()
+                        ]
+                        if not match_row.empty:
+                            alamat_warkop_terpilih = str(match_row.iloc[0][col_alamat_excel])
+
+                if is_manual_lkk:
+                    status_warkop_terpilih = manual_lkk_status
+                    alamat_warkop_terpilih = manual_lkk_alamat or "-"
+                    nama_warkop_efektif = manual_lkk_nama
+                else:
+                    nama_warkop_efektif = nama_warkop_manual
 
                 if st.button("🔒 Save Titik LKK (Buka Akses Input SPG)", type="primary", use_container_width=True, key="btn_save_lock_lkk"):
-                    lock_key = (
-                        str(st.session_state.get("kota_kab", "")).strip().casefold(),
-                        str(kecamatan_pilihan).strip().casefold(),
-                        str(nama_warkop_manual).strip().casefold(),
-                    )
-                    # Baca ulang CSV tepat sebelum save untuk memperkecil race condition antar-sesi
-                    fresh_counts = get_visit_count_warkop_in_week(
-                        target_date=(datetime.utcnow() + timedelta(hours=7)).date(),
-                    )
-                    if fresh_counts.get(lock_key, 0) >= MAX_KUNJUNGAN_LKK_PER_MINGGU:
-                        st.error(
-                            f"❌ Warkop **{str(nama_warkop_manual).strip()}** sudah dikunjungi "
-                            f"**{MAX_KUNJUNGAN_LKK_PER_MINGGU}x** pada minggu ini. "
-                            "Pilih titik LKK lain atau tunggu minggu berikutnya."
-                        )
+                    if nama_warkop_manual == MANUAL_LKK_SENTINEL and not manual_lkk_nama:
+                        st.error("❌ Nama LKK baru wajib diisi sebelum Save.")
                     else:
-                        saved_lock = save_locked_lkk_point(
-                            team_name=st.session_state["user_spg"],
-                            point_info={
-                                "kota": st.session_state["kota_kab"],
-                                "kecamatan": str(kecamatan_pilihan).strip(),
-                                "warkop": str(nama_warkop_manual).strip(),
-                                "alamat": alamat_warkop_terpilih,
-                                "status_kunjungan": status_warkop_terpilih,
-                            },
+                        lock_key = (
+                            str(st.session_state.get("kota_kab", "")).strip().casefold(),
+                            str(kecamatan_pilihan).strip().casefold(),
+                            str(nama_warkop_efektif).strip().casefold(),
                         )
-                        if saved_lock:
-                            st.success(
-                                f"✅ Titik LKK **{str(nama_warkop_manual).strip()}** ({kecamatan_pilihan} • **{status_warkop_terpilih}**) berhasil di-save & di-lock! "
-                                "SPG kini dapat menginput laporan di titik ini."
+                        # Baca ulang CSV tepat sebelum save untuk memperkecil race condition antar-sesi
+                        fresh_counts = get_visit_count_warkop_in_week(
+                            target_date=(datetime.utcnow() + timedelta(hours=7)).date(),
+                        )
+                        if fresh_counts.get(lock_key, 0) >= MAX_KUNJUNGAN_LKK_PER_MINGGU:
+                            st.error(
+                                f"❌ Warkop **{str(nama_warkop_efektif).strip()}** sudah dikunjungi "
+                                f"**{MAX_KUNJUNGAN_LKK_PER_MINGGU}x** pada minggu ini. "
+                                "Pilih titik LKK lain atau tunggu minggu berikutnya."
                             )
-                            st.rerun()
+                        else:
+                            if is_manual_lkk:
+                                appended = append_new_lkk_to_master(
+                                    kota=st.session_state["kota_kab"],
+                                    kecamatan=str(kecamatan_pilihan).strip(),
+                                    nama_warkop=manual_lkk_nama,
+                                    alamat=manual_lkk_alamat,
+                                )
+                                if not appended:
+                                    st.error(
+                                        f"❌ Gagal menambahkan LKK baru. Kemungkinan nama "
+                                        f"**{manual_lkk_nama}** sudah ada di kecamatan ini, "
+                                        "atau file master tidak dapat disimpan."
+                                    )
+                                    st.stop()
+
+                            saved_lock = save_locked_lkk_point(
+                                team_name=st.session_state["user_spg"],
+                                point_info={
+                                    "kota": st.session_state["kota_kab"],
+                                    "kecamatan": str(kecamatan_pilihan).strip(),
+                                    "warkop": str(nama_warkop_efektif).strip(),
+                                    "alamat": alamat_warkop_terpilih,
+                                    "status_kunjungan": status_warkop_terpilih,
+                                },
+                            )
+                            if saved_lock:
+                                if is_manual_lkk:
+                                    st.success(
+                                        f"✅ LKK baru **{manual_lkk_nama}** ({kecamatan_pilihan}) "
+                                        f"berhasil ditambahkan ke Master Warkop & di-lock untuk SPG!"
+                                    )
+                                else:
+                                    st.success(
+                                        f"✅ Titik LKK **{str(nama_warkop_manual).strip()}** "
+                                        f"({kecamatan_pilihan} • **{status_warkop_terpilih}**) "
+                                        "berhasil di-save & di-lock!"
+                                    )
+                                st.rerun()
                             
             render_address_box(
                 kecamatan_pilihan,
-                nama_warkop_manual,
+                nama_warkop_efektif if not is_manual_lkk or manual_lkk_nama else "(LKK baru — isi nama di atas)",
                 status_warkop_terpilih,
                 alamat_warkop_terpilih,
                 "(Tidak ada warkop tersisa / belum dipilih)",
             )
-
         st.markdown("---")
         st.markdown(f"### 👀 Dashboard Monitoring & Entry Supervisi: {st.session_state['user_spg']} (Plat Mobil: {st.session_state['plat_mobil']})")
 
