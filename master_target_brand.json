@@ -15,18 +15,18 @@
     "group": "D_Super"
   },
   "D.76 Apel Royal 12": {
-    "target_spg": 40,
-    "target_team": 80,
+    "target_spg": 50,
+    "target_team": 100,
     "group": "D_76_Apel"
   },
   "D.76 Apel 12": {
-    "target_spg": 40,
-    "target_team": 80,
+    "target_spg": 50,
+    "target_team": 100,
     "group": "D_76_Apel"
   },
   "Djarum 76 Aksara 12": {
-    "target_spg": 40,
-    "target_team": 80,
+    "target_spg": 50,
+    "target_team": 100,
   },
   "Black Matcha K12": {
     "target_spg": 40,
