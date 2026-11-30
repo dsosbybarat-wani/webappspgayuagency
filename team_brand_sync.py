@@ -60,11 +60,16 @@ def normalize_team_label(value) -> str:
     return " ".join(str(value or "").strip().split()).casefold()
 
 
-def _is_event_team(team_name: str, team_names_map: dict) -> bool:
+def is_event_team(team_name: str, team_names_map: dict | None = None) -> bool:
     normalized_name = normalize_team_label(team_name)
     if "event" in normalized_name:
         return True
-    if not isinstance(team_names_map, dict):
+    names_dict = (
+        team_names_map
+        if isinstance(team_names_map, dict)
+        else _read_json_safe(TEAM_NAMES_FILE, {})
+    )
+    if not isinstance(names_dict, dict):
         return False
     return any(
         "event" in normalize_team_label(team_label)
@@ -73,8 +78,12 @@ def _is_event_team(team_name: str, team_names_map: dict) -> bool:
             normalize_team_label(slot_key),
             normalize_team_label(team_label),
         }
-        for slot_key, team_label in team_names_map.items()
+        for slot_key, team_label in names_dict.items()
     )
+
+
+def _is_event_team(team_name: str, team_names_map: dict) -> bool:
+    return is_event_team(team_name, team_names_map)
 
 
 def _read_json_safe(path: str, fallback):
