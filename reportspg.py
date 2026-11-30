@@ -4197,19 +4197,37 @@ def _build_spg_date_range_leaderboard(
         brands_with_sales = bundles_by_spg_brand[
             ["SPG_Key", "Brand_Key"]
         ].drop_duplicates()
+        # Petakan setiap brand ke grup targetnya (atau dirinya sendiri jika tanpa grup)
+        def _brand_group_key(brand_key: str) -> str:
+            for rule_brand, rule in TARGET_RULES.items():
+                if normalize_brand_key(rule_brand) == brand_key:
+                    group = rule.get("group")
+                    if group:
+                        return f"GRP::{group}"
+                    break
+            return f"BRD::{brand_key}"
+
         matching_targets = target_by_spg_brand.merge(
             brands_with_sales,
             on=["SPG_Key", "Brand_Key"],
             how="inner",
+        ).copy()
+        matching_targets["Group_Key"] = matching_targets["Brand_Key"].apply(_brand_group_key)
+
+        # Satu target per grup per SPG (bukan dijumlahkan antar-brand dalam grup)
+        target_per_group = (
+            matching_targets.groupby(["SPG_Key", "Group_Key"], as_index=False)
+            .agg(Target_SPG=("Target_SPG", "max"))
         )
+        achievement_targets = target_per_group.groupby(
+            "SPG_Key", as_index=False
+        ).agg(Target_Pencapaian=("Target_SPG", "sum"))
+
         matching_sales = bundles_by_spg_brand.merge(
             target_by_spg_brand[["SPG_Key", "Brand_Key"]].drop_duplicates(),
             on=["SPG_Key", "Brand_Key"],
             how="inner",
         )
-        achievement_targets = matching_targets.groupby(
-            "SPG_Key", as_index=False
-        ).agg(Target_Pencapaian=("Target_SPG", "sum"))
         achievement_bundles = matching_sales.groupby(
             "SPG_Key", as_index=False
         ).agg(Pencapaian_Bungkus=("Pencapaian_Bungkus", "sum"))
