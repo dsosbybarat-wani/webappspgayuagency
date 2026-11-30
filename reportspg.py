@@ -265,9 +265,29 @@ def _read_json_safe(path: str) -> dict | list | None:
 
 def load_geo_tag_mode() -> str:
     settings = _read_json_safe(GEO_TAG_SETTINGS_FILE)
-    if isinstance(settings, dict) and settings.get("mode") == GEO_TAG_ALLOW_OUTSIDE:
-        return GEO_TAG_ALLOW_OUTSIDE
-    return GEO_TAG_REQUIRE_POLYGON
+    if isinstance(settings, dict) and settings.get("mode") == GEO_TAG_REQUIRE_POLYGON:
+        return GEO_TAG_REQUIRE_POLYGON
+    return GEO_TAG_ALLOW_OUTSIDE
+
+
+def render_toggleable_dataframe(
+    data,
+    state_key: str,
+    title: str = "Tabel Data",
+    default_visible: bool = False,
+    **dataframe_kwargs,
+) -> None:
+    is_visible = bool(st.session_state.get(state_key, default_visible))
+    col_lbl, col_btn = st.columns([0.72, 0.28])
+    with col_lbl:
+        st.caption(f"📋 {title}")
+    with col_btn:
+        btn_label = "🙈 Unview Tabel" if is_visible else "👁️ View Tabel"
+        if st.button(btn_label, key=f"btn_toggle_{state_key}", use_container_width=True):
+            st.session_state[state_key] = not is_visible
+            st.rerun()
+    if st.session_state.get(state_key, default_visible):
+        st.dataframe(data, **dataframe_kwargs)
 
 
 def save_geo_tag_mode(mode: str) -> None:
@@ -2293,7 +2313,12 @@ def render_admin_analytics():
             )
             chart_kec = df_sebaran_kec.set_index("Kecamatan")["Total_Omset_Bungkus"]
             st.bar_chart(chart_kec)
-            st.dataframe(format_sales_table(df_sebaran_kec), use_container_width=True)
+            render_toggleable_dataframe(
+                format_sales_table(df_sebaran_kec),
+                state_key="view_tbl_analytics_sebaran_kec",
+                title="Tabel Sebaran Wilayah & Kecamatan",
+                use_container_width=True,
+            )
         else:
             st.info("Tidak ada data pada wilayah yang dipilih.")
     else:
@@ -2636,11 +2661,6 @@ def render_admin_dashboard():
             )
         with operational_columns[1]:
             _render_admin_menu_card(
-                "🛠️  Supabase SQL\nKelola database Supabase",
-                "Supabase_SQL",
-                "admin_card_sql",
-            )
-            _render_admin_menu_card(
                 "📤  Upload Penjualan\nImport file .xlsx & .csv",
                 "Upload_Penjualan",
                 "admin_card_upload_sales",
@@ -2914,10 +2934,12 @@ def render_admin_dashboard():
             cols_lb_order = ["Tanggal", "Periode_Minggu", "Promotor", "Kota_Kab", "Brand_Rokok", "Total_Omset_Team", "Total_Konsumen_Beli", "Target_Team", "Status_Target_Team"]
             df_team_leaderboard = df_team_leaderboard[[c for c in cols_lb_order if c in df_team_leaderboard.columns]]
 
-            st.dataframe(
+            render_toggleable_dataframe(
                 format_sales_table(
                     df_team_leaderboard.style.map(style_status_target, subset=["Status_Target_Team"])
                 ),
+                state_key="view_tbl_dash_team_leaderboard",
+                title="Tabel Leaderboard Team SPG",
                 use_container_width=True,
             )
         else:
@@ -2951,8 +2973,10 @@ def render_admin_dashboard():
                 for column in df_rokok_summary.columns
                 if pd.api.types.is_numeric_dtype(df_rokok_summary[column])
             ]
-            st.dataframe(
+            render_toggleable_dataframe(
                 format_sales_table(df_rokok_summary, columns=numeric_sales_columns),
+                state_key="view_tbl_dash_rokok_laku",
+                title="Tabel Jumlah Rokok Laku Per SPG & Per Merk",
                 use_container_width=True,
             )
         else:
@@ -3620,8 +3644,10 @@ def render_admin_map():
                     "Link_Google_Maps",
                 ]
             ].rename(columns={"Jam_Label": "Jam", "Koordinat_Str": "Koordinat"})
-            st.dataframe(
+            render_toggleable_dataframe(
                 format_sales_table(df_urutan_view),
+                state_key="view_tbl_map_urutan_kunjungan",
+                title="Tabel Urutan Kunjungan & Koordinat",
                 use_container_width=True,
                 hide_index=True,
                 column_config={
@@ -4443,7 +4469,7 @@ def render_admin_spg_leaderboard():
         complete_ranking["Total Omset"] = complete_ranking["Total Omset"].apply(
             lambda value: f"Rp {format_indonesian_number(value)}"
         )
-        st.dataframe(
+        render_toggleable_dataframe(
             format_sales_table(
                 complete_ranking,
                 columns=[
@@ -4454,6 +4480,8 @@ def render_admin_spg_leaderboard():
                     "Hari Berjadwal",
                 ],
             ),
+            state_key="view_tbl_lb_spg_ranking",
+            title="Tabel Peringkat Leaderboard SPG",
             use_container_width=True,
             hide_index=True,
         )
@@ -4477,13 +4505,15 @@ def render_admin_spg_leaderboard():
             ["Minggu_Akhir", "Jumlah_Shift", "Nama_SPG"],
             ascending=[False, False, True],
         ).reset_index(drop=True)
-        st.dataframe(
+        render_toggleable_dataframe(
             format_sales_table(
                 weekly_shifts[
                     ["Periode_Minggu", "Nama_SPG", "Jumlah_Shift"]
                 ],
                 columns=["Jumlah_Shift"],
             ),
+            state_key="view_tbl_lb_spg_weekly_shifts",
+            title="Tabel Jumlah Shift SPG per Minggu",
             use_container_width=True,
             hide_index=True,
         )
@@ -4572,6 +4602,11 @@ def render_admin_sidebar():
                 st.rerun()
             if st.button("📤 Upload Penjualan", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Upload_Penjualan" else "secondary"):
                 st.session_state["admin_view"] = "Upload_Penjualan"
+                st.rerun()
+
+            st.markdown("##### 🛠️ :red[SQL Editor Supabase]")
+            if st.button("🛠️ SQL Editor Supabase", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Supabase_SQL" else "secondary"):
+                st.session_state["admin_view"] = "Supabase_SQL"
                 st.rerun()
 
             st.markdown("---")
@@ -5801,7 +5836,13 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
         )
         df_breakdown_spg_merk["Terjual_Bungkus"] = df_breakdown_spg_merk["Terjual_Bungkus"].astype(int)
         df_breakdown_spg_merk["Total_Uang_Rp"] = df_breakdown_spg_merk["Total_Uang_Rp"].astype(int)
-        st.dataframe(format_sales_table(df_breakdown_spg_merk), use_container_width=True, hide_index=True)
+        render_toggleable_dataframe(
+            format_sales_table(df_breakdown_spg_merk),
+            state_key="view_tbl_rep_breakdown_spg_merk",
+            title="Tabel Breakdown Penjualan Per SPG & Merk",
+            use_container_width=True,
+            hide_index=True,
+        )
     else:
         st.info("Belum ada penjualan SPG tercatat pada tanggal ini.")
 
@@ -5842,7 +5883,13 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
 
     if rows_stok_rekap:
         df_stok_rekap = pd.DataFrame(rows_stok_rekap)
-        st.dataframe(format_sales_table(df_stok_rekap), use_container_width=True, hide_index=True)
+        render_toggleable_dataframe(
+            format_sales_table(df_stok_rekap),
+            state_key="view_tbl_rep_stok_rekap",
+            title="Tabel Rekap Stok Dibawa, Terjual & Sisa Stok",
+            use_container_width=True,
+            hide_index=True,
+        )
 
         total_stok_dibawa_all = int(df_stok_rekap["Stok_Dibawa"].sum())
         total_terjual_all = int(df_stok_rekap["Total_Terjual_SPG"].sum())
@@ -5968,7 +6015,13 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
         df_4a = pd.DataFrame(unvisited_wajib_rows).sort_values(
             by=["Kecamatan", "Nama Warkop / LKK"]
         ).reset_index(drop=True)
-        st.dataframe(df_4a, use_container_width=True, hide_index=True)
+        render_toggleable_dataframe(
+            df_4a,
+            state_key="view_tbl_rep_unvisited_wajib",
+            title="Tabel Warkop Wajib Kunjung Belum Dikunjungi",
+            use_container_width=True,
+            hide_index=True,
+        )
         st.warning(f"⚠️ Terdapat **{len(df_4a)}** warkop **Wajib Kunjung** yang belum dikunjungi pada {target_date_str}.")
     else:
         st.success(f"✅ Seluruh warkop **Wajib Kunjung** pada wilayah aktif ({target_date_str}) sudah dikunjungi!")
@@ -5980,7 +6033,13 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
             by=["Waktu_Kunjungan", "Kecamatan", "Warkop_LKK"],
             ascending=[False, True, True],
         ).reset_index(drop=True)
-        st.dataframe(format_sales_table(df_4b), use_container_width=True, hide_index=True)
+        render_toggleable_dataframe(
+            format_sales_table(df_4b),
+            state_key="view_tbl_rep_visited_warkop",
+            title="Tabel Semua Warkop Dikunjungi Hari Ini",
+            use_container_width=True,
+            hide_index=True,
+        )
         st.info(
             f"📍 **Ringkasan Kunjungan ({target_date_str}):** **{len(df_4b)}** warkop dikunjungi • "
             f"Total Kontak Tim: **{int(df_4b['Jumlah_Kontak_Tim'].sum()):,}** • "
@@ -6637,7 +6696,13 @@ def run_app():
                 })
 
         if unvisited_wajib_sup_rows:
-            st.dataframe(pd.DataFrame(unvisited_wajib_sup_rows), use_container_width=True, hide_index=True)
+            render_toggleable_dataframe(
+                pd.DataFrame(unvisited_wajib_sup_rows),
+                state_key="view_tbl_sup_unvisited_wajib",
+                title="Tabel Warkop Wajib Kunjung Belum Dikunjungi",
+                use_container_width=True,
+                hide_index=True,
+            )
         else:
             st.success(f"✅ Semua warkop **Wajib Kunjung** di **{kecamatan_pilihan}** hari ini sudah dikunjungi & disimpan kontaknya.")
 
@@ -6784,14 +6849,21 @@ def run_app():
             df_combine_rekap = df_combine_rekap[
                 ["Kecamatan", "Warkop_LKK", "Alamat_Warkop", "Jumlah_SPG_Bertugas", "Kontak_Supervisi_Team", "Konsumen_Beli", "Total_Omset_Bungkus", "Total_Uang_Rp"]
             ].sort_values(by="Total_Omset_Bungkus", ascending=False)
-            st.dataframe(format_sales_table(df_combine_rekap), use_container_width=True)
+            render_toggleable_dataframe(
+                format_sales_table(df_combine_rekap),
+                state_key="view_tbl_sup_combine_rekap",
+                title="Tabel Rekapitulasi Combine Per Titik LKK",
+                use_container_width=True,
+            )
         else:
             st.info("Titik LKK akan tampil di rekap setelah Supervisi menginput jumlah kontak.")
 
         st.markdown("#### 📑 Log Detail Transaksi Konsumen Beli (SPG) di Warkop Ini")
         if not df_lkk_active_spg.empty:
-            st.dataframe(
+            render_toggleable_dataframe(
                 format_sales_table(df_lkk_active_spg.drop(columns=["Waktu", "Promotor", "Plat_Mobil"], errors="ignore")),
+                state_key="view_tbl_sup_log_detail_lkk",
+                title="Tabel Log Detail Transaksi Konsumen Beli",
                 use_container_width=True,
             )
         else:
@@ -7322,7 +7394,13 @@ def run_app():
             )
             df_breakdown_spg_merk["Terjual_Bungkus"] = df_breakdown_spg_merk["Terjual_Bungkus"].astype(int)
             df_breakdown_spg_merk["Total_Uang_Rp"] = df_breakdown_spg_merk["Total_Uang_Rp"].astype(int)
-            st.dataframe(format_sales_table(df_breakdown_spg_merk), use_container_width=True, hide_index=True)
+            render_toggleable_dataframe(
+                format_sales_table(df_breakdown_spg_merk),
+                state_key="view_tbl_spg_breakdown_hari_ini",
+                title="Tabel Penjualan Per SPG & Merk Hari Ini",
+                use_container_width=True,
+                hide_index=True,
+            )
         else:
             st.info("Belum ada penjualan SPG tercatat pada hari ini.")
 
@@ -7333,7 +7411,12 @@ def run_app():
             errors="ignore",
         )
         if not df_riwayat_hari_ini.empty:
-            st.dataframe(format_sales_table(df_riwayat_hari_ini), use_container_width=True)
+            render_toggleable_dataframe(
+                format_sales_table(df_riwayat_hari_ini),
+                state_key="view_tbl_spg_riwayat_hari_ini",
+                title="Tabel Riwayat Laporan Hari Ini",
+                use_container_width=True,
+            )
         else:
             st.info("Belum ada riwayat laporan untuk hari ini.")
     else:
