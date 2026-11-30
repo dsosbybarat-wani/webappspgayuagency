@@ -5828,37 +5828,123 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
         f"SPG: {', '.join(tx_spg_today) if tx_spg_today else 'Belum ada penjualan'})"
     )
 
-    if allow_edit_stok:
-        with st.form(f"form_input_stok_supervisi_{team_name}_{target_date_str}"):
-            st.markdown("#### 📥 Input Jumlah Stok Rokok yang Dibawa (Per Merk)")
-            st.caption(f"Tanggal: **{target_date_str}** • Team: **{team_name}**")
-            stok_input_dict = {}
-            if not brand_list_sup_stok:
-                st.info("Belum ada daftar merk rokok untuk tim ini.")
-            else:
-                for idx_b, b_name in enumerate(brand_list_sup_stok):
-                    existing_stok = get_stok_awal_supervisi(target_date_str, team_name, b_name, stok_sup_map)
-                    col_sb1, col_sb2 = st.columns([0.6, 0.4])
-                    with col_sb1:
-                        st.markdown(f"**🚬 {b_name}**")
-                        st.caption(f"Harga konsumen: Rp {get_harga_konsumen_brand(b_name, harga_konsumen_map):,} / bks")
-                    with col_sb2:
-                        stok_input_dict[b_name] = st.number_input(
-                            f"Stok dibawa {b_name}",
-                            min_value=0,
-                            step=1,
-                            value=int(existing_stok),
-                            label_visibility="collapsed",
-                            key=f"inp_stok_sup_{team_name}_{target_date_str}_{idx_b}_{b_name}",
-                        )
-            btn_save_stok_sup = st.form_submit_button("💾 Simpan Stok Dibawa Supervisi", type="primary", use_container_width=True)
-            if btn_save_stok_sup:
-                for b_name, qty_val in stok_input_dict.items():
-                    k_stok = _stok_sup_key(target_date_str, team_name, b_name)
-                    stok_sup_map[k_stok] = int(qty_val)
-                if save_stok_supervisi(stok_sup_map):
-                    st.success("✅ Jumlah stok rokok yang dibawa Supervisi berhasil disimpan!")
+    today_wib_str = (datetime.utcnow() + timedelta(hours=7)).strftime("%Y-%m-%d")
+    is_today_for_stok = (str(target_date_str).strip() == today_wib_str)
+
+    if allow_edit_stok and is_today_for_stok:
+        stok_sudah_diisi = any(
+            get_stok_awal_supervisi(target_date_str, team_name, b, stok_sup_map) > 0
+            for b in brand_list_sup_stok
+        )
+        edit_mode_key = f"edit_stok_mode_{team_name}_{target_date_str}"
+        if edit_mode_key not in st.session_state:
+            st.session_state[edit_mode_key] = False
+
+        if not stok_sudah_diisi:
+            # Mode input awal (sekali isi)
+            with st.form(f"form_input_stok_supervisi_{team_name}_{target_date_str}"):
+                st.markdown("#### 📥 Input Jumlah Stok Rokok yang Dibawa (Per Merk)")
+                st.caption(
+                    f"Tanggal: **{target_date_str}** • Team: **{team_name}** — "
+                    "diisi satu kali per hari. Gunakan tombol koreksi jika ada kesalahan."
+                )
+                stok_input_dict = {}
+                if not brand_list_sup_stok:
+                    st.info("Belum ada daftar merk rokok untuk tim ini.")
+                else:
+                    for idx_b, b_name in enumerate(brand_list_sup_stok):
+                        existing_stok = get_stok_awal_supervisi(target_date_str, team_name, b_name, stok_sup_map)
+                        col_sb1, col_sb2 = st.columns([0.6, 0.4])
+                        with col_sb1:
+                            st.markdown(f"**🚬 {b_name}**")
+                            st.caption(f"Harga konsumen: Rp {get_harga_konsumen_brand(b_name, harga_konsumen_map):,} / bks")
+                        with col_sb2:
+                            stok_input_dict[b_name] = st.number_input(
+                                f"Stok dibawa {b_name}",
+                                min_value=0,
+                                step=1,
+                                value=int(existing_stok),
+                                label_visibility="collapsed",
+                                key=f"inp_stok_sup_{team_name}_{target_date_str}_{idx_b}_{b_name}",
+                            )
+                btn_save_stok_sup = st.form_submit_button("💾 Simpan Stok Dibawa Supervisi", type="primary", use_container_width=True)
+                if btn_save_stok_sup:
+                    for b_name, qty_val in stok_input_dict.items():
+                        k_stok = _stok_sup_key(target_date_str, team_name, b_name)
+                        stok_sup_map[k_stok] = int(qty_val)
+                    if save_stok_supervisi(stok_sup_map):
+                        st.success("✅ Jumlah stok rokok yang dibawa Supervisi berhasil disimpan!")
+                        st.rerun()
+        else:
+            if not st.session_state[edit_mode_key]:
+                # Mode tampilan + tombol koreksi
+                st.markdown("#### 📥 Stok Rokok yang Dibawa (Sudah Diisi)")
+                st.caption(
+                    f"Tanggal: **{target_date_str}** • Team: **{team_name}** — "
+                    "stok sudah disimpan. Klik **✏️ Koreksi Stok** jika ada kesalahan input."
+                )
+                ringkasan_stok = [
+                    {
+                        "Merk_Rokok": b,
+                        "Stok_Dibawa": get_stok_awal_supervisi(target_date_str, team_name, b, stok_sup_map),
+                    }
+                    for b in brand_list_sup_stok
+                ]
+                if ringkasan_stok:
+                    render_toggleable_dataframe(
+                        pd.DataFrame(ringkasan_stok),
+                        state_key="view_tbl_stok_ringkas_sup",
+                        title="Ringkasan Stok Dibawa",
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                if st.button(
+                    "✏️ Koreksi Stok",
+                    key=f"btn_edit_stok_{team_name}_{target_date_str}",
+                    use_container_width=True,
+                ):
+                    st.session_state[edit_mode_key] = True
                     st.rerun()
+            else:
+                # Mode edit / koreksi
+                with st.form(f"form_edit_stok_supervisi_{team_name}_{target_date_str}"):
+                    st.markdown("#### ✏️ Koreksi Stok Rokok yang Dibawa")
+                    st.caption(
+                        f"Tanggal: **{target_date_str}** • Team: **{team_name}** — "
+                        "ubah nilai yang salah, lalu simpan."
+                    )
+                    stok_input_dict = {}
+                    for idx_b, b_name in enumerate(brand_list_sup_stok):
+                        existing_stok = get_stok_awal_supervisi(target_date_str, team_name, b_name, stok_sup_map)
+                        col_sb1, col_sb2 = st.columns([0.6, 0.4])
+                        with col_sb1:
+                            st.markdown(f"**🚬 {b_name}**")
+                            st.caption(f"Harga konsumen: Rp {get_harga_konsumen_brand(b_name, harga_konsumen_map):,} / bks")
+                        with col_sb2:
+                            stok_input_dict[b_name] = st.number_input(
+                                f"Stok dibawa {b_name}",
+                                min_value=0,
+                                step=1,
+                                value=int(existing_stok),
+                                label_visibility="collapsed",
+                                key=f"inp_edit_stok_sup_{team_name}_{target_date_str}_{idx_b}_{b_name}",
+                            )
+                    col_btn_save, col_btn_cancel = st.columns(2)
+                    with col_btn_save:
+                        btn_save_edit = st.form_submit_button("💾 Simpan Koreksi Stok", type="primary", use_container_width=True)
+                    with col_btn_cancel:
+                        btn_cancel_edit = st.form_submit_button("↩️ Batal Koreksi", use_container_width=True)
+                    if btn_save_edit:
+                        for b_name, qty_val in stok_input_dict.items():
+                            k_stok = _stok_sup_key(target_date_str, team_name, b_name)
+                            stok_sup_map[k_stok] = int(qty_val)
+                        if save_stok_supervisi(stok_sup_map):
+                            st.session_state[edit_mode_key] = False
+                            st.success("✅ Koreksi stok berhasil disimpan!")
+                            st.rerun()
+                    if btn_cancel_edit:
+                        st.session_state[edit_mode_key] = False
+                        st.rerun()
 
     st.markdown("---")
     # --- 2. BREAKDOWN PENJUALAN PER NAMA SPG HARI INI ---
