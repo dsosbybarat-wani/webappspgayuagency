@@ -6645,7 +6645,7 @@ def run_app():
                 if locked_point_today and locked_point_today.get("warkop") in filtered_warkop_list:
                     default_w_idx = filtered_warkop_list.index(locked_point_today["warkop"])
 
-                opsi_warkop_dengan_manual = filtered_warkop_list + [MANUAL_LKK_SENTINEL]
+                opsi_warkop_dengan_manual = [MANUAL_LKK_SENTINEL] + filtered_warkop_list
                 nama_warkop_manual = st.selectbox(
                     f"Warkop / LKK di {kecamatan_pilihan}",
                     options=opsi_warkop_dengan_manual,
