@@ -41,7 +41,7 @@ from schedule_entry import (
     render_today_schedule_editor,
     render_schedule_entry,
 )
-from team_brand_sync import match_brands_by_team_name, resolve_team_allowed_brands
+from team_brand_sync import is_event_team, match_brands_by_team_name, resolve_team_allowed_brands
 
 # Source: config/constants.py
 WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzk6tqiNonaArNjJt7X0IIhja_D7elgGLkNPE90xmDtvdHwNeq4VhZJQfUU2OE_jiA/exec"
@@ -296,7 +296,14 @@ def save_geo_tag_mode(mode: str) -> None:
     write_json_atomic(GEO_TAG_SETTINGS_FILE, {"mode": mode})
 
 
-def can_submit_spg_sale(mode: str, gps_available: bool, is_inside_geofence: bool) -> bool:
+def can_submit_spg_sale(
+    mode: str,
+    gps_available: bool,
+    is_inside_geofence: bool,
+    is_event: bool = False,
+) -> bool:
+    if is_event:
+        return True
     return gps_available and (
         mode == GEO_TAG_ALLOW_OUTSIDE or is_inside_geofence
     )
@@ -4757,7 +4764,7 @@ def render_admin_team_brands():
         key="sb_pilih_team_master",
     )
 
-    is_event_team = "event" in selected_team_config.casefold()
+    is_event_team = is_event_team(selected_team_config, team_name_mapping)
     current_assigned_brands = (
         all_available_brands
         if is_event_team
@@ -6364,6 +6371,10 @@ def run_app():
     apply_team_theme_css(st.session_state["user_spg"])
 
     # --- GPS & GEOFENCING ---
+    team_names_runtime_map = load_master_team_names()
+    is_current_event_team = is_event_team(
+        st.session_state["user_spg"], team_names_runtime_map
+    )
     daftar_kecamatan = get_geo_districts(st.session_state["kota_kab"]) or ["Kecamatan Default"]
     schedule_ok, _, _, daftar_kecamatan_terjadwal, _ = get_schedule_info_for_team(
         st.session_state["user_spg"]
@@ -6402,11 +6413,29 @@ def run_app():
 
     is_inside_geofence = city_geofence_result is True
     can_submit_sale = can_submit_spg_sale(
-        geotag_mode, gps_available, is_inside_geofence
+        geotag_mode,
+        gps_available,
+        is_inside_geofence,
+        is_event=is_current_event_team,
     )
 
     # --- JADWAL & TITIK KUNJUNGAN TERKUNCI ---
-    if not schedule_ok:
+    if is_current_event_team:
+        all_cities_kec = []
+        for city_k in ["Surabaya", "Gresik", st.session_state.get("kota_kab", "")]:
+            for kc_n in get_geo_districts(city_k) or []:
+                if str(kc_n).strip():
+                    all_cities_kec.append(str(kc_n).strip())
+        if not all_cities_kec:
+            all_cities_kec = daftar_kecamatan if daftar_kecamatan else ["Kecamatan Umum"]
+        seen_kc_ev = set()
+        daftar_kecamatan_terjadwal = []
+        for kc_item in sorted(set(all_cities_kec + (daftar_kecamatan_terjadwal or []))):
+            k_cf = kc_item.casefold()
+            if k_cf not in seen_kc_ev:
+                seen_kc_ev.add(k_cf)
+                daftar_kecamatan_terjadwal.append(kc_item)
+    elif not schedule_ok:
         daftar_kecamatan_terjadwal = daftar_kecamatan if daftar_kecamatan else ["Kecamatan Umum"]
     else:
         daftar_kecamatan_terjadwal = sorted(set(daftar_kecamatan_terjadwal))
@@ -6480,7 +6509,16 @@ def run_app():
                 st.session_state["spg_authenticated_name"] = ""
                 st.rerun()
 
-        if not gps_available:
+        if is_current_event_team:
+            if gps_available:
+                st.info(
+                    f"🎪 **Mode Team Event:** Geotag tidak dikunci (`{user_lat:.6f}`, `{user_lon:.6f}`, ±{akurasi_meter}m) — bebas memilih sektor/kecamatan & seluruh brand."
+                )
+            else:
+                st.info(
+                    "🎪 **Mode Team Event:** Geotag tidak dikunci (GPS opsional) — bebas memilih sektor/kecamatan & seluruh brand."
+                )
+        elif not gps_available:
             st.warning("⚠️ **Info GPS:** Lokasi belum tersedia dari perangkat ini.")
         elif city_geofence_result is None:
             st.warning("⚠️ **Info GPS:** Batas poligon wilayah tidak dapat diverifikasi.")
@@ -6523,7 +6561,7 @@ def run_app():
                 f"Kecamatan Tujuan ({st.session_state['kota_kab']})",
                 options=daftar_kecamatan_terjadwal,
                 index=default_kec_idx,
-                help="Kecamatan difilter otomatis sesuai penugasan jadwal hari ini yang dikelola di menu admin.",
+                help="Team Event bebas memilih sektor/kecamatan mana saja; team reguler mengikuti jadwal hari ini.",
             )
 
             filter_kategori_w = st.radio(
@@ -6944,7 +6982,11 @@ def run_app():
             "Silakan tunggu Supervisi me-lock titik LKK lalu tampilkan **📍 Titik Kunjungan Lapangan** di bawah untuk menekan **🔄 Refresh**."
         )
     elif can_submit_sale and str(nama_spg_manual).strip() != "":
-        if city_geofence_result is False:
+        if is_current_event_team:
+            st.info(
+                "🎪 **Mode Team Event:** Penguncian geotag/poligon wilayah dinonaktifkan dan seluruh brand aktif tersedia."
+            )
+        elif city_geofence_result is False:
             st.warning(
                 f"Posisi GPS berada di luar poligon {st.session_state['kota_kab']}. "
                 "Laporan tetap dapat dikirim sesuai pengaturan admin."
@@ -6969,15 +7011,18 @@ def run_app():
             all_master_brands = load_master_brands()
             team_brands_map = load_master_team_brands()
             team_names_map = load_master_team_names()
-            allowed_brands_for_team = resolve_team_allowed_brands(
-                team_name=st.session_state["user_spg"],
-                all_brands=all_master_brands,
-                team_brands_map=team_brands_map,
-                team_names_map=team_names_map,
-                prefer_keyword_match=True,
-            )
-            if not allowed_brands_for_team:
-                allowed_brands_for_team = all_master_brands
+            if is_current_event_team:
+                allowed_brands_for_team = list(all_master_brands)
+            else:
+                allowed_brands_for_team = resolve_team_allowed_brands(
+                    team_name=st.session_state["user_spg"],
+                    all_brands=all_master_brands,
+                    team_brands_map=team_brands_map,
+                    team_names_map=team_names_map,
+                    prefer_keyword_match=True,
+                )
+                if not allowed_brands_for_team:
+                    allowed_brands_for_team = all_master_brands
 
             default_brand_idx = (
                 allowed_brands_for_team.index(st.session_state["draft_brand"])
