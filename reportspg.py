@@ -5,6 +5,7 @@ import math
 import numbers
 import os
 import re
+import sys
 import tempfile
 import threading
 import uuid
@@ -12,6 +13,7 @@ from datetime import date, datetime, timedelta
 from functools import lru_cache
 from html import escape
 from io import BytesIO
+from pathlib import Path
 from textwrap import dedent
 
 import geopandas as gpd
@@ -31,17 +33,9 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-from schedule_entry import (
-    SCHEDULE_DETAIL_FILE,
-    brands_for_team,
-    get_scheduled_personnel_for_team,
-    get_scheduled_spg_names,
-    get_scheduled_vehicles,
-    load_details,
-    render_today_schedule_editor,
-    render_schedule_entry,
-)
-from team_brand_sync import is_event_team, match_brands_by_team_name, resolve_team_allowed_brands
+BASE_DIR = Path(__file__).resolve().parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
 # Source: config/constants.py
 WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzk6tqiNonaArNjJt7X0IIhja_D7elgGLkNPE90xmDtvdHwNeq4VhZJQfUU2OE_jiA/exec"
@@ -66,6 +60,34 @@ GEO_TAG_SETTINGS_FILE = "pengaturan_geotag.json"
 GEOJSON_INDEX_FILE = os.path.join("geojson_by_kecamatan", "_index.json")
 GEO_TAG_REQUIRE_POLYGON = "require_polygon"
 GEO_TAG_ALLOW_OUTSIDE = "allow_outside"
+
+try:
+    from schedule_entry import (
+        SCHEDULE_DETAIL_FILE,
+        brands_for_team,
+        get_scheduled_personnel_for_team,
+        get_scheduled_spg_names,
+        get_scheduled_vehicles,
+        load_details,
+        render_today_schedule_editor,
+        render_schedule_entry,
+    )
+except ImportError as exc:
+    st.error(f"Gagal memuat modul `schedule_entry`: {exc}")
+    st.stop()
+
+try:
+    from team_brand_sync import (
+        is_event_team,
+        match_brands_by_team_name,
+        resolve_team_allowed_brands,
+    )
+except ImportError as exc:
+    st.error(
+        f"Gagal memuat modul `team_brand_sync` (`is_event_team`, `match_brands_by_team_name`, `resolve_team_allowed_brands`): {exc}. "
+        "Pastikan file `team_brand_sync.py` berada di folder yang sama dengan `reportspg.py` dan sudah di-push ke repository."
+    )
+    st.stop()
 
 DEFAULT_SUPERVISI_PIN = "1122"
 DEFAULT_SPG_PIN = "2233"
