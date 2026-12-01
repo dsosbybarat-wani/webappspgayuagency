@@ -105,9 +105,10 @@ def _compliance_kehadiran(df_sales: pd.DataFrame, df_schedule: pd.DataFrame) -> 
 def _compliance_jam_kerja(df_sales: pd.DataFrame) -> pd.DataFrame:
     if df_sales is None or df_sales.empty:
         return pd.DataFrame()
-    work = df_sales.dropna(subset=["Waktu_Dt"])
+    work = df_sales.dropna(subset=["Waktu_Dt"]).copy()
     if work.empty:
         return pd.DataFrame()
+
     grouped = (
         work.groupby(["Tanggal_Date", "Nama_SPG", "Promotor"], dropna=False)
         .agg(
@@ -141,13 +142,22 @@ def _compliance_jam_kerja(df_sales: pd.DataFrame) -> pd.DataFrame:
         return "; ".join(flags)
 
     grouped["Flag"] = grouped.apply(_flag, axis=1)
+
+    # RENAME dengan aman (hindari duplikat)
     grouped = grouped.rename(columns={
         "Tanggal_Date": "Tanggal",
         "Jam_Mulai_Str": "Jam_Mulai",
         "Jam_Selesai_Str": "Jam_Selesai",
     })
-    return grouped[["Tanggal", "Nama_SPG", "Promotor", "Jam_Mulai",
-                    "Jam_Selesai", "Durasi_Jam", "Jumlah_Entry", "Flag"]]
+
+    # Pastikan kolom unik — buang kolom duplikat jika ada
+    grouped = grouped.loc[:, ~grouped.columns.duplicated()]
+
+    # Pilih hanya kolom yang dibutuhkan (menghindari sisa kolom bentrok)
+    keep = ["Tanggal", "Nama_SPG", "Promotor", "Jam_Mulai",
+            "Jam_Selesai", "Durasi_Jam", "Jumlah_Entry", "Flag"]
+    existing = [c for c in keep if c in grouped.columns]
+    return grouped[existing]
 
 
 def _compliance_durasi_kunjungan(df_sales: pd.DataFrame) -> pd.DataFrame:
