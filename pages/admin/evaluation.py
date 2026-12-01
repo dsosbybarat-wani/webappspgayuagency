@@ -195,20 +195,60 @@ def _compliance_durasi_kunjungan(df_sales: pd.DataFrame) -> pd.DataFrame:
                     "Waktu_Terakhir", "Jumlah_Entry", "Durasi_Menit", "Flag"]]
 
 
-def _compliance_batas_lkk(df_sales: pd.DataFrame) -> pd.DataFrame:
-    if df_sales is None or df_sales.empty:
+def _compliance_batas_lkk(start_date=None, end_date=None) -> pd.DataFrame:
+    """
+    Deteksi warkop yang dikunjungi > MAX_KUNJUNGAN_LKK_PER_MINGGU kali per minggu
+    oleh SUPERVISI, dihitung dari JUMLAH BARIS (entry) di
+    rekap_kontak_supervisi.csv untuk warkop tersebut — BUKAN dari
+    Jumlah_Kontak_Manual.
+    """
+    try:
+        from reportspg import load_supervisi_database
+        df_sup = load_supervisi_database()
+    except Exception:
         return pd.DataFrame()
-    work = df_sales.copy()
+
+    if df_sup is None or df_sup.empty:
+        return pd.DataFrame()
+
+    work = df_sup.copy()
     work["Waktu_Dt"] = pd.to_datetime(work["Waktu"], errors="coerce")
+    work = work.dropna(subset=["Waktu_Dt"])
+    if work.empty:
+        return pd.DataFrame()
+
+    # Filter tanggal (opsional)
+    if start_date is not None and end_date is not None:
+        work["Tanggal_Date"] = work["Waktu_Dt"].dt.date
+        work = work[work["Tanggal_Date"].between(start_date, end_date)]
+        if work.empty:
+            return pd.DataFrame()
+
     work["Minggu"] = work["Waktu_Dt"].dt.to_period("W").astype(str)
-    grouped = (
-        work.groupby(["Minggu", "Nama_SPG", "Warkop_LKK"], dropna=False)
-        .size().reset_index(name="Jumlah_Kunjungan")
+
+    # Kolom nama supervisi: auto-detect
+    sup_col = next(
+        (c for c in ["Supervisi", "Nama_Supervisi", "Nama Supervisi", "Promotor"]
+         if c in work.columns),
+        None,
     )
+    if sup_col is None:
+        return pd.DataFrame()
+
+    # HITUNG JUMLAH KUNJUNGAN = jumlah baris (entry) per (Minggu, Supervisi, Warkop)
+    grouped = (
+        work.groupby(["Minggu", sup_col, "Kota_Kab", "Kecamatan", "Warkop_LKK"], dropna=False)
+        .size()
+        .reset_index(name="Jumlah_Kunjungan")
+        .rename(columns={sup_col: "Supervisi"})
+    )
+
     grouped["Batas"] = MAX_KUNJUNGAN_LKK_PER_MINGGU
     grouped["Status"] = grouped["Jumlah_Kunjungan"].apply(
         lambda x: "⚠️ Melebihi" if x > MAX_KUNJUNGAN_LKK_PER_MINGGU else "✅ Normal"
     )
+
+    grouped = grouped.loc[:, ~grouped.columns.duplicated()]
     return grouped.sort_values("Jumlah_Kunjungan", ascending=False)
 
 
@@ -279,17 +319,21 @@ def render_compliance_report(df_sales: pd.DataFrame, start_date, end_date) -> No
         )
 
     # 4. Batas Kunjungan LKK
-    st.markdown("#### 4️⃣ Pelanggaran Batas Kunjungan LKK per Minggu")
-    st.caption(f"Batas maksimal {MAX_KUNJUNGAN_LKK_PER_MINGGU} kunjungan per warkop per minggu per SPG.")
-    df_lkk = _compliance_batas_lkk(df_sales)
+    st.markdown("#### 4️⃣ Pelanggaran Batas Kunjungan LKK per Minggu (Per Supervisi)")
+    st.caption(
+        f"Batas maksimal {MAX_KUNJUNGAN_LKK_PER_MINGGU} kali kunjungan per warkop per minggu "
+        "per **Supervisi** — dihitung dari jumlah entry di rekap kontak supervisi, "
+        "bukan dari Jumlah_Kontak_Manual."
+    )
+    df_lkk = _compliance_batas_lkk(start_date, end_date)
     if df_lkk.empty:
-        st.info("Tidak ada data kunjungan LKK.")
+        st.info("Belum ada data kontak supervisi untuk dianalisis pada rentang tanggal ini.")
     else:
         n_lebih = int(df_lkk["Status"].str.startswith("⚠️").sum())
-        st.metric("⚠️ Warkop Melebihi Batas", n_lebih)
+        st.metric("⚠️ Kunjungan Supervisi Melebihi Batas", n_lebih)
         _render_toggle_table(
             df_lkk, "eval_tbl_lkk",
-            "Tabel Batas Kunjungan LKK",
+            "Tabel Batas Kunjungan LKK per Supervisi",
             use_container_width=True, hide_index=True,
         )
 
