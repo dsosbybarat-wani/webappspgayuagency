@@ -29,7 +29,7 @@ MASTER_SPG_FILE = "master_nama_spg.json"
 MASTER_TEAM_BRAND_FILE = "master_team_brand.json"
 MASTER_PLAT_FILE = "master_plat_kendaraan.json"
 MASTER_TEAM_NAME_FILE = "master_nama_team.json"
-JADWAL_SPG_FILE = "Jadwal SPG 1.1.xlsx"
+JADWAL_SPG_FILE = "Jadwal SPG AA.xlsx"
 LOCKED_LKK_POINT_FILE = "titik_lkk_aktif_team.json"
 WARKOP_VISIT_STATUS_FILE = "status_warkop_kunjungan.json"
 GEOJSON_INDEX_FILE = os.path.join("geojson_by_kecamatan", "_index.json")
@@ -1138,7 +1138,7 @@ def parse_flat_schedule_header(column):
 
 def _parse_flat_row_schedule_upload(uploaded_file):
     """
-    Parser khusus format tabel baru (`Jadwal SPG 1.1_2.xlsx`):
+    Parser khusus format tabel baru (`Jadwal SPG AA.xlsx`):
     Tanggal | Nama Team | Nama SPG 1 | Nama SPG 2 | Nama Supervisi | Kendaraan / Plat Nomor | Kota | Sektor
     """
     uploaded_file.seek(0)
@@ -2305,9 +2305,9 @@ def render_schedule_entry():
             key="schedule_template_week",
         )
         st.download_button(
-            "📄 Download Template Jadwal SPG (Format Baru)",
+            "📄 Download Template Jadwal SPG AA(Format Baru)",
             data=build_schedule_template_excel(template_anchor),
-            file_name="Template Jadwal SPG.xlsx",
+            file_name="Template Jadwal SPG AA.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True,
             key="download_schedule_template",
@@ -2316,7 +2316,7 @@ def render_schedule_entry():
         st.download_button(
             "⬇️ Download Jadwal SPG Saat Ini",
             data=build_schedule_excel(schedule, details, city_col, district_col),
-            file_name="Jadwal SPG.xlsx",
+            file_name="Jadwal SPG AA.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True,
             key="download_current_schedule",
