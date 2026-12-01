@@ -9,3 +9,4 @@ pydeck
 supabase
 psycopg[binary]>=3.2
 sqlparse>=0.5
+xlsxwriter>=3.1.0
