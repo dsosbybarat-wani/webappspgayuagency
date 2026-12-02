@@ -3499,8 +3499,8 @@ def render_admin_map():
                 "Poligon Kecamatan Ditampilkan (On-Demand)",
                 options=opsi_kec_peta,
                 key="peta_filter_kecamatan_geojson",
-                max_selections=8,
-                help="Maksimal 8 kecamatan untuk performa optimal.",
+                help="Pilih kecamatan yang ingin ditampilkan poligonnya. "
+                     "Semakin banyak dipilih, semakin berat proses render.",
             )
         with col_poly_reset:
             st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
@@ -3512,8 +3512,7 @@ def render_admin_map():
             st.caption("ℹ️ Tidak ada kecamatan yang dipilih pada filter poligon—poligon tidak digambar (titik & rute tetap tampil).")
 
         if len(kecamatan_peta_terpilih) > 8:
-            st.warning("⚠️ Maksimal 8 kecamatan untuk performa optimal. Menampilkan 8 pertama.")
-            kecamatan_peta_terpilih = kecamatan_peta_terpilih[:8]
+            st.warning("⚠️ Anda memilih lebih dari 8 kecamatan. Render poligon mungkin lebih lambat.")
 
         features_gabungan = build_polygon_features(tuple(kecamatan_peta_terpilih))
 
