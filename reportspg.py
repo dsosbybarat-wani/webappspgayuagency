@@ -25,13 +25,11 @@ from sqlparse.tokens import Comment
 from streamlit_js_eval import get_geolocation
 
 st.set_page_config(
-    page_title="Ayu Agency | Laporan & Monitoring SPG",
+    page_title="AYU Agency | Laporan & Monitoring SPG",
     page_icon="📝",
     layout="wide",
     initial_sidebar_state="expanded",
 )
-from pages.admin.evaluation import render_evaluation
-from pages.admin.evaluation_advanced import render_evaluation_advanced
 
 from schedule_entry import (
     SCHEDULE_DETAIL_FILE,
@@ -61,7 +59,7 @@ MASTER_SPG_FILE = "master_nama_spg.json"
 MASTER_TEAM_BRAND_FILE = "master_team_brand.json"
 MASTER_PLAT_FILE = "master_plat_kendaraan.json"
 MASTER_TEAM_NAME_FILE = "master_nama_team.json"
-JADWAL_SPG_FILE = "Jadwal SPG AA.xlsx"
+JADWAL_SPG_FILE = "Jadwal SPG 1.1.xlsx"
 LOCKED_LKK_POINT_FILE = "titik_lkk_aktif_team.json"
 WARKOP_VISIT_STATUS_FILE = "status_warkop_kunjungan.json"
 GEO_TAG_SETTINGS_FILE = "pengaturan_geotag.json"
@@ -2806,16 +2804,14 @@ def render_admin_dashboard():
                 )
 
     with st.container(border=True):
-        st.markdown("### Analitik & Evaluasi")
+        st.markdown("### Analitik")
         analytics_columns = st.columns(2)
         analytics_items = [
             ("📊  Demografi & Wilayah", "Analitik", "admin_card_analytics"),
             ("📍  Peta Rute", "Peta_Rute", "admin_card_map"),
-            ("🧪  Evaluasi\nCompliance & Integrity", "Evaluasi", "admin_card_eval"),
-            ("📊  Evaluasi Lanjutan\nProductivity · Target · Brand", "Evaluasi_Lanjutan", "admin_card_eval_adv"),
         ]
-        for idx, (label, view, key) in enumerate(analytics_items):
-            with analytics_columns[idx % 2]:
+        for column, (label, view, key) in zip(analytics_columns, analytics_items):
+            with column:
                 _render_admin_menu_card(label, view, key)
 
     st.markdown("---")
@@ -2824,42 +2820,26 @@ def render_admin_dashboard():
 
     st.markdown("---")
     st.markdown("#### 📥 Unduh Data Utama")
-    st.caption(
-        "Unduhan ini hanya tersedia dari Dashboard Admin. File Excel berisi 2 sheet: "
-        "**Rekap Laporan SPG** dan **Rekap Kontak Supervisi**."
-    )
-
-    @st.cache_data(show_spinner="Menyiapkan file Excel...")
-    def _build_rekap_excel_bytes(laporan_signature: str, supervisi_signature: str) -> bytes:
-        """Bangun 1 file Excel dengan 2 sheet. Cache by signature agar tidak rebuild tiap klik."""
-        df_lap = load_database()
-        df_sup = load_supervisi_database()
-
-        if df_lap is None or df_lap.empty:
-            df_lap = pd.DataFrame(columns=EXPECTED_COLUMNS)
-        if df_sup is None or df_sup.empty:
-            df_sup = pd.DataFrame(columns=EXPECTED_SUPERVISI_COLUMNS)
-
-        buffer = BytesIO()
-        with pd.ExcelWriter(buffer, engine="xlsxwriter") as writer:
-            df_lap.to_excel(writer, sheet_name="Rekap_Laporan_SPG", index=False)
-            df_sup.to_excel(writer, sheet_name="Rekap_Kontak_Supervisi", index=False)
-        return buffer.getvalue()
-
-    # Signature untuk cache key (berubah saat file berubah)
-    _lap_mtime = _file_mtime(DB_FILE)
-    _sup_mtime = _file_mtime(DB_SUPERVISI_KONTAK_FILE)
-    _lap_sig = f"{_lap_mtime}_{len(load_database())}"
-    _sup_sig = f"{_sup_mtime}_{len(load_supervisi_database())}"
-
-    st.download_button(
-        "⬇️ Download Semua Rekap (Excel, 2 Sheet)",
-        data=_build_rekap_excel_bytes(_lap_sig, _sup_sig),
-        file_name="rekap_semua_data.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        use_container_width=True,
-        key="download_rekap_all_excel_admin",
-    )
+    st.caption("Unduhan ini hanya tersedia dari Dashboard Admin.")
+    col_download_laporan, col_download_supervisi = st.columns(2)
+    with col_download_laporan:
+        st.download_button(
+            "⬇️ Download Rekap Laporan SPG",
+            data=load_database().to_csv(index=False).encode("utf-8-sig"),
+            file_name=DB_FILE,
+            mime="text/csv",
+            use_container_width=True,
+            key="download_rekap_laporan_admin",
+        )
+    with col_download_supervisi:
+        st.download_button(
+            "⬇️ Download Rekap Kontak Supervisi",
+            data=load_supervisi_database().to_csv(index=False).encode("utf-8-sig"),
+            file_name=DB_SUPERVISI_KONTAK_FILE,
+            mime="text/csv",
+            use_container_width=True,
+            key="download_rekap_supervisi_admin",
+        )
 
     st.markdown("---")
     st.markdown("#### 🌐 Ringkasan Cepat Data Masuk (All User)")
@@ -3499,8 +3479,8 @@ def render_admin_map():
                 "Poligon Kecamatan Ditampilkan (On-Demand)",
                 options=opsi_kec_peta,
                 key="peta_filter_kecamatan_geojson",
-                help="Pilih kecamatan yang ingin ditampilkan poligonnya. "
-                     "Semakin banyak dipilih, semakin berat proses render.",
+                max_selections=8,
+                help="Maksimal 8 kecamatan untuk performa optimal.",
             )
         with col_poly_reset:
             st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
@@ -3512,7 +3492,8 @@ def render_admin_map():
             st.caption("ℹ️ Tidak ada kecamatan yang dipilih pada filter poligon—poligon tidak digambar (titik & rute tetap tampil).")
 
         if len(kecamatan_peta_terpilih) > 8:
-            st.warning("⚠️ Anda memilih lebih dari 8 kecamatan. Render poligon mungkin lebih lambat.")
+            st.warning("⚠️ Maksimal 8 kecamatan untuk performa optimal. Menampilkan 8 pertama.")
+            kecamatan_peta_terpilih = kecamatan_peta_terpilih[:8]
 
         features_gabungan = build_polygon_features(tuple(kecamatan_peta_terpilih))
 
@@ -7752,8 +7733,6 @@ ADMIN_PAGES = {
     'Master_Laporan': render_admin_records,
     'Supabase_SQL': render_admin_sql_editor,
     'Upload_Penjualan': render_admin_upload_sales,
-    'Evaluasi': render_evaluation,
-    'Evaluasi_Lanjutan': render_evaluation_advanced,
 }
 
 
