@@ -32,6 +32,11 @@ st.set_page_config(
 )
 from pages.admin.evaluation_advanced import render_evaluation_advanced
 
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
+
 from schedule_entry import (
     SCHEDULE_DETAIL_FILE,
     brands_for_team,
@@ -43,6 +48,326 @@ from schedule_entry import (
     render_schedule_entry,
 )
 from team_brand_sync import match_brands_by_team_name, resolve_team_allowed_brands
+
+WIB = ZoneInfo("Asia/Jakarta")
+
+
+def get_today_wib() -> date:
+    """Mengembalikan tanggal hari ini sesuai zona waktu WIB (Asia/Jakarta)."""
+    return datetime.now(WIB).date()
+
+
+# ==============================================================================
+# NORMALISASI KOORDINAT & CACHING GEOFENCE
+# ==============================================================================
+
+
+def normalize_coordinate(raw_value: Any, is_latitude: bool) -> Optional[float]:
+    """Menormalisasi string koordinat dari berbagai perangkat lapangan.
+
+    Menangani format lokal/korup seperti '-722.958.158.890.208' atau
+    '11.269.451.874.710.200' menjadi desimal derajat standar WGS84
+    (contoh: -7.22958158890208, 112.694518747102).
+    """
+    if raw_value is None:
+        return None
+    if isinstance(raw_value, (int, float)) and not isinstance(raw_value, bool):
+        val = float(raw_value)
+    else:
+        text = str(raw_value).strip().replace(",", ".")
+        if not text or text in {"-", "nan", "None"}:
+            return None
+
+        if text.count(".") > 1:
+            sign = "-" if text.startswith("-") else ""
+            digits = text.lstrip("+-").replace(".", "")
+            if not digits.isdigit():
+                return None
+            # Indonesia: latitude sekitar -11 s.d. +6 (1-2 digit bulat),
+            # longitude sekitar 95 s.d. 141 (2-3 digit bulat).
+            int_len = (
+                2
+                if (is_latitude and digits.startswith("1") and len(digits) > 2 and int(digits[:2]) <= 11)
+                else (1 if is_latitude else (3 if digits.startswith("1") else 2))
+            )
+            text = f"{sign}{digits[:int_len]}.{digits[int_len:]}"
+
+        try:
+            val = float(text)
+        except ValueError:
+            return None
+
+    if math.isnan(val) or math.isinf(val):
+        return None
+    if is_latitude and not (-90.0 <= val <= 90.0):
+        return None
+    if not is_latitude and not (-180.0 <= val <= 180.0):
+        return None
+    return val
+
+
+def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Menghitung jarak permukaan bumi dalam meter antara dua titik koordinat."""
+    r = 6_371_000.0
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lon2 - lon1)
+    a = (
+        math.sin(dphi / 2.0) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2.0) ** 2
+    )
+    return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+
+
+@dataclass
+class GeofenceCacheEntry:
+    is_inside: Optional[bool]
+    lat: float
+    lon: float
+    timestamp: float
+
+
+class GeofenceCache:
+    """Cache pengecekan geofence berbasis grid spasial + TTL + ambang perpindahan.
+
+    Mencegah evaluasi poligon batas kota berulang kali saat SPG menginput
+    banyak transaksi pada warkop/LKK yang sama, sekaligus tetap aman saat
+    tim bergerak melintasi batas kota/kabupaten.
+    """
+
+    def __init__(
+        self,
+        grid_precision: int = 3,  # ~110m grid cell
+        ttl_seconds: int = 900,  # 15 menit
+        invalidation_distance_m: float = 200.0,
+        max_entries: int = 256,
+    ) -> None:
+        self.grid_precision = grid_precision
+        self.ttl_seconds = ttl_seconds
+        self.invalidation_distance_m = invalidation_distance_m
+        self.max_entries = max_entries
+        self._store: Dict[Tuple[str, float, float], GeofenceCacheEntry] = {}
+
+    def _make_key(self, city_name: str, lat: float, lon: float) -> Tuple[str, float, float]:
+        norm_city = city_name.strip().lower()
+        return (
+            norm_city,
+            round(lat, self.grid_precision),
+            round(lon, self.grid_precision),
+        )
+
+    def _evict_if_needed(self) -> None:
+        if len(self._store) >= self.max_entries:
+            oldest_key = min(self._store, key=lambda k: self._store[k].timestamp)
+            self._store.pop(oldest_key, None)
+
+    def check(
+        self,
+        raw_lat: Any,
+        raw_lon: Any,
+        city_name: str,
+        polygon_check_fn: Callable[[float, float, str], Optional[bool]],
+        event_timestamp: Optional[float] = None,
+    ) -> Tuple[Optional[bool], str]:
+        """Mengembalikan (status_valid, sumber_keputusan).
+
+        Parameter `event_timestamp` mendukung alur sinkronisasi offline agar
+        pengecekan mengacu pada waktu/koordinat saat transaksi dicatat.
+        """
+        lat = normalize_coordinate(raw_lat, is_latitude=True)
+        lon = normalize_coordinate(raw_lon, is_latitude=False)
+        if lat is None or lon is None or not city_name or not city_name.strip():
+            return False, "invalid_input"
+
+        now = event_timestamp if event_timestamp is not None else time.time()
+        key = self._make_key(city_name, lat, lon)
+        cached = self._store.get(key)
+
+        if cached is not None:
+            age = abs(now - cached.timestamp)
+            moved_m = haversine_meters(cached.lat, cached.lon, lat, lon)
+            if age <= self.ttl_seconds and moved_m <= self.invalidation_distance_m:
+                return cached.is_inside, "cache_hit"
+
+        raw_result = polygon_check_fn(lat, lon, city_name)
+        result = None if raw_result is None else bool(raw_result)
+        self._evict_if_needed()
+        self._store[key] = GeofenceCacheEntry(
+            is_inside=result,
+            lat=lat,
+            lon=lon,
+            timestamp=now,
+        )
+        return result, "computed"
+
+    def invalidate_city(self, city_name: str) -> None:
+        norm_city = city_name.strip().lower()
+        keys_to_delete = [k for k in self._store if k[0] == norm_city]
+        for k in keys_to_delete:
+            self._store.pop(k, None)
+
+    def clear(self) -> None:
+        self._store.clear()
+
+
+_DEFAULT_GEOFENCE_CACHE = GeofenceCache()
+
+
+# ==============================================================================
+# OPTIMASI FILTER TIM & TANGGAL (MODE SPG vs. MODE SUPERVISI)
+# ==============================================================================
+
+
+@dataclass
+class FilterState:
+    """Menyimpan state filter aktif dengan proteksi pergantian hari otomatis."""
+
+    mode: str  # "SPG" atau "SUPERVISI"
+    assigned_team: Optional[str] = None
+    selected_team: Optional[str] = None
+    start_date: date = field(default_factory=get_today_wib)
+    end_date: date = field(default_factory=get_today_wib)
+    last_active_day: date = field(default_factory=get_today_wib)
+
+    def sync_rollover_day(self, current_day: Optional[date] = None) -> bool:
+        """Reset otomatis filter tanggal ketika hari berganti (lintas tengah malam)."""
+        today = current_day or get_today_wib()
+        if today != self.last_active_day:
+            self.start_date = today
+            self.end_date = today
+            self.last_active_day = today
+            return True
+        return False
+
+    def resolve_effective_filters(
+        self,
+        requested_team: Optional[str] = None,
+        requested_start: Optional[date] = None,
+        requested_end: Optional[date] = None,
+    ) -> Tuple[Optional[str], date, date]:
+        """Menegakkan aturan isolasi data antara mode SPG dan Supervisi."""
+        self.sync_rollover_day()
+        today = get_today_wib()
+        normalized_mode = self.mode.strip().upper()
+
+        if normalized_mode == "SPG":
+            if not self.assigned_team:
+                raise ValueError("Mode SPG wajib memiliki assigned_team yang valid.")
+            self.selected_team = self.assigned_team
+            self.start_date = today
+            self.end_date = today
+            return self.assigned_team, today, today
+
+        if requested_team is not None:
+            self.selected_team = requested_team
+        if requested_start is not None:
+            self.start_date = requested_start
+        if requested_end is not None:
+            self.end_date = requested_end
+
+        if self.end_date < self.start_date:
+            self.end_date = self.start_date
+
+        return self.selected_team, self.start_date, self.end_date
+
+
+class SalesDataRepository:
+    """Repositori data rekap penjualan terindeks untuk filtering cepat (O(1) lookup)."""
+
+    def __init__(self, df: pd.DataFrame) -> None:
+        self.raw_df = self._prepare_dataframe(df)
+        self._daily_team_index: Dict[Tuple[date, str], pd.DataFrame] = {}
+        self._daily_all_index: Dict[date, pd.DataFrame] = {}
+        self._build_indexes()
+
+    @staticmethod
+    def _prepare_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+        if df is None or df.empty:
+            return pd.DataFrame() if df is None else df.copy()
+        cleaned = df.copy()
+        cleaned["_dt"] = pd.to_datetime(cleaned["Waktu"], errors="coerce")
+        cleaned["_date"] = cleaned["_dt"].dt.date
+        cleaned["_team_norm"] = cleaned["Promotor"].astype(str).str.strip().str.casefold()
+        cleaned["Jumlah_Bungkus"] = pd.to_numeric(
+            cleaned.get("Jumlah_Bungkus", 0), errors="coerce"
+        ).fillna(0)
+        return cleaned
+
+    def _build_indexes(self) -> None:
+        """Membangun partisi hash per (tanggal, tim) dan per tanggal."""
+        self._daily_team_index.clear()
+        self._daily_all_index.clear()
+        if self.raw_df.empty:
+            return
+
+        valid_df = self.raw_df.dropna(subset=["_date"])
+        for day_val, day_group in valid_df.groupby("_date", sort=False):
+            self._daily_all_index[day_val] = day_group
+            for team_val, team_group in day_group.groupby("_team_norm", sort=False):
+                self._daily_team_index[(day_val, team_val)] = team_group
+
+    def query(
+        self,
+        filter_state: FilterState,
+        requested_team: Optional[str] = None,
+        requested_start: Optional[date] = None,
+        requested_end: Optional[date] = None,
+    ) -> pd.DataFrame:
+        """Mengambil subset data sesuai mode SPG/Supervisi menggunakan indeks memori."""
+        team, start_d, end_d = filter_state.resolve_effective_filters(
+            requested_team=requested_team,
+            requested_start=requested_start,
+            requested_end=requested_end,
+        )
+
+        if self.raw_df.empty:
+            return self.raw_df.drop(columns=["_dt", "_date", "_team_norm"], errors="ignore")
+
+        all_teams = not team or team.strip().upper() == "ALL"
+        target_team = None if all_teams else team.strip().casefold()
+
+        if start_d == end_d:
+            if all_teams:
+                res = self._daily_all_index.get(start_d, self.raw_df.iloc[0:0])
+            else:
+                res = self._daily_team_index.get((start_d, target_team), self.raw_df.iloc[0:0])
+            return res.drop(columns=["_dt", "_date", "_team_norm"], errors="ignore").copy()
+
+        frames: List[pd.DataFrame] = []
+        date_cursor = pd.date_range(start_d, end_d, freq="D")
+        for ts in date_cursor:
+            d_key = ts.date()
+            part = (
+                self._daily_all_index.get(d_key)
+                if all_teams
+                else self._daily_team_index.get((d_key, target_team))
+            )
+            if part is not None and not part.empty:
+                frames.append(part)
+
+        if not frames:
+            return self.raw_df.iloc[0:0].drop(columns=["_dt", "_date", "_team_norm"], errors="ignore").copy()
+        return pd.concat(frames, ignore_index=True).drop(columns=["_dt", "_date", "_team_norm"], errors="ignore")
+
+    def summarize(self, filtered_df: pd.DataFrame) -> Dict[str, Any]:
+        """Menghitung ringkasan harian agar konsisten dengan spreadsheet rekap."""
+        if filtered_df is None or filtered_df.empty:
+            return {
+                "total_kontak": 0,
+                "total_bungkus": 0,
+                "jumlah_warkop": 0,
+                "jumlah_spg_aktif": 0,
+            }
+        return {
+            "total_kontak": int(len(filtered_df)),
+            "total_bungkus": int(pd.to_numeric(filtered_df.get("Jumlah_Bungkus", 0), errors="coerce").fillna(0).sum()),
+            "jumlah_warkop": int(filtered_df["Warkop_LKK"].nunique())
+            if "Warkop_LKK" in filtered_df.columns
+            else 0,
+            "jumlah_spg_aktif": int(filtered_df["Nama_SPG"].nunique())
+            if "Nama_SPG" in filtered_df.columns
+            else 0,
+        }
 
 # Source: config/constants.py
 WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxxebTLQeUbL7uxJmo01VHQ1ucvLFoT_s54YknYmc1iOtPCt1St474KZPoj6CUccB7pGA/exec"
@@ -331,6 +656,17 @@ def load_database():
 
 def save_database(df):
     write_dataframe_atomic(df, DB_FILE)
+
+
+@st.cache_resource(show_spinner=False)
+def _cached_sales_repository(db_path: str, mtime: int) -> SalesDataRepository:
+    df = load_database()
+    return SalesDataRepository(df)
+
+
+def get_sales_repository() -> SalesDataRepository:
+    """Mengembalikan instance SalesDataRepository terindeks yang otomatis refresh saat CSV berubah."""
+    return _cached_sales_repository(DB_FILE, _file_mtime(DB_FILE))
 
 def parse_uploaded_sales_file(uploaded_file) -> pd.DataFrame:
     file_name = (getattr(uploaded_file, "name", "") or "").lower()
@@ -1611,8 +1947,8 @@ def load_master_wilayah(kota, kecamatan_list=None):
     return gpd.GeoDataFrame(combined, crs="EPSG:4326")
 
 
-def is_point_within_city(kota, point) -> bool | None:
-    """Check a GPS point against the combined district polygons for a city."""
+def _check_city_polygon_uncached(lat: float, lon: float, kota: str) -> bool | None:
+    """Evaluasi langsung poligon wilayah kota/kabupaten untuk koordinat WGS84."""
     city_geodata = load_master_wilayah(kota)
     if city_geodata is None or city_geodata.empty:
         return None
@@ -1624,7 +1960,56 @@ def is_point_within_city(kota, point) -> bool | None:
     city_boundary = geometries.unary_union
     if city_boundary is None or city_boundary.is_empty:
         return None
-    return bool(city_boundary.covers(point))
+    return bool(city_boundary.covers(Point(lon, lat)))
+
+
+def is_point_within_city(
+    kota_or_lat,
+    point_or_lon=None,
+    city_name: Optional[str] = None,
+    polygon_check_fn: Optional[Callable[[float, float, str], Optional[bool]]] = None,
+    cache: Optional[GeofenceCache] = None,
+    event_timestamp: Optional[float] = None,
+) -> bool | None:
+    """Check a GPS point against the combined district polygons for a city (with GeofenceCache).
+
+    Mendukung dua bentuk pemanggilan:
+    1. `is_point_within_city(kota, point)` (tanda tangan asli aplikasi Streamlit)
+    2. `is_point_within_city(lat, lon, city_name, polygon_check_fn=..., cache=..., event_timestamp=...)`
+    """
+    active_cache = cache if cache is not None else _DEFAULT_GEOFENCE_CACHE
+    check_fn = polygon_check_fn if polygon_check_fn is not None else _check_city_polygon_uncached
+
+    if city_name is not None:
+        is_valid, _ = active_cache.check(
+            raw_lat=kota_or_lat,
+            raw_lon=point_or_lon,
+            city_name=city_name,
+            polygon_check_fn=check_fn,
+            event_timestamp=event_timestamp,
+        )
+        return is_valid
+
+    kota = str(kota_or_lat or "").strip()
+    if not kota or point_or_lon is None:
+        return None
+
+    if isinstance(point_or_lon, Point):
+        raw_lat = point_or_lon.y
+        raw_lon = point_or_lon.x
+    elif isinstance(point_or_lon, (tuple, list)) and len(point_or_lon) >= 2:
+        raw_lat, raw_lon = point_or_lon[0], point_or_lon[1]
+    else:
+        return None
+
+    is_valid, _ = active_cache.check(
+        raw_lat=raw_lat,
+        raw_lon=raw_lon,
+        city_name=kota,
+        polygon_check_fn=check_fn,
+        event_timestamp=event_timestamp,
+    )
+    return is_valid
 
 
 def get_geo_districts(kota: str) -> list[str]:
@@ -3441,7 +3826,7 @@ def render_admin_login():
         """
         <div class="login-header">
             <div style="font-size: 2.2rem; margin-bottom: 4px;">🔐</div>
-            <span class="login-kicker">YC AGENCY · CONTROL CENTER</span>
+            <span class="login-kicker">Ayu AGENCY · CONTROL CENTER</span>
             <h1>PORTAL ADMIN &amp; SUPERVISOR</h1>
             <p>Kelola data master dan pantau operasional lapangan dari satu tempat.</p>
         </div>
@@ -6019,19 +6404,31 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
     3. Rekap Stok Dibawa, Terjual 2 SPG & Sisa Stok Per Merk
     4. Rekap Kunjungan Warkop / LKK Hari Ini (4A Wajib Kunjung Belum Dikunjungi & 4B Semua Warkop Dikunjungi)
     """
-    df_all_db = load_database()
+    sales_repo = get_sales_repository()
     df_all_sup_db = load_supervisi_database()
     harga_konsumen_map = load_harga_konsumen()
     stok_sup_map = load_stok_supervisi()
     status_map_report = load_warkop_visit_status_map()
     df_warkop_master = build_warkop_status_dataframe(load_master_lokasi_excel(), status_map_report)
 
-    df_team_spg_today = pd.DataFrame()
-    if not df_all_db.empty and "Promotor" in df_all_db.columns:
-        df_team_spg_today = df_all_db[
-            (df_all_db["Promotor"].astype(str).str.strip().str.casefold() == str(team_name).strip().casefold())
-            & (df_all_db["Waktu"].astype(str).str.startswith(str(target_date_str).strip()))
-        ].copy()
+    try:
+        _rekap_date_obj = datetime.strptime(str(target_date_str).strip(), "%Y-%m-%d").date()
+    except ValueError:
+        _rekap_date_obj = get_today_wib()
+
+    _rekap_filter_state = FilterState(
+        mode="SUPERVISI",
+        assigned_team=team_name,
+        selected_team=team_name,
+        start_date=_rekap_date_obj,
+        end_date=_rekap_date_obj,
+    )
+    df_team_spg_today = sales_repo.query(
+        _rekap_filter_state,
+        requested_team=team_name,
+        requested_start=_rekap_date_obj,
+        requested_end=_rekap_date_obj,
+    )
 
     if not df_team_spg_today.empty:
         df_team_spg_today["Jumlah_Bungkus"] = pd.to_numeric(
@@ -6810,16 +7207,11 @@ def run_app():
 
     if gps_available:
         try:
-            user_lat = float(coords["latitude"])
-            user_lon = float(coords["longitude"])
-            akurasi_meter = round(float(coords.get("accuracy", 0)), 1)
-            if (
-                not math.isfinite(user_lat)
-                or not math.isfinite(user_lon)
-                or not -90 <= user_lat <= 90
-                or not -180 <= user_lon <= 180
-            ):
-                raise ValueError("GPS coordinates are outside valid ranges")
+            user_lat = normalize_coordinate(coords.get("latitude"), is_latitude=True)
+            user_lon = normalize_coordinate(coords.get("longitude"), is_latitude=False)
+            akurasi_meter = round(float(coords.get("accuracy", 0) or 0), 1)
+            if user_lat is None or user_lon is None:
+                raise ValueError("GPS coordinates are invalid or outside valid ranges")
         except (KeyError, TypeError, ValueError):
             gps_available = False
             user_lat = None
@@ -7259,21 +7651,34 @@ def run_app():
 
         st.markdown("---")
 
-        df_all_db = load_database()
+        sales_repo_sup = get_sales_repository()
+        df_all_db = sales_repo_sup.raw_df
         df_sup_db = load_supervisi_database()
+
+        today_date_sup = get_today_wib()
+        today_str_sup = today_date_sup.strftime("%Y-%m-%d")
+        if "sup_filter_state" not in st.session_state:
+            st.session_state["sup_filter_state"] = FilterState(
+                mode="SUPERVISI",
+                assigned_team=st.session_state["user_spg"],
+                selected_team=st.session_state["user_spg"],
+            )
+        sup_filter_state: FilterState = st.session_state["sup_filter_state"]
+        sup_filter_state.sync_rollover_day(today_date_sup)
 
         df_current_team_spg = pd.DataFrame()
         if not df_all_db.empty and "Promotor" in df_all_db.columns:
-            df_current_team_spg = df_all_db[df_all_db["Promotor"] == st.session_state["user_spg"]].copy()
+            df_current_team_spg = df_all_db[
+                df_all_db["Promotor"].astype(str).str.strip().str.casefold()
+                == str(st.session_state["user_spg"]).strip().casefold()
+            ].drop(columns=["_dt", "_date", "_team_norm"], errors="ignore").copy()
 
         df_current_team_sup = pd.DataFrame()
         if not df_sup_db.empty and "Promotor" in df_sup_db.columns:
             df_current_team_sup = df_sup_db[df_sup_db["Promotor"] == st.session_state["user_spg"]].copy()
 
-        today_str_sup = (datetime.utcnow() + timedelta(hours=7)).strftime("%Y-%m-%d")
         harga_konsumen_map = load_harga_konsumen()
 
-        df_team_spg_today = pd.DataFrame()
         if not df_current_team_spg.empty:
             df_current_team_spg["Jumlah_Bungkus"] = pd.to_numeric(
                 df_current_team_spg["Jumlah_Bungkus"], errors="coerce"
@@ -7284,9 +7689,23 @@ def run_app():
             df_current_team_spg["Total_Uang_Rp"] = (
                 df_current_team_spg["Jumlah_Bungkus"] * df_current_team_spg["Harga_Konsumen"]
             ).astype(int)
-            df_team_spg_today = df_current_team_spg[
-                df_current_team_spg["Waktu"].astype(str).str.startswith(today_str_sup)
-            ].copy()
+
+        df_team_spg_today = sales_repo_sup.query(
+            sup_filter_state,
+            requested_team=st.session_state["user_spg"],
+            requested_start=today_date_sup,
+            requested_end=today_date_sup,
+        )
+        if not df_team_spg_today.empty:
+            df_team_spg_today["Jumlah_Bungkus"] = pd.to_numeric(
+                df_team_spg_today["Jumlah_Bungkus"], errors="coerce"
+            ).fillna(0)
+            df_team_spg_today["Harga_Konsumen"] = df_team_spg_today["Brand_Rokok"].apply(
+                lambda b: get_harga_konsumen_brand(b, harga_konsumen_map)
+            )
+            df_team_spg_today["Total_Uang_Rp"] = (
+                df_team_spg_today["Jumlah_Bungkus"] * df_team_spg_today["Harga_Konsumen"]
+            ).astype(int)
 
         df_lkk_active_spg = pd.DataFrame()
         if not df_team_spg_today.empty and str(nama_warkop_manual).strip():
@@ -7741,9 +8160,20 @@ def run_app():
     st.markdown("---")
     st.markdown(f"### 📈 Ringkasan Performa: {st.session_state['user_spg']} ({nama_spg_manual or 'Semua SPG'})")
 
-    df_all = load_database()
+    sales_repo_spg = get_sales_repository()
+    spg_filter_state = FilterState(
+        mode="SPG",
+        assigned_team=st.session_state["user_spg"],
+    )
+    # Query O(1) terindeks terkunci pada tim SPG & hari ini (anti-kebocoran lintas tim)
+    df_team_today_indexed = sales_repo_spg.query(spg_filter_state)
+
+    df_all = sales_repo_spg.raw_df
     if not df_all.empty and "Promotor" in df_all.columns:
-        df_team_user = df_all[df_all["Promotor"] == st.session_state["user_spg"]].copy()
+        df_team_user = df_all[
+            df_all["Promotor"].astype(str).str.strip().str.casefold()
+            == str(st.session_state["user_spg"]).strip().casefold()
+        ].drop(columns=["_dt", "_date", "_team_norm"], errors="ignore").copy()
     else:
         df_team_user = pd.DataFrame(columns=EXPECTED_COLUMNS)
 
