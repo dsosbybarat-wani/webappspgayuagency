@@ -56,6 +56,7 @@ MASTER_HARGA_FILE = "master_harga_konsumen.json"
 STOK_SUPERVISI_FILE = "stok_rokok_supervisi.json"
 MASTER_AKSES_FILE = "master_akses_user.json"
 MASTER_LOKASI_FILE = "Master WarkopLKK.xlsx"
+MASTER_LOKASI_VALIDASI_FILE = "WarkopLKK_Sudah_Validasi_Geotag.xlsx"
 MASTER_SPG_FILE = "master_nama_spg.json"
 MASTER_TEAM_BRAND_FILE = "master_team_brand.json"
 MASTER_PLAT_FILE = "master_plat_kendaraan.json"
@@ -68,6 +69,7 @@ GEOJSON_INDEX_FILE = os.path.join("geojson_by_kecamatan", "_index.json")
 GEO_TAG_REQUIRE_POLYGON = "require_polygon"
 GEO_TAG_ALLOW_OUTSIDE = "allow_outside"
 WARKOP_GEOJSON_FILE = "WarkopLKK_Sudah_Validasi_Geotag.xlsx"
+
 
 DEFAULT_SUPERVISI_PIN = "1122"
 DEFAULT_SPG_PIN = "2233"
