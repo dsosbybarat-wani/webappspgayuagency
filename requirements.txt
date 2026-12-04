@@ -1,4 +1,4 @@
-streamlit>=1.30
+streamlit>=1.37
 numpy>=1.26
 pandas>=2.2
 geopandas>=1.0
@@ -10,3 +10,4 @@ supabase
 psycopg[binary]>=3.2
 sqlparse>=0.5
 xlsxwriter>=3.1.0
+pydeck>=0.8.0
