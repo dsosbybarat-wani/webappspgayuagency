@@ -9,12 +9,13 @@ from io import BytesIO
 
 import openpyxl
 import pandas as pd
+import requests
 import streamlit as st
 
 from team_brand_sync import resolve_team_allowed_brands, sync_masters_from_schedule_upload
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzk6tqiNonaArNjJt7X0IIhja_D7elgGLkNPE90xmDtvdHwNeq4VhZJQfUU2OE_jiA/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzYvDTlaARKyAqUD2VtXiu0toAJNxLaXClmPXlF8mIHlD-BzHw5tmFIxN3LHZCP_0RoKQ/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -26,6 +27,7 @@ STOK_SUPERVISI_FILE = "stok_rokok_supervisi.json"
 MASTER_AKSES_FILE = "master_akses_user.json"
 MASTER_LOKASI_FILE = "WarkopLKK_Sudah_Validasi_Geotag.xlsx"
 MASTER_SPG_FILE = "master_nama_spg.json"
+MASTER_SUPERVISI_FILE = "master_nama_supervisi.json"
 MASTER_TEAM_BRAND_FILE = "master_team_brand.json"
 MASTER_PLAT_FILE = "master_plat_kendaraan.json"
 MASTER_TEAM_NAME_FILE = "master_nama_team.json"
@@ -853,7 +855,107 @@ def _cached_read_json_file(path: str, mtime: int):
         return json.load(file)
 
 
+def _google_sheet_backup_token():
+    try:
+        token = st.secrets.get("GOOGLE_SHEET_BACKUP_TOKEN")
+    except FileNotFoundError:
+        token = None
+    token = token or os.environ.get("GOOGLE_SHEET_BACKUP_TOKEN")
+    return str(token).strip() if token else ""
+
+
+def _schedule_to_sheet_rows(frame):
+    columns = [str(column) for column in frame.columns]
+    rows = [columns]
+    for row in frame.itertuples(index=False, name=None):
+        serialized = []
+        for value in row:
+            if pd.isna(value):
+                serialized.append("")
+            elif isinstance(value, (datetime, pd.Timestamp)):
+                serialized.append(value.strftime("%Y-%m-%d %H:%M:%S"))
+            elif isinstance(value, date):
+                serialized.append(value.isoformat())
+            else:
+                serialized.append(str(value))
+        rows.append(serialized)
+    return rows
+
+
+def _schedule_request(action, **data):
+    token = _google_sheet_backup_token()
+    if not token:
+        raise RuntimeError(
+            "GOOGLE_SHEET_BACKUP_TOKEN belum diatur di Streamlit secrets."
+        )
+    response = requests.post(
+        WEB_APP_URL,
+        json={"action": action, "token": token, **data},
+        timeout=(10, 120),
+    )
+    response.raise_for_status()
+    try:
+        result = response.json()
+    except ValueError as exc:
+        raise RuntimeError("Apps Script tidak mengembalikan JSON yang valid.") from exc
+    if not isinstance(result, dict):
+        raise RuntimeError("Format respons Apps Script tidak valid.")
+    if result.get("status") not in {"success", "empty"}:
+        raise RuntimeError(str(result.get("message", "Sinkronisasi jadwal gagal.")))
+    return result
+
+
+def _persist_schedule_snapshot(schedule, details):
+    if os.path.exists(MASTER_SUPERVISI_FILE):
+        supervisor_names = read_json(MASTER_SUPERVISI_FILE, [])
+    else:
+        supervisor_names = supervisi_choices(details)
+    _schedule_request(
+        "schedule_save",
+        jadwal_spg=_schedule_to_sheet_rows(schedule),
+        jadwal_detail=details if isinstance(details, dict) else {},
+        nama_supervisi=supervisor_names if isinstance(supervisor_names, list) else [],
+    )
+
+
+def persist_current_schedule():
+    schedule = _read_schedule_workbook()
+    details = load_details()
+    _persist_schedule_snapshot(schedule, details)
+
+
+def load_persistent_schedule_once():
+    if st.session_state.get("_persistent_schedule_checked"):
+        return
+    st.session_state["_persistent_schedule_checked"] = True
+    if not _google_sheet_backup_token():
+        return
+    try:
+        result = _schedule_request("schedule_load")
+        data = result.get("data") or {}
+        supervisors = data.get("nama_supervisi")
+        if isinstance(supervisors, list):
+            write_json_atomic(MASTER_SUPERVISI_FILE, supervisors)
+        details = data.get("jadwal_detail")
+        if isinstance(details, dict):
+            write_json_atomic(SCHEDULE_DETAIL_FILE, details)
+        rows = data.get("jadwal_spg")
+        if not isinstance(rows, list) or not rows:
+            return
+        columns = [str(column) for column in rows[0]]
+        if not columns:
+            return
+        frame = pd.DataFrame(rows[1:], columns=columns)
+        write_dataframe_atomic(frame, SCHEDULE_FILE)
+    except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
+        st.warning(
+            "Jadwal lokal tetap digunakan karena gagal memuat salinan permanen "
+            f"dari Google Sheets: {exc}"
+        )
+
+
 def load_schedule():
+    load_persistent_schedule_once()
     frame = _read_schedule_workbook()
     flat_schedule = _flat_schedule_as_matrix(frame)
     return flat_schedule[0] if flat_schedule else frame
@@ -862,10 +964,18 @@ def load_schedule():
 def save_schedule(frame):
     try:
         write_dataframe_atomic(frame, SCHEDULE_FILE)
-        return True
     except Exception as exc:
         st.error(f"Gagal menyimpan {SCHEDULE_FILE}: {exc}")
         return False
+    try:
+        details = read_json(SCHEDULE_DETAIL_FILE, {})
+        _persist_schedule_snapshot(frame, details)
+    except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
+        st.warning(
+            "Jadwal tersimpan di sesi aplikasi, tetapi gagal disimpan permanen "
+            f"ke Google Sheets: {exc}"
+        )
+    return True
 
 
 def read_json(path, fallback):
@@ -905,10 +1015,18 @@ def load_details():
 def save_details(details):
     try:
         write_json_atomic(SCHEDULE_DETAIL_FILE, details)
-        return True
     except (OSError, TypeError, ValueError) as exc:
         st.error(f"Gagal menyimpan detail jadwal: {exc}")
         return False
+    try:
+        schedule = _read_schedule_workbook()
+        _persist_schedule_snapshot(schedule, details)
+    except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
+        st.warning(
+            "Detail jadwal tersimpan di sesi aplikasi, tetapi gagal disimpan "
+            f"permanen ke Google Sheets: {exc}"
+        )
+    return True
 
 
 def team_mapping():
@@ -945,7 +1063,8 @@ def spg_choices():
 
 def supervisi_choices(details=None):
     schedule_details = details if isinstance(details, dict) else load_details()
-    names = []
+    master_names = read_json(MASTER_SUPERVISI_FILE, [])
+    names = list(master_names) if isinstance(master_names, list) else []
     for record in schedule_details.values():
         if isinstance(record, dict):
             names.append(record.get("supervisi", ""))
