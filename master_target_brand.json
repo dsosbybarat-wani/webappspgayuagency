@@ -86,12 +86,12 @@
   "LA Bold 16 - Venue Shamrock": {
     "target_spg": 25,
     "target_team": 50,
-    "group": "Venue Shamrock"
+    "group": "Venue_Shamrock"
   },
   "LA Bold 20 - Venue Shamrock": {
     "target_spg": 25,
     "target_team": 50,
-    "group": "Venue Shamrock"
+    "group": "Venue_Shamrock"
   }
     
 }
