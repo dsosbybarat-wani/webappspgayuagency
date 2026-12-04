@@ -23,7 +23,7 @@ import sqlparse
 import streamlit as st
 from sqlparse.tokens import Comment
 st.set_page_config(
-    page_title=“Ayu Agency | Laporan & Monitoring SPG",
+    page_title="Ayu Agency | Laporan & Monitoring SPG",
     page_icon="📝",
     layout="wide",
     initial_sidebar_state="expanded",
