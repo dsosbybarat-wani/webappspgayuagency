@@ -44,7 +44,11 @@ from schedule_entry import (
     render_schedule_entry,
     supervisi_choices,
 )
-from team_brand_sync import match_brands_by_team_name, resolve_team_allowed_brands
+from team_brand_sync import (
+    is_event_team,
+    match_brands_by_team_name,
+    resolve_team_allowed_brands,
+)
 
 # Source: config/constants.py
 WEB_APP_URL = "https://script.google.com/macros/s/AKfycbyHOpJO6ZfdLnAmbKaKUqzQxJGdZFhziv0cFq1MuE2UXefOitXX9bJr7WZ9pJQvdRZfTQ/exec"
@@ -5495,22 +5499,12 @@ def render_admin_team_brands():
         key="sb_pilih_team_master",
     )
 
-    is_event_team = "event" in selected_team_config.casefold()
-    current_assigned_brands = (
-        all_available_brands
-        if is_event_team
-        else team_brands_dict.get(selected_team_config, [])
-    )
+    current_assigned_brands = team_brands_dict.get(selected_team_config, [])
     team_brand_options = list(all_available_brands)
     valid_defaults = [b for b in current_assigned_brands if b in team_brand_options]
 
     with st.form(key=f"form_config_{selected_team_config}"):
         st.markdown(f"#### Alokasi Merek untuk `{selected_team_config}`")
-        if is_event_team:
-            st.info(
-                "Team Event dapat membawa semua brand aktif. Brand baru akan "
-                "otomatis tersedia tanpa perlu mengubah alokasi team."
-            )
         selected_brands_input = st.multiselect(
             "Pilih Brand Rokok yang Diizinkan",
             options=team_brand_options,
@@ -6639,7 +6633,11 @@ def load_master_team_brands():
     team_map = load_master_team_names()
     active_team_names = [team_map[f"Team SPG {i}"] for i in range(1, 21) if team_map[f"Team SPG {i}"]]
     default_teams = {
-        team_name: match_brands_by_team_name(team_name, current_brands)
+        team_name: (
+            []
+            if is_event_team(team_name, team_map)
+            else match_brands_by_team_name(team_name, current_brands)
+        )
         for team_name in active_team_names
     }
     data = _read_json_safe(MASTER_TEAM_BRAND_FILE)
@@ -6649,7 +6647,11 @@ def load_master_team_brands():
     for i, t_name in enumerate(active_team_names, start=1):
         t_key = f"Team SPG {i}"
         if t_name not in data and t_key not in data:
-            data[t_name] = match_brands_by_team_name(t_name, current_brands)
+            data[t_name] = (
+                []
+                if is_event_team(t_name, team_map)
+                else match_brands_by_team_name(t_name, current_brands)
+            )
     return data
 
 
@@ -6826,7 +6828,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
         team_names_map=team_names_sup_map,
         prefer_keyword_match=True,
     )
-    if not allowed_brands_sup:
+    if not allowed_brands_sup and not is_event_team(team_name, team_names_sup_map):
         allowed_brands_sup = all_brands_sup
 
     sold_brands_today = (
@@ -8408,7 +8410,10 @@ def run_app():
                 team_names_map=team_names_map,
                 prefer_keyword_match=True,
             )
-            if not allowed_brands_for_team:
+            if (
+                not allowed_brands_for_team
+                and not is_event_team(st.session_state["user_spg"], team_names_map)
+            ):
                 allowed_brands_for_team = all_master_brands
 
             default_brand_idx = (
@@ -8433,7 +8438,7 @@ def run_app():
             with col_f1:
                 brand_entry = st.selectbox(
                     "🚬 Brand Rokok",
-                    options=allowed_brands_for_team,
+                    options=allowed_brands_for_team or ["— Belum ada brand dialokasikan —"],
                     index=default_brand_idx,
                     key=f"spg_brand_{spg_nonce}",
                     help="Daftar merek rokok disesuaikan dengan alokasi Master Team Admin",
@@ -8502,18 +8507,23 @@ def run_app():
                 btn_kirim = st.form_submit_button("🚀 Kirim Laporan", type="primary", use_container_width=True)
 
             if btn_save_draft:
-                st.session_state["draft_brand"] = brand_entry
-                st.session_state["draft_gender"] = gender_entry
-                st.session_state["draft_range_umur"] = range_umur_entry
-                st.session_state["draft_konsumen"] = nama_konsumen
-                st.session_state["draft_nohp"] = nohp_entry
-                st.session_state["draft_ig"] = instagram_input
-                st.session_state["draft_bungkus"] = jumlah_bungkus
-                st.session_state["draft_bumo"] = rokok_asal_bumo
-                st.info("💾 Draft laporan berhasil diamankan ke memori sesi sementara!")
+                if not allowed_brands_for_team:
+                    st.warning("Belum ada brand yang dialokasikan untuk team ini. Atur di Master Data → Team & Alokasi Brand.")
+                else:
+                    st.session_state["draft_brand"] = brand_entry
+                    st.session_state["draft_gender"] = gender_entry
+                    st.session_state["draft_range_umur"] = range_umur_entry
+                    st.session_state["draft_konsumen"] = nama_konsumen
+                    st.session_state["draft_nohp"] = nohp_entry
+                    st.session_state["draft_ig"] = instagram_input
+                    st.session_state["draft_bungkus"] = jumlah_bungkus
+                    st.session_state["draft_bumo"] = rokok_asal_bumo
+                    st.info("💾 Draft laporan berhasil diamankan ke memori sesi sementara!")
 
             if btn_kirim:
-                if not nama_konsumen.strip():
+                if not allowed_brands_for_team:
+                    st.warning("Belum ada brand yang dialokasikan untuk team ini. Atur di Master Data → Team & Alokasi Brand.")
+                elif not nama_konsumen.strip():
                     st.warning("Mohon isi nama konsumen.")
                 elif int(jumlah_bungkus) <= 0:
                     st.warning("Jumlah bungkus harus lebih dari 0.")
