@@ -44,7 +44,7 @@ from schedule_entry import (
 from team_brand_sync import match_brands_by_team_name, resolve_team_allowed_brands
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycby_49H-WphZGvXEm8ccNuNYe9Hn4MUSoP8pS6HHnyYZQCYm6eD0DeaDJ2eb8aW0Dq9myA/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbyQ2Vnf3oiC29G9hVt81GZcZeQVD0WQrR_TY9A4VxlW-5XkG-4URhq9_7U4VviOhIrJfg/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -857,8 +857,27 @@ def sheet_rows_to_df(rows, expected_columns=None):
     return dataframe
 
 
+def get_google_sheet_backup_token():
+    try:
+        token = st.secrets.get("GOOGLE_SHEET_BACKUP_TOKEN")
+    except FileNotFoundError:
+        token = None
+    token = token or os.environ.get("GOOGLE_SHEET_BACKUP_TOKEN")
+    if not token:
+        raise RuntimeError(
+            "GOOGLE_SHEET_BACKUP_TOKEN belum diatur di Streamlit secrets atau environment."
+        )
+    return str(token).strip()
+
+
 def post_google_sheet(payload):
-    payload_json = json.dumps(payload, ensure_ascii=False, default=google_json_default)
+    authenticated_payload = dict(payload)
+    authenticated_payload["token"] = get_google_sheet_backup_token()
+    payload_json = json.dumps(
+        authenticated_payload,
+        ensure_ascii=False,
+        default=google_json_default,
+    )
     response = requests.post(
         WEB_APP_URL,
         data=payload_json,
@@ -6020,6 +6039,9 @@ def _restore_google_sheet_data(data_gs: dict) -> None:
     if "master_warkop" in data_gs and len(data_gs["master_warkop"]) > 0:
         if not save_master_lokasi_excel(sheet_rows_to_df(data_gs["master_warkop"])):
             raise RuntimeError("Gagal menyimpan master warkop dari Google Sheet.")
+    jadwal_detail = data_gs.get("jadwal_detail")
+    if isinstance(jadwal_detail, (dict, list)):
+        write_json_atomic(SCHEDULE_DETAIL_FILE, jadwal_detail)
 
 
 def render_google_sheet_backup_controls():
@@ -6084,6 +6106,7 @@ def render_google_sheet_backup_controls():
                         "rekap_supervisi": ds["rekap_supervisi"],
                         "jadwal_spg": ds["jadwal_spg"],
                         "master_warkop": ds["master_warkop"],
+                        "jadwal_detail": snapshot["master_data"].get("jadwal_detail"),
                     }
                     res_json = post_google_sheet(payload)
                     if res_json.get("status") == "success":
