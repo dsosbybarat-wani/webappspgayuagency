@@ -1,3 +1,5 @@
+import copy
+from difflib import SequenceMatcher
 import hashlib
 import hmac
 import json
@@ -9,33 +11,23 @@ import tempfile
 import threading
 import uuid
 from datetime import date, datetime, timedelta
+from difflib import SequenceMatcher
 from functools import lru_cache
 from html import escape
 from io import BytesIO
 from textwrap import dedent
 
-import geopandas as gpd
 import pandas as pd
-import pydeck as pdk
 import requests
 import sqlparse
 import streamlit as st
-from shapely.geometry import Point
 from sqlparse.tokens import Comment
-from streamlit_js_eval import get_geolocation
-from pages.admin.evaluation import render_evaluation
 st.set_page_config(
-    page_title="Ayu Agency | Laporan & Monitoring SPG",
+    page_title=“Ayu Agency | Laporan & Monitoring SPG",
     page_icon="📝",
     layout="wide",
     initial_sidebar_state="expanded",
 )
-from pages.admin.evaluation_advanced import render_evaluation_advanced
-
-import time
-from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
-from zoneinfo import ZoneInfo
 
 from schedule_entry import (
     SCHEDULE_DETAIL_FILE,
@@ -44,333 +36,15 @@ from schedule_entry import (
     get_scheduled_spg_names,
     get_scheduled_vehicles,
     load_details,
+    location_master_for_storage,
+    normalize_location_master_columns,
     render_today_schedule_editor,
     render_schedule_entry,
 )
 from team_brand_sync import match_brands_by_team_name, resolve_team_allowed_brands
 
-WIB = ZoneInfo("Asia/Jakarta")
-
-
-def get_today_wib() -> date:
-    """Mengembalikan tanggal hari ini sesuai zona waktu WIB (Asia/Jakarta)."""
-    return datetime.now(WIB).date()
-
-
-# ==============================================================================
-# NORMALISASI KOORDINAT & CACHING GEOFENCE
-# ==============================================================================
-
-
-def normalize_coordinate(raw_value: Any, is_latitude: bool) -> Optional[float]:
-    """Menormalisasi string koordinat dari berbagai perangkat lapangan.
-
-    Menangani format lokal/korup seperti '-722.958.158.890.208' atau
-    '11.269.451.874.710.200' menjadi desimal derajat standar WGS84
-    (contoh: -7.22958158890208, 112.694518747102).
-    """
-    if raw_value is None:
-        return None
-    if isinstance(raw_value, (int, float)) and not isinstance(raw_value, bool):
-        val = float(raw_value)
-    else:
-        text = str(raw_value).strip().replace(",", ".")
-        if not text or text in {"-", "nan", "None"}:
-            return None
-
-        if text.count(".") > 1:
-            sign = "-" if text.startswith("-") else ""
-            digits = text.lstrip("+-").replace(".", "")
-            if not digits.isdigit():
-                return None
-            # Indonesia: latitude sekitar -11 s.d. +6 (1-2 digit bulat),
-            # longitude sekitar 95 s.d. 141 (2-3 digit bulat).
-            int_len = (
-                2
-                if (is_latitude and digits.startswith("1") and len(digits) > 2 and int(digits[:2]) <= 11)
-                else (1 if is_latitude else (3 if digits.startswith("1") else 2))
-            )
-            text = f"{sign}{digits[:int_len]}.{digits[int_len:]}"
-
-        try:
-            val = float(text)
-        except ValueError:
-            return None
-
-    if math.isnan(val) or math.isinf(val):
-        return None
-    if is_latitude and not (-90.0 <= val <= 90.0):
-        return None
-    if not is_latitude and not (-180.0 <= val <= 180.0):
-        return None
-    return val
-
-
-def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """Menghitung jarak permukaan bumi dalam meter antara dua titik koordinat."""
-    r = 6_371_000.0
-    phi1, phi2 = math.radians(lat1), math.radians(lat2)
-    dphi = math.radians(lat2 - lat1)
-    dlambda = math.radians(lon2 - lon1)
-    a = (
-        math.sin(dphi / 2.0) ** 2
-        + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2.0) ** 2
-    )
-    return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
-
-
-@dataclass
-class GeofenceCacheEntry:
-    is_inside: Optional[bool]
-    lat: float
-    lon: float
-    timestamp: float
-
-
-class GeofenceCache:
-    """Cache pengecekan geofence berbasis grid spasial + TTL + ambang perpindahan.
-
-    Mencegah evaluasi poligon batas kota berulang kali saat SPG menginput
-    banyak transaksi pada warkop/LKK yang sama, sekaligus tetap aman saat
-    tim bergerak melintasi batas kota/kabupaten.
-    """
-
-    def __init__(
-        self,
-        grid_precision: int = 3,  # ~110m grid cell
-        ttl_seconds: int = 900,  # 15 menit
-        invalidation_distance_m: float = 200.0,
-        max_entries: int = 256,
-    ) -> None:
-        self.grid_precision = grid_precision
-        self.ttl_seconds = ttl_seconds
-        self.invalidation_distance_m = invalidation_distance_m
-        self.max_entries = max_entries
-        self._store: Dict[Tuple[str, float, float], GeofenceCacheEntry] = {}
-
-    def _make_key(self, city_name: str, lat: float, lon: float) -> Tuple[str, float, float]:
-        norm_city = city_name.strip().lower()
-        return (
-            norm_city,
-            round(lat, self.grid_precision),
-            round(lon, self.grid_precision),
-        )
-
-    def _evict_if_needed(self) -> None:
-        if len(self._store) >= self.max_entries:
-            oldest_key = min(self._store, key=lambda k: self._store[k].timestamp)
-            self._store.pop(oldest_key, None)
-
-    def check(
-        self,
-        raw_lat: Any,
-        raw_lon: Any,
-        city_name: str,
-        polygon_check_fn: Callable[[float, float, str], Optional[bool]],
-        event_timestamp: Optional[float] = None,
-    ) -> Tuple[Optional[bool], str]:
-        """Mengembalikan (status_valid, sumber_keputusan).
-
-        Parameter `event_timestamp` mendukung alur sinkronisasi offline agar
-        pengecekan mengacu pada waktu/koordinat saat transaksi dicatat.
-        """
-        lat = normalize_coordinate(raw_lat, is_latitude=True)
-        lon = normalize_coordinate(raw_lon, is_latitude=False)
-        if lat is None or lon is None or not city_name or not city_name.strip():
-            return False, "invalid_input"
-
-        now = event_timestamp if event_timestamp is not None else time.time()
-        key = self._make_key(city_name, lat, lon)
-        cached = self._store.get(key)
-
-        if cached is not None:
-            age = abs(now - cached.timestamp)
-            moved_m = haversine_meters(cached.lat, cached.lon, lat, lon)
-            if age <= self.ttl_seconds and moved_m <= self.invalidation_distance_m:
-                return cached.is_inside, "cache_hit"
-
-        raw_result = polygon_check_fn(lat, lon, city_name)
-        result = None if raw_result is None else bool(raw_result)
-        self._evict_if_needed()
-        self._store[key] = GeofenceCacheEntry(
-            is_inside=result,
-            lat=lat,
-            lon=lon,
-            timestamp=now,
-        )
-        return result, "computed"
-
-    def invalidate_city(self, city_name: str) -> None:
-        norm_city = city_name.strip().lower()
-        keys_to_delete = [k for k in self._store if k[0] == norm_city]
-        for k in keys_to_delete:
-            self._store.pop(k, None)
-
-    def clear(self) -> None:
-        self._store.clear()
-
-
-_DEFAULT_GEOFENCE_CACHE = GeofenceCache()
-
-
-# ==============================================================================
-# OPTIMASI FILTER TIM & TANGGAL (MODE SPG vs. MODE SUPERVISI)
-# ==============================================================================
-
-
-@dataclass
-class FilterState:
-    """Menyimpan state filter aktif dengan proteksi pergantian hari otomatis."""
-
-    mode: str  # "SPG" atau "SUPERVISI"
-    assigned_team: Optional[str] = None
-    selected_team: Optional[str] = None
-    start_date: date = field(default_factory=get_today_wib)
-    end_date: date = field(default_factory=get_today_wib)
-    last_active_day: date = field(default_factory=get_today_wib)
-
-    def sync_rollover_day(self, current_day: Optional[date] = None) -> bool:
-        """Reset otomatis filter tanggal ketika hari berganti (lintas tengah malam)."""
-        today = current_day or get_today_wib()
-        if today != self.last_active_day:
-            self.start_date = today
-            self.end_date = today
-            self.last_active_day = today
-            return True
-        return False
-
-    def resolve_effective_filters(
-        self,
-        requested_team: Optional[str] = None,
-        requested_start: Optional[date] = None,
-        requested_end: Optional[date] = None,
-    ) -> Tuple[Optional[str], date, date]:
-        """Menegakkan aturan isolasi data antara mode SPG dan Supervisi."""
-        self.sync_rollover_day()
-        today = get_today_wib()
-        normalized_mode = self.mode.strip().upper()
-
-        if normalized_mode == "SPG":
-            if not self.assigned_team:
-                raise ValueError("Mode SPG wajib memiliki assigned_team yang valid.")
-            self.selected_team = self.assigned_team
-            self.start_date = today
-            self.end_date = today
-            return self.assigned_team, today, today
-
-        if requested_team is not None:
-            self.selected_team = requested_team
-        if requested_start is not None:
-            self.start_date = requested_start
-        if requested_end is not None:
-            self.end_date = requested_end
-
-        if self.end_date < self.start_date:
-            self.end_date = self.start_date
-
-        return self.selected_team, self.start_date, self.end_date
-
-
-class SalesDataRepository:
-    """Repositori data rekap penjualan terindeks untuk filtering cepat (O(1) lookup)."""
-
-    def __init__(self, df: pd.DataFrame) -> None:
-        self.raw_df = self._prepare_dataframe(df)
-        self._daily_team_index: Dict[Tuple[date, str], pd.DataFrame] = {}
-        self._daily_all_index: Dict[date, pd.DataFrame] = {}
-        self._build_indexes()
-
-    @staticmethod
-    def _prepare_dataframe(df: pd.DataFrame) -> pd.DataFrame:
-        if df is None or df.empty:
-            return pd.DataFrame() if df is None else df.copy()
-        cleaned = df.copy()
-        cleaned["_dt"] = pd.to_datetime(cleaned["Waktu"], errors="coerce")
-        cleaned["_date"] = cleaned["_dt"].dt.date
-        cleaned["_team_norm"] = cleaned["Promotor"].astype(str).str.strip().str.casefold()
-        cleaned["Jumlah_Bungkus"] = pd.to_numeric(
-            cleaned.get("Jumlah_Bungkus", 0), errors="coerce"
-        ).fillna(0)
-        return cleaned
-
-    def _build_indexes(self) -> None:
-        """Membangun partisi hash per (tanggal, tim) dan per tanggal."""
-        self._daily_team_index.clear()
-        self._daily_all_index.clear()
-        if self.raw_df.empty:
-            return
-
-        valid_df = self.raw_df.dropna(subset=["_date"])
-        for day_val, day_group in valid_df.groupby("_date", sort=False):
-            self._daily_all_index[day_val] = day_group
-            for team_val, team_group in day_group.groupby("_team_norm", sort=False):
-                self._daily_team_index[(day_val, team_val)] = team_group
-
-    def query(
-        self,
-        filter_state: FilterState,
-        requested_team: Optional[str] = None,
-        requested_start: Optional[date] = None,
-        requested_end: Optional[date] = None,
-    ) -> pd.DataFrame:
-        """Mengambil subset data sesuai mode SPG/Supervisi menggunakan indeks memori."""
-        team, start_d, end_d = filter_state.resolve_effective_filters(
-            requested_team=requested_team,
-            requested_start=requested_start,
-            requested_end=requested_end,
-        )
-
-        if self.raw_df.empty:
-            return self.raw_df.drop(columns=["_dt", "_date", "_team_norm"], errors="ignore")
-
-        all_teams = not team or team.strip().upper() == "ALL"
-        target_team = None if all_teams else team.strip().casefold()
-
-        if start_d == end_d:
-            if all_teams:
-                res = self._daily_all_index.get(start_d, self.raw_df.iloc[0:0])
-            else:
-                res = self._daily_team_index.get((start_d, target_team), self.raw_df.iloc[0:0])
-            return res.drop(columns=["_dt", "_date", "_team_norm"], errors="ignore").copy()
-
-        frames: List[pd.DataFrame] = []
-        date_cursor = pd.date_range(start_d, end_d, freq="D")
-        for ts in date_cursor:
-            d_key = ts.date()
-            part = (
-                self._daily_all_index.get(d_key)
-                if all_teams
-                else self._daily_team_index.get((d_key, target_team))
-            )
-            if part is not None and not part.empty:
-                frames.append(part)
-
-        if not frames:
-            return self.raw_df.iloc[0:0].drop(columns=["_dt", "_date", "_team_norm"], errors="ignore").copy()
-        return pd.concat(frames, ignore_index=True).drop(columns=["_dt", "_date", "_team_norm"], errors="ignore")
-
-    def summarize(self, filtered_df: pd.DataFrame) -> Dict[str, Any]:
-        """Menghitung ringkasan harian agar konsisten dengan spreadsheet rekap."""
-        if filtered_df is None or filtered_df.empty:
-            return {
-                "total_kontak": 0,
-                "total_bungkus": 0,
-                "jumlah_warkop": 0,
-                "jumlah_spg_aktif": 0,
-            }
-        return {
-            "total_kontak": int(len(filtered_df)),
-            "total_bungkus": int(pd.to_numeric(filtered_df.get("Jumlah_Bungkus", 0), errors="coerce").fillna(0).sum()),
-            "jumlah_warkop": int(filtered_df["Warkop_LKK"].nunique())
-            if "Warkop_LKK" in filtered_df.columns
-            else 0,
-            "jumlah_spg_aktif": int(filtered_df["Nama_SPG"].nunique())
-            if "Nama_SPG" in filtered_df.columns
-            else 0,
-        }
-
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxxebTLQeUbL7uxJmo01VHQ1ucvLFoT_s54YknYmc1iOtPCt1St474KZPoj6CUccB7pGA/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzOkar8Ic0z1xDLleg1CjBTFBZUsRw7DWdnDtSC4nXi5CU7dQCGtQPzkmEYG4PaRNvg/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -380,21 +54,19 @@ MASTER_TARGET_FILE = "master_target_brand.json"
 MASTER_HARGA_FILE = "master_harga_konsumen.json"
 STOK_SUPERVISI_FILE = "stok_rokok_supervisi.json"
 MASTER_AKSES_FILE = "master_akses_user.json"
-MASTER_LOKASI_FILE = "Master WarkopLKK.xlsx"
-MASTER_LOKASI_VALIDASI_FILE = "WarkopLKK_Sudah_Validasi_Geotag.xlsx"
+MASTER_LOKASI_FILE = "WarkopLKK_Sudah_Validasi_Geotag.xlsx"
 MASTER_SPG_FILE = "master_nama_spg.json"
 MASTER_TEAM_BRAND_FILE = "master_team_brand.json"
 MASTER_PLAT_FILE = "master_plat_kendaraan.json"
 MASTER_TEAM_NAME_FILE = "master_nama_team.json"
-JADWAL_SPG_FILE = "Jadwal SPG AA.xlsx"
+JADWAL_SPG_FILE = "Jadwal SPG AA”
 LOCKED_LKK_POINT_FILE = "titik_lkk_aktif_team.json"
 WARKOP_VISIT_STATUS_FILE = "status_warkop_kunjungan.json"
 GEO_TAG_SETTINGS_FILE = "pengaturan_geotag.json"
 GEOJSON_INDEX_FILE = os.path.join("geojson_by_kecamatan", "_index.json")
 GEO_TAG_REQUIRE_POLYGON = "require_polygon"
 GEO_TAG_ALLOW_OUTSIDE = "allow_outside"
-WARKOP_GEOJSON_FILE = "WarkopLKK_Sudah_Validasi_Geotag.xlsx"
-
+WARKOP_GEOJSON_FILE = MASTER_LOKASI_FILE
 
 DEFAULT_SUPERVISI_PIN = "1122"
 DEFAULT_SPG_PIN = "2233"
@@ -554,12 +226,20 @@ def write_json_atomic(path: str, data) -> None:
     _write_atomically(path, write)
 
 
-def write_dataframe_atomic(df: pd.DataFrame, path: str) -> None:
+def write_dataframe_atomic(
+    df: pd.DataFrame,
+    path: str,
+    sheet_name: str = "Sheet1",
+) -> None:
     extension = os.path.splitext(path)[1].lower()
     if extension == ".csv":
         writer = lambda temporary_path: df.to_csv(temporary_path, index=False)
     elif extension == ".xlsx":
-        writer = lambda temporary_path: df.to_excel(temporary_path, index=False)
+        writer = lambda temporary_path: df.to_excel(
+            temporary_path,
+            index=False,
+            sheet_name=sheet_name,
+        )
     else:
         raise ValueError(f"Format file tidak didukung untuk penulisan atomik: {extension}")
     _write_atomically(path, writer)
@@ -619,7 +299,44 @@ def render_toggleable_dataframe(
             st.session_state[state_key] = not is_visible
             st.rerun()
     if st.session_state.get(state_key, default_visible):
-        st.dataframe(data, **dataframe_kwargs)
+        st.dataframe(paginate_dataframe(data, state_key), **dataframe_kwargs)
+
+
+def paginate_dataframe(data, state_key: str, page_size: int = 100):
+    if isinstance(data, pd.DataFrame):
+        dataframe = data
+        styler = None
+    elif isinstance(data, pd.io.formats.style.Styler):
+        dataframe = data.data
+        styler = copy.copy(data)
+    else:
+        return data
+
+    if len(dataframe) <= page_size:
+        return data
+
+    page_count = (len(dataframe) + page_size - 1) // page_size
+    page_key = f"{state_key}_page"
+    try:
+        current_page = int(st.session_state.get(page_key, 1))
+    except (TypeError, ValueError):
+        current_page = 1
+    st.session_state[page_key] = min(max(current_page, 1), page_count)
+
+    page = st.number_input(
+        "Halaman tabel",
+        min_value=1,
+        max_value=page_count,
+        step=1,
+        key=page_key,
+    )
+    start = (int(page) - 1) * page_size
+    end = min(start + page_size, len(dataframe))
+    st.caption(f"Menampilkan baris {start + 1}–{end} dari {len(dataframe)}.")
+    if styler is not None:
+        styler.data = dataframe.iloc[start:end]
+        return styler
+    return dataframe.iloc[start:end]
 
 
 def save_geo_tag_mode(mode: str) -> None:
@@ -656,17 +373,6 @@ def load_database():
 
 def save_database(df):
     write_dataframe_atomic(df, DB_FILE)
-
-
-@st.cache_resource(show_spinner=False)
-def _cached_sales_repository(db_path: str, mtime: int) -> SalesDataRepository:
-    df = load_database()
-    return SalesDataRepository(df)
-
-
-def get_sales_repository() -> SalesDataRepository:
-    """Mengembalikan instance SalesDataRepository terindeks yang otomatis refresh saat CSV berubah."""
-    return _cached_sales_repository(DB_FILE, _file_mtime(DB_FILE))
 
 def parse_uploaded_sales_file(uploaded_file) -> pd.DataFrame:
     file_name = (getattr(uploaded_file, "name", "") or "").lower()
@@ -789,7 +495,7 @@ def save_supervisi_database(df):
 
 
 def load_master_lokasi_excel():
-    path = MASTER_LOKASI_VALIDASI_FILE
+    path = MASTER_LOKASI_FILE
     if os.path.exists(path):
         try:
             df = _cached_read_excel(path, _file_mtime(path)).copy()
@@ -797,41 +503,34 @@ def load_master_lokasi_excel():
             st.error(f"Gagal membaca file Excel {path}: {exc}")
             return pd.DataFrame(columns=["Kota", "Kecamatan", "Nama Warkop / LKK", "Alamat Warkop / LKK"])
 
-        df.columns = [str(c).strip() for c in df.columns]
-
-        # Petakan nama kolom file validasi → kolom yang dipakai aplikasi
-        rename_map = {
-            "Kota": "Kota",
-            "KOTA": "Kota",
-            "SEKTOR": "Kecamatan",
-            "Sektor": "Kecamatan",
-            "Kecamatan": "Kecamatan",
-            "Nama LKK (Rapih)": "Nama Warkop / LKK",
-            "Nama LKK": "Nama Warkop / LKK",
-            "Nama Warkop / LKK": "Nama Warkop / LKK",
-            "Alamat LKK (Rapih)": "Alamat Warkop / LKK",
-            "Alamat LKK": "Alamat Warkop / LKK",
-            "Alamat Warkop / LKK": "Alamat Warkop / LKK",
-        }
-        df = df.rename(columns={k: v for k, v in rename_map.items() if k in df.columns})
+        df = normalize_location_master_columns(df)
 
         for col in ["Kota", "Kecamatan", "Nama Warkop / LKK", "Alamat Warkop / LKK"]:
             if col not in df.columns:
                 df[col] = ""
-            df[col] = df[col].astype(str).str.strip()
+            df[col] = df[col].fillna("").astype(str).str.strip()
 
-        # Buang baris kosong / placeholder "Lain - lain" jika tidak diinginkan
-        df = df[df["Nama Warkop / LKK"].ne("") & df["Kecamatan"].ne("")].copy()
+        valid_name = ~df["Nama Warkop / LKK"].str.casefold().isin(
+            {"", "nan", "none"}
+        )
+        valid_district = ~df["Kecamatan"].str.casefold().isin(
+            {"", "nan", "none"}
+        )
+        df = df[valid_name & valid_district].copy()
 
-        return df[["Kota", "Kecamatan", "Nama Warkop / LKK", "Alamat Warkop / LKK"]].reset_index(drop=True)
+        return df.reset_index(drop=True)
 
     st.error(f"File {path} tidak ditemukan di root project.")
     return pd.DataFrame(columns=["Kota", "Kecamatan", "Nama Warkop / LKK", "Alamat Warkop / LKK"])
-
+    
 
 def save_master_lokasi_excel(df_excel):
     try:
-        write_dataframe_atomic(df_excel, MASTER_LOKASI_FILE)
+        write_dataframe_atomic(
+            location_master_for_storage(df_excel),
+            MASTER_LOKASI_FILE,
+            sheet_name="Data LKK Rapih",
+        )
         return True
     except Exception as exc:
         st.error(f"Gagal menyimpan file Excel: {exc}")
@@ -843,9 +542,25 @@ def append_new_lkk_to_master(
     kecamatan: str,
     nama_warkop: str,
     alamat: str,
+    latitude: float,
+    longitude: float,
+    allow_duplicate: bool = False,
 ) -> bool:
-    """Tambahkan satu baris LKK baru ke Master WarkopLKK.xlsx.
-    Mengembalikan True jika berhasil, False jika duplikat atau gagal simpan."""
+    """Tambahkan satu baris LKK baru ke file master tervalidasi.
+    Duplikat persis hanya dapat ditambahkan setelah konfirmasi eksplisit."""
+    try:
+        latitude = float(latitude)
+        longitude = float(longitude)
+    except (TypeError, ValueError):
+        return False
+    if (
+        not math.isfinite(latitude)
+        or not math.isfinite(longitude)
+        or not -90 <= latitude <= 90
+        or not -180 <= longitude <= 180
+    ):
+        return False
+
     df_master = load_master_lokasi_excel()
     if df_master is None:
         df_master = pd.DataFrame(
@@ -856,6 +571,14 @@ def append_new_lkk_to_master(
     c_kec = next((c for c in df_master.columns if "kec" in str(c).lower() or "wilayah" in str(c).lower()), "Kecamatan")
     c_wrk = next((c for c in df_master.columns if "warkop" in str(c).lower() or "lkk" in str(c).lower() or "nama" in str(c).lower()), "Nama Warkop / LKK")
     c_alm = next((c for c in df_master.columns if "alamat" in str(c).lower() or "address" in str(c).lower()), "Alamat Warkop / LKK")
+    c_lat = next(
+        (c for c in df_master.columns if str(c).strip().casefold() == "latitude"),
+        "Latitude",
+    )
+    c_lon = next(
+        (c for c in df_master.columns if str(c).strip().casefold() == "longitude"),
+        "Longitude",
+    )
 
     kota_cf = str(kota or "").strip().casefold()
     kec_cf = str(kecamatan or "").strip().casefold()
@@ -868,7 +591,9 @@ def append_new_lkk_to_master(
         df_master[c_kec].astype(str).str.strip().str.casefold().eq(kec_cf)
         & df_master[c_wrk].astype(str).str.strip().str.casefold().eq(wrk_cf)
     )
-    if dup.any():
+    if c_kota in df_master.columns:
+        dup &= df_master[c_kota].astype(str).str.strip().str.casefold().eq(kota_cf)
+    if dup.any() and not allow_duplicate:
         return False
 
     new_row = {
@@ -876,9 +601,50 @@ def append_new_lkk_to_master(
         c_kec: str(kecamatan).strip(),
         c_wrk: str(nama_warkop).strip(),
         c_alm: str(alamat or "-").strip() or "-",
+        c_lat: latitude,
+        c_lon: longitude,
     }
     df_master = pd.concat([df_master, pd.DataFrame([new_row])], ignore_index=True)
     return save_master_lokasi_excel(df_master)
+
+
+def find_similar_lkk_master_names(
+    df_master: pd.DataFrame,
+    nama_warkop: str,
+    kota: str,
+    kecamatan: str,
+) -> list[tuple[str, float]]:
+    """Cari nama LKK di kota/kecamatan yang sama dengan kemiripan minimal 80%."""
+    if df_master is None or df_master.empty or not nama_warkop.strip():
+        return []
+
+    required_columns = {"Kota", "Kecamatan", "Nama Warkop / LKK"}
+    if not required_columns.issubset(df_master.columns):
+        return []
+
+    def normalize_name(value: object) -> str:
+        return re.sub(r"[^\w]+", " ", str(value).casefold()).strip()
+
+    proposed = normalize_name(nama_warkop)
+    same_area = df_master[
+        df_master["Kota"].astype(str).str.strip().str.casefold()
+        .eq(str(kota).strip().casefold())
+        & df_master["Kecamatan"].astype(str).str.strip().str.casefold()
+        .eq(str(kecamatan).strip().casefold())
+    ]
+
+    matches: dict[str, tuple[str, float]] = {}
+    for existing_name in same_area["Nama Warkop / LKK"].dropna().astype(str):
+        normalized_existing = normalize_name(existing_name)
+        if not normalized_existing:
+            continue
+        similarity = SequenceMatcher(
+            None, proposed, normalized_existing, autojunk=False
+        ).ratio()
+        if similarity >= 0.8:
+            matches[normalized_existing] = (existing_name.strip(), similarity)
+
+    return sorted(matches.values(), key=lambda match: match[1], reverse=True)
     
 @st.cache_data(show_spinner=False)
 def load_warkop_titik(path: str = WARKOP_GEOJSON_FILE, mtime: int = 0) -> pd.DataFrame:
@@ -1541,7 +1307,8 @@ def _parsed_schedule_date(value):
     return None if pd.isna(parsed) else parsed.date()
 
 
-def get_schedule_info_for_team(team_name, target_date=None):
+@st.cache_data(show_spinner=False)
+def _cached_schedule_info_for_team(team_name, reference_date, schedule_mtime: int):
     df_jadwal = load_jadwal_spg()
     if df_jadwal.empty:
         return False, "Tidak Ada Jadwal Team Tersebut Untuk Hari Ini", "Surabaya", [], pd.DataFrame()
@@ -1550,7 +1317,6 @@ def get_schedule_info_for_team(team_name, target_date=None):
     if not city_column or not district_column:
         return False, "Tidak Ada Jadwal Team Tersebut Untuk Hari Ini", "Surabaya", [], pd.DataFrame()
 
-    reference_date = target_date or (datetime.utcnow() + timedelta(hours=7)).date()
     date_column = _named_column(df_jadwal, "tanggal")
     team_column = _named_column(df_jadwal, "nama team", "nama tim", "team", "tim")
 
@@ -1604,6 +1370,15 @@ def get_schedule_info_for_team(team_name, target_date=None):
     cities = [row["Kota"] for row in matched_rows if row["Kota"]]
     city = cities[0] if cities else "Surabaya"
     return True, "", city, districts, pd.DataFrame(matched_rows)
+
+
+def get_schedule_info_for_team(team_name, target_date=None):
+    reference_date = target_date or (datetime.utcnow() + timedelta(hours=7)).date()
+    return _cached_schedule_info_for_team(
+        team_name,
+        reference_date,
+        _file_mtime(JADWAL_SPG_FILE),
+    )
 
 
 def get_schedule_team_names() -> list[str]:
@@ -1815,7 +1590,7 @@ def style_status_target(val):
 
 # Source: geo/loader.py
 @st.cache_data(ttl=3600, show_spinner=False)
-def _get_kecamatan_filepath_map() -> dict:
+def _get_kecamatan_filepath_map(index_mtime: int) -> dict:
     """Cache mapping kecamatan names to their GeoJSON files."""
     result = {}
     if os.path.exists(GEOJSON_INDEX_FILE):
@@ -1850,7 +1625,7 @@ def _resolve_kecamatan_filepath(nm_kecamatan: str) -> str | None:
     if not nm_kecamatan:
         return None
     target = str(nm_kecamatan).strip()
-    file_map = _get_kecamatan_filepath_map()
+    file_map = _get_kecamatan_filepath_map(_file_mtime(GEOJSON_INDEX_FILE))
     candidate = file_map.get(target.casefold())
     if candidate:
         if os.path.exists(candidate):
@@ -1884,6 +1659,8 @@ def load_kecamatan_gdf(nm_kecamatan: str, mtime: float = 0.0):
     if not data:
         return None
     try:
+        import geopandas as gpd
+
         gdf = gpd.GeoDataFrame.from_features(data)
         if gdf.crs is None:
             gdf.set_crs("EPSG:4326", inplace=True)
@@ -1893,28 +1670,81 @@ def load_kecamatan_gdf(nm_kecamatan: str, mtime: float = 0.0):
         return None
 
 
+def _build_map_tooltip_text(fields: list[tuple[str, object]]) -> str:
+    rows = []
+    for label, value in fields:
+        text = "" if value is None else str(value).strip()
+        if text.casefold() in {"", "nan", "none", "<na>"}:
+            text = "-"
+        rows.append(f"{label}: {text}")
+    return "\n".join(rows)
+
+
+MAP_POLYGON_SIMPLIFY_TOLERANCE_DEGREES = 0.00002
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
-def build_polygon_features(kecamatan_tuple: tuple) -> list:
+def build_polygon_features(
+    kecamatan_tuple: tuple,
+    source_signature: tuple = (),
+) -> list:
     """Build combined PyDeck features for the selected districts."""
+    from shapely.geometry import mapping, shape
+
     gresik_set = {name.casefold() for name in KECAMATAN_BY_KOTA["Gresik"]}
+    source_by_name = {
+        name: (filepath, mtime)
+        for name, filepath, mtime in source_signature
+    }
     features = []
     for kecamatan_name in kecamatan_tuple:
-        geojson = load_kecamatan_geojson(kecamatan_name)
-        if not geojson or not isinstance(geojson.get("features"), list):
-            continue
         is_gresik = kecamatan_name.strip().casefold() in gresik_set
         fill_color = [16, 185, 129, 35] if is_gresik else [30, 144, 255, 35]
         line_color = [5, 150, 105, 210] if is_gresik else [37, 99, 235, 210]
         city_label = "Gresik" if is_gresik else "Surabaya"
+        filepath, mtime = source_by_name.get(kecamatan_name, (None, 0))
+        if filepath is None:
+            filepath = _resolve_kecamatan_filepath(kecamatan_name)
+            mtime = _file_mtime(filepath) if filepath else 0
+        geojson = load_kecamatan_geojson(kecamatan_name, mtime)
+        if not geojson or not isinstance(geojson.get("features"), list):
+            continue
         for feature in geojson["features"]:
             properties = dict(feature.get("properties") or {})
             properties.setdefault("Kota_Wilayah", city_label)
             properties["fill_color"] = fill_color
             properties["line_color"] = line_color
+            tooltip_text = _build_map_tooltip_text(
+                [
+                    (
+                        "Sektor",
+                        properties.get("nm_kecamatan")
+                        or properties.get("Sektor")
+                        or properties.get("Kecamatan")
+                        or kecamatan_name,
+                    ),
+                    (
+                        "Kota",
+                        properties.get("Kota_Wilayah")
+                        or properties.get("kota_kab")
+                        or city_label,
+                    ),
+                ]
+            )
+            properties["Tooltip_Text"] = tooltip_text
+            geometry = feature.get("geometry")
+            if geometry:
+                geometry = mapping(
+                    shape(geometry).simplify(
+                        MAP_POLYGON_SIMPLIFY_TOLERANCE_DEGREES,
+                        preserve_topology=True,
+                    )
+                )
             features.append({
                 "type": "Feature",
                 "properties": properties,
-                "geometry": feature.get("geometry"),
+                "geometry": geometry,
+                "Tooltip_Text": tooltip_text,
             })
     return features
 
@@ -1935,7 +1765,9 @@ def load_master_wilayah(kota, kecamatan_list=None):
     )
     geodataframes = []
     for district in target_districts:
-        geodataframe = load_kecamatan_gdf(district)
+        filepath = _resolve_kecamatan_filepath(district)
+        mtime = _file_mtime(filepath) if filepath else 0
+        geodataframe = load_kecamatan_gdf(district, mtime)
         if geodataframe is not None and not geodataframe.empty:
             geodataframe_copy = geodataframe.copy()
             if "nm_kecamatan" not in geodataframe_copy.columns:
@@ -1943,73 +1775,66 @@ def load_master_wilayah(kota, kecamatan_list=None):
             geodataframes.append(geodataframe_copy)
     if not geodataframes:
         return None
+    import geopandas as gpd
+
     combined = pd.concat(geodataframes, ignore_index=True)
     return gpd.GeoDataFrame(combined, crs="EPSG:4326")
 
 
-def _check_city_polygon_uncached(lat: float, lon: float, kota: str) -> bool | None:
-    """Evaluasi langsung poligon wilayah kota/kabupaten untuk koordinat WGS84."""
-    city_geodata = load_master_wilayah(kota)
-    if city_geodata is None or city_geodata.empty:
-        return None
-
-    geometries = city_geodata.geometry.dropna()
-    if geometries.empty:
-        return None
-
-    city_boundary = geometries.unary_union
-    if city_boundary is None or city_boundary.is_empty:
-        return None
-    return bool(city_boundary.covers(Point(lon, lat)))
-
-
-def is_point_within_city(
-    kota_or_lat,
-    point_or_lon=None,
-    city_name: Optional[str] = None,
-    polygon_check_fn: Optional[Callable[[float, float, str], Optional[bool]]] = None,
-    cache: Optional[GeofenceCache] = None,
-    event_timestamp: Optional[float] = None,
-) -> bool | None:
-    """Check a GPS point against the combined district polygons for a city (with GeofenceCache).
-
-    Mendukung dua bentuk pemanggilan:
-    1. `is_point_within_city(kota, point)` (tanda tangan asli aplikasi Streamlit)
-    2. `is_point_within_city(lat, lon, city_name, polygon_check_fn=..., cache=..., event_timestamp=...)`
-    """
-    active_cache = cache if cache is not None else _DEFAULT_GEOFENCE_CACHE
-    check_fn = polygon_check_fn if polygon_check_fn is not None else _check_city_polygon_uncached
-
-    if city_name is not None:
-        is_valid, _ = active_cache.check(
-            raw_lat=kota_or_lat,
-            raw_lon=point_or_lon,
-            city_name=city_name,
-            polygon_check_fn=check_fn,
-            event_timestamp=event_timestamp,
-        )
-        return is_valid
-
-    kota = str(kota_or_lat or "").strip()
-    if not kota or point_or_lon is None:
-        return None
-
-    if isinstance(point_or_lon, Point):
-        raw_lat = point_or_lon.y
-        raw_lon = point_or_lon.x
-    elif isinstance(point_or_lon, (tuple, list)) and len(point_or_lon) >= 2:
-        raw_lat, raw_lon = point_or_lon[0], point_or_lon[1]
-    else:
-        return None
-
-    is_valid, _ = active_cache.check(
-        raw_lat=raw_lat,
-        raw_lon=raw_lon,
-        city_name=kota,
-        polygon_check_fn=check_fn,
-        event_timestamp=event_timestamp,
+def _city_geojson_signature(kota: str) -> tuple:
+    city = str(kota or "").strip().casefold()
+    districts = (
+        KECAMATAN_BY_KOTA["Surabaya"]
+        if city == "surabaya"
+        else KECAMATAN_BY_KOTA["Gresik"]
+        if city == "gresik"
+        else []
     )
-    return is_valid
+    signature = []
+    for district in districts:
+        filepath = _resolve_kecamatan_filepath(district)
+        signature.append(
+            (district, filepath or "", _file_mtime(filepath) if filepath else 0)
+        )
+    return tuple(signature)
+
+
+@st.cache_resource(ttl=3600, max_entries=4, show_spinner=False)
+def _cached_city_boundary(kota: str, geojson_signature: tuple):
+    from shapely.geometry import shape
+    from shapely.ops import unary_union
+
+    geometries = []
+    for district, _, mtime in geojson_signature:
+        geojson = load_kecamatan_geojson(district, mtime)
+        if not geojson or not isinstance(geojson.get("features"), list):
+            continue
+        for feature in geojson["features"]:
+            geometry = feature.get("geometry")
+            if isinstance(geometry, dict):
+                try:
+                    geometries.append(shape(geometry))
+                except (TypeError, ValueError) as exc:
+                    st.error(
+                        f"Gagal memproses geometri kecamatan '{district}': {exc}"
+                    )
+    if not geometries:
+        return None
+    boundary = unary_union(geometries)
+    return None if boundary is None or boundary.is_empty else boundary
+
+
+def is_point_within_city(kota, point) -> bool | None:
+    """Check a GPS point against the combined district polygons for a city."""
+    city_geodata_signature = _city_geojson_signature(kota)
+    if not city_geodata_signature:
+        return None
+    city_boundary = _cached_city_boundary(
+        str(kota or "").strip(), city_geodata_signature
+    )
+    if city_boundary is None:
+        return None
+    return bool(city_boundary.covers(point))
 
 
 def get_geo_districts(kota: str) -> list[str]:
@@ -2229,8 +2054,8 @@ def render_global_styles():
         .stApp {
             --ink: #17212f;
             --ink: light-dark(#17212f, #e7ebf1);
-            --muted: #687386;
-            --muted: color-mix(in srgb, var(--ink) 64%, transparent);
+            --muted: #4b5563;
+            --muted: light-dark(#4b5563, #aab4c2);
             --line: #e5e9f0;
             --line: light-dark(rgba(23, 33, 47, 0.14), rgba(231, 235, 241, 0.16));
             --canvas: #f4f6fa;
@@ -2594,6 +2419,22 @@ def render_global_styles():
         [data-testid="stSidebar"] {
             border-right: 1px solid rgba(255, 255, 255, 0.08);
             background: linear-gradient(180deg, #17212f 0%, #101722 100%);
+        }
+        [data-testid="stSidebar"] [data-testid="stExpander"] {
+            border-color: rgba(255, 255, 255, 0.12) !important;
+            background: #17212f !important;
+            color: #e7ebf1 !important;
+        }
+        [data-testid="stSidebar"] [data-testid="stExpander"] summary {
+            background: #b42318 !important;
+            border-radius: 12px !important;
+            color: #ffffff !important;
+        }
+        [data-testid="stSidebar"] [data-testid="stExpander"] summary * {
+            color: #ffffff !important;
+        }
+        [data-testid="stSidebar"] [data-testid="stExpander"] summary:hover {
+            background: #912018 !important;
         }
         [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
         [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h3,
@@ -3090,6 +2931,82 @@ def _get_brand_filter_options(sales: pd.DataFrame) -> list[str]:
     return sorted(unique_brands.values(), key=str.casefold)
 
 
+def _render_sales_grouped_bar_chart(
+    sales: pd.DataFrame,
+    category_column: str,
+    category_label: str,
+    category_order: list[str] | None = None,
+    date_category: bool = False,
+) -> None:
+    import altair as alt
+
+    chart_sales = sales[
+        [category_column, "Brand_Rokok", "Jumlah_Bungkus"]
+    ].copy()
+    if date_category:
+        chart_sales["_Chart_Category"] = chart_sales[category_column].map(
+            lambda value: value.strftime("%d-%m-%Y")
+        )
+        category_order = (
+            chart_sales[[category_column]]
+            .drop_duplicates()
+            .sort_values(category_column)[category_column]
+            .map(lambda value: value.strftime("%d-%m-%Y"))
+            .tolist()
+        )
+    else:
+        chart_sales["_Chart_Category"] = (
+            chart_sales[category_column].fillna("").astype(str).str.strip()
+        )
+
+    chart_sales["Brand_Rokok"] = (
+        chart_sales["Brand_Rokok"].fillna("").astype(str).str.strip()
+    )
+    missing_brand = chart_sales["Brand_Rokok"].str.casefold().isin(
+        {"", "-", "nan", "none"}
+    )
+    chart_sales.loc[missing_brand, "Brand_Rokok"] = "(Tidak Diisi)"
+    chart_sales["Jumlah_Bungkus"] = pd.to_numeric(
+        chart_sales["Jumlah_Bungkus"], errors="coerce"
+    ).fillna(0)
+    chart = (
+        chart_sales.groupby(
+            ["_Chart_Category", "Brand_Rokok"],
+            as_index=False,
+            dropna=False,
+        )["Jumlah_Bungkus"]
+        .sum()
+    )
+    if category_order is None:
+        category_order = sorted(chart["_Chart_Category"].unique())
+    brand_order = sorted(chart["Brand_Rokok"].unique(), key=str.casefold)
+    sales_chart = (
+        alt.Chart(chart)
+        .mark_bar()
+        .encode(
+            x=alt.X(
+                "_Chart_Category:N",
+                title=category_label,
+                sort=category_order,
+                axis=alt.Axis(labelAngle=-45),
+            ),
+            xOffset=alt.XOffset("Brand_Rokok:N", sort=brand_order),
+            y=alt.Y("Jumlah_Bungkus:Q", title="Jumlah Bungkus"),
+            color=alt.Color("Brand_Rokok:N", title="Merek", sort=brand_order),
+            tooltip=[
+                alt.Tooltip("_Chart_Category:N", title=category_label),
+                alt.Tooltip("Brand_Rokok:N", title="Merek"),
+                alt.Tooltip(
+                    "Jumlah_Bungkus:Q",
+                    title="Jumlah Bungkus",
+                    format=",",
+                ),
+            ],
+        )
+    )
+    st.altair_chart(sales_chart, use_container_width=True)
+
+
 def _get_spg_filter_options(
     sales: pd.DataFrame,
     scheduled_days: pd.DataFrame,
@@ -3140,62 +3057,9 @@ def _render_spg_name_filter(
     }
 
 
-def _render_admin_menu_card(label: str, view: str, key: str) -> None:
-    if st.button(label, key=key, use_container_width=True, type="secondary"):
-        _open_admin_view(view)
-
-
 def render_admin_dashboard():
     st.markdown("## Dashboard")
-    st.caption("Ringkasan aktivitas dan akses cepat pengelolaan lapangan.")
-
-    with st.container(border=True):
-        st.markdown("### Operasional")
-        operational_columns = st.columns(2)
-        with operational_columns[0]:
-            _render_admin_menu_card(
-                "📅  Jadwal & Shift\nEntry dan monitoring jadwal SPG",
-                "Master_Jadwal_Excel",
-                "admin_card_schedule",
-            )
-            _render_admin_menu_card(
-                "🧾  Laporan\nEdit dan hapus laporan masuk",
-                "Master_Laporan",
-                "admin_card_records",
-            )
-        with operational_columns[1]:
-            _render_admin_menu_card(
-                "📤  Upload Penjualan\nImport file .xlsx & .csv",
-                "Upload_Penjualan",
-                "admin_card_upload_sales",
-            )
-            if st.button(
-                "🔒  Keluar Admin",
-                key="admin_card_logout",
-                use_container_width=True,
-                type="secondary",
-            ):
-                st.session_state["admin_logged_in"] = False
-                st.session_state["admin_view"] = "Dashboard"
-                st.rerun()
-
-    with st.container(border=True):
-        st.markdown("### Master Data")
-        master_items = [
-            ("🔑  PIN & Hak Akses User", "Master_Akses", "admin_card_access"),
-            ("📍  Pengaturan Geotag", "Pengaturan_Geotag", "admin_card_geotag"),
-            ("🏷️  Nama Team", "Master_Nama_Team", "admin_card_team_names"),
-            ("👥  Team & Alokasi Brand", "Master_Team", "admin_card_team_brands"),
-            ("👩‍💼  Nama SPG", "Master_SPG", "admin_card_spgs"),
-            ("🚬  Merek Rokok & Target", "Master_Brand", "admin_card_brands"),
-            ("💰  Harga Rokok Konsumen", "Master_Harga", "admin_card_prices"),
-            ("🚗  Plat Kendaraan", "Master_Plat", "admin_card_vehicles"),
-            ("📍  Lokasi Warkop", "Master_Lokasi", "admin_card_locations"),
-        ]
-        master_columns = st.columns(2)
-        for index, (label, view, key) in enumerate(master_items):
-            with master_columns[index % 2]:
-                _render_admin_menu_card(label, view, key)
+    st.caption("Ringkasan penjualan dan aktivitas lapangan. Gunakan navigasi di sidebar untuk pengelolaan data.")
 
     with st.container(border=True):
         st.markdown("### Filter Tanggal Dashboard")
@@ -3206,7 +3070,7 @@ def render_admin_dashboard():
         today = (datetime.utcnow() + timedelta(hours=7)).date()
         st.session_state.setdefault("admin_sales_start", today)
         st.session_state.setdefault("admin_sales_end", today)
-        sales = load_database()
+        sales = load_admin_dashboard_sales()
         dashboard_start_date, dashboard_end_date, dashboard_brands = (
             _render_admin_date_range_filter(
                 "admin_sales",
@@ -3221,22 +3085,14 @@ def render_admin_dashboard():
         if sales.empty or "Waktu" not in sales.columns:
             st.info("Belum ada data penjualan pada rentang tanggal ini.")
         else:
-            sales["Tanggal_Grafik"] = pd.to_datetime(
-                sales["Waktu"], errors="coerce"
-            ).dt.date
-            sales["Jumlah_Bungkus"] = pd.to_numeric(
-                sales["Jumlah_Bungkus"], errors="coerce"
-            ).fillna(0)
             sales = sales[
-                sales["Tanggal_Grafik"].between(
+                sales["Tanggal_Date"].between(
                     dashboard_start_date, dashboard_end_date
                 )
-            ]
-            if dashboard_brand_keys and "Brand_Rokok" in sales.columns:
+            ].copy()
+            if dashboard_brand_keys and "_Brand_Rokok_Key" in sales.columns:
                 sales = sales[
-                    sales["Brand_Rokok"]
-                    .fillna("")
-                    .apply(normalize_brand_key)
+                    sales["_Brand_Rokok_Key"]
                     .isin(dashboard_brand_keys)
                 ]
             if sales.empty:
@@ -3245,98 +3101,35 @@ def render_admin_dashboard():
                     "yang dipilih."
                 )
             else:
-                chart = (
-                    sales.groupby(
-                        ["Tanggal_Grafik", "Brand_Rokok"],
-                        as_index=False,
-                    )["Jumlah_Bungkus"]
-                    .sum()
-                    .sort_values("Tanggal_Grafik")
-                )
-                st.bar_chart(
-                    chart,
-                    x="Tanggal_Grafik",
-                    y="Jumlah_Bungkus",
-                    color="Brand_Rokok",
-                    use_container_width=True,
+                _render_sales_grouped_bar_chart(
+                    sales,
+                    category_column="Tanggal_Date",
+                    category_label="Tanggal",
+                    date_category=True,
                 )
 
-    with st.container(border=True):
-        st.markdown("### Analitik & Evaluasi")
-        analytics_columns = st.columns(2)
-        analytics_items = [
-            ("📊  Demografi & Wilayah", "Analitik", "admin_card_analytics"),
-            ("📍  Peta Rute", "Peta_Rute", "admin_card_map"),
-            ("🧪  Evaluasi\nCompliance & Integrity", "Evaluasi", "admin_card_eval"),
-            ("📊  Evaluasi Lanjutan\nProductivity · Target · Brand", "Evaluasi_Lanjutan", "admin_card_eval_adv"),
-        ]
-        for idx, (label, view, key) in enumerate(analytics_items):
-            with analytics_columns[idx % 2]:
-                _render_admin_menu_card(label, view, key)
-            
-    st.markdown("---")
-    st.markdown("#### ☁️ Backup & Load Data")
-    render_google_sheet_backup_controls()
-
-    
-    st.markdown("---")
-    st.markdown("#### 📥 Unduh Data Utama")
-    st.caption(
-        "Unduhan ini hanya tersedia dari Dashboard Admin. File Excel berisi 2 sheet: "
-        "**Rekap Laporan SPG** dan **Rekap Kontak Supervisi**."
-    )
-
-    @st.cache_data(show_spinner="Menyiapkan file Excel...")
-    def _build_rekap_excel_bytes(laporan_signature: str, supervisi_signature: str) -> bytes:
-        """Bangun 1 file Excel dengan 2 sheet. Cache by signature agar tidak rebuild tiap klik."""
-        df_lap = load_database()
-        df_sup = load_supervisi_database()
-
-        if df_lap is None or df_lap.empty:
-            df_lap = pd.DataFrame(columns=EXPECTED_COLUMNS)
-        if df_sup is None or df_sup.empty:
-            df_sup = pd.DataFrame(columns=EXPECTED_SUPERVISI_COLUMNS)
-
-        buffer = BytesIO()
-        with pd.ExcelWriter(buffer, engine="xlsxwriter") as writer:
-            df_lap.to_excel(writer, sheet_name="Rekap_Laporan_SPG", index=False)
-            df_sup.to_excel(writer, sheet_name="Rekap_Kontak_Supervisi", index=False)
-        return buffer.getvalue()
-
-    # Signature untuk cache key (berubah saat file berubah)
-    _lap_mtime = _file_mtime(DB_FILE)
-    _sup_mtime = _file_mtime(DB_SUPERVISI_KONTAK_FILE)
-    _lap_sig = f"{_lap_mtime}_{len(load_database())}"
-    _sup_sig = f"{_sup_mtime}_{len(load_supervisi_database())}"
-
-    st.download_button(
-        "⬇️ Download Semua Rekap (Excel, 2 Sheet)",
-        data=_build_rekap_excel_bytes(_lap_sig, _sup_sig),
-        file_name="rekap_semua_data.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        use_container_width=True,
-        key="download_rekap_all_excel_admin",
-    )
+    if not st.toggle(
+        "Tampilkan ringkasan dan rincian penjualan",
+        value=False,
+        key="admin_dashboard_show_sales_details",
+    ):
+        return
 
     st.markdown("---")
     st.markdown("#### 🌐 Ringkasan Cepat Data Masuk (All User)")
 
-    df_all_users = load_database()
+    df_all_users = load_admin_dashboard_sales()
     df_all_supervisi = load_supervisi_database()
 
     if not df_all_users.empty:
-        df_all_users["Waktu_Dt"] = pd.to_datetime(df_all_users["Waktu"], errors="coerce")
-        df_all_users["Tanggal_Date"] = df_all_users["Waktu_Dt"].dt.date
         df_all_users = df_all_users[
             df_all_users["Tanggal_Date"].between(
                 dashboard_start_date, dashboard_end_date
             )
         ].copy()
-        if dashboard_brand_keys and "Brand_Rokok" in df_all_users.columns:
+        if dashboard_brand_keys and "_Brand_Rokok_Key" in df_all_users.columns:
             df_all_users = df_all_users[
-                df_all_users["Brand_Rokok"]
-                .fillna("")
-                .apply(normalize_brand_key)
+                df_all_users["_Brand_Rokok_Key"]
                 .isin(dashboard_brand_keys)
             ].copy()
         if df_all_users.empty:
@@ -3344,9 +3137,7 @@ def render_admin_dashboard():
                 "Tidak ada data penjualan pada rentang tanggal dan brand yang dipilih."
             )
             return
-        df_all_users["Tanggal"] = df_all_users["Waktu_Dt"].dt.strftime("%d-%m-%Y")
-        df_all_users = add_custom_week_columns(df_all_users, "Waktu_Dt")
-        df_all_users["Jumlah_Bungkus"] = pd.to_numeric(df_all_users["Jumlah_Bungkus"], errors="coerce").fillna(0)
+        df_all_users = df_all_users.drop(columns=["_Brand_Rokok_Key"], errors="ignore")
 
         total_packs_range = int(df_all_users["Jumlah_Bungkus"].sum())
         total_consumers_range = len(df_all_users)
@@ -3764,10 +3555,24 @@ def render_admin_locations():
 
     with tab_wrk_excel:
         st.markdown("#### Unduh dan unggah daftar warkop & status kunjungan melalui Excel")
-        st.caption("Download data warkop beserta kolom `Status Kunjungan` (`Wajib Kunjung` / `Opsional`), edit di Excel, lalu unggah kembali.")
+        st.caption("Download seluruh data master warkop, termasuk koordinat tervalidasi, beserta kolom `Status Kunjungan`; edit di Excel lalu unggah kembali.")
+        df_warkop_export = df_lokasi_excel.copy()
+        df_warkop_export["Status Kunjungan"] = [
+            get_warkop_visit_status(
+                row["Kota"],
+                row["Kecamatan"],
+                row["Nama Warkop / LKK"],
+                status_map_current,
+            )
+            for _, row in df_warkop_export.iterrows()
+        ]
         wrk_export_buf = BytesIO()
         with pd.ExcelWriter(wrk_export_buf, engine="openpyxl") as writer:
-            df_warkop_view.to_excel(writer, index=False, sheet_name="Master Warkop")
+            df_warkop_export.to_excel(
+                writer,
+                index=False,
+                sheet_name="Data LKK Rapih",
+            )
 
         st.download_button(
             "⬇️ Download Master Warkop & Status Kunjungan (.xlsx)",
@@ -3785,8 +3590,9 @@ def render_admin_locations():
         )
         if uploaded_wrk_file is not None:
             try:
-                df_up_wrk = pd.read_excel(uploaded_wrk_file)
-                df_up_wrk.columns = [str(c).strip() for c in df_up_wrk.columns]
+                df_up_wrk = normalize_location_master_columns(
+                    pd.read_excel(uploaded_wrk_file)
+                )
                 st.dataframe(df_up_wrk.head(20), use_container_width=True, hide_index=True)
                 if st.button("Ganti Master Warkop dengan File Excel Ini", type="primary", key="btn_confirm_up_wrk"):
                     c_k = next((c for c in df_up_wrk.columns if "kota" in c.lower()), None) or "Kota"
@@ -3795,8 +3601,10 @@ def render_admin_locations():
                     c_a = next((c for c in df_up_wrk.columns if "alamat" in c.lower() or "address" in c.lower()), None) or "Alamat Warkop / LKK"
                     c_s = next((c for c in df_up_wrk.columns if "status" in c.lower() or "wajib" in c.lower()), None)
 
-                    base_cols = [c for c in [c_k, c_kc, c_w, c_a] if c in df_up_wrk.columns]
-                    df_to_save_wrk = df_up_wrk[base_cols].copy()
+                    df_to_save_wrk = df_up_wrk.drop(
+                        columns=[c_s] if c_s else [],
+                        errors="ignore",
+                    )
                     new_status_map = {}
                     for _, r in df_up_wrk.iterrows():
                         k_val = str(r.get(c_k, "Surabaya")).strip()
@@ -3826,7 +3634,7 @@ def render_admin_login():
         """
         <div class="login-header">
             <div style="font-size: 2.2rem; margin-bottom: 4px;">🔐</div>
-            <span class="login-kicker">Ayu AGENCY · CONTROL CENTER</span>
+            <span class="login-kicker">AYU AGENCY · CONTROL CENTER</span>
             <h1>PORTAL ADMIN &amp; SUPERVISOR</h1>
             <p>Kelola data master dan pantau operasional lapangan dari satu tempat.</p>
         </div>
@@ -3848,10 +3656,12 @@ def render_admin_login():
 
 # Source: pages/admin/map.py
 def render_admin_map():
+    import pydeck as pdk
+
     st.markdown("## 🗺️ Visualisasi Peta Rute & Poligon Kecamatan")
     st.caption("Pantau urutan kunjungan, jam, rute perjalanan, dan batas wilayah poligon kecamatan berdasarkan filter Team SPG, Nama SPG, dan Tanggal.")
 
-    df_peta_all = load_database()
+    df_peta_all = load_admin_dashboard_sales()
     layers_list = []
     view_state = None
 
@@ -3860,10 +3670,18 @@ def render_admin_map():
     # ============================================================
     if not df_peta_all.empty and "Latitude" in df_peta_all.columns and "Longitude" in df_peta_all.columns:
         df_peta_all = df_peta_all.copy()
-        df_peta_all["Latitude"] = pd.to_numeric(df_peta_all["Latitude"], errors="coerce")
-        df_peta_all["Longitude"] = pd.to_numeric(df_peta_all["Longitude"], errors="coerce")
-        df_peta_all["Waktu_Dt"] = pd.to_datetime(df_peta_all["Waktu"], errors="coerce")
-        df_peta_all["Tanggal"] = df_peta_all["Waktu_Dt"].dt.strftime("%d-%m-%Y")
+        if "_Latitude_Num" in df_peta_all.columns:
+            df_peta_all["Latitude"] = df_peta_all["_Latitude_Num"]
+        else:
+            df_peta_all["Latitude"] = pd.to_numeric(
+                df_peta_all["Latitude"], errors="coerce"
+            )
+        if "_Longitude_Num" in df_peta_all.columns:
+            df_peta_all["Longitude"] = df_peta_all["_Longitude_Num"]
+        else:
+            df_peta_all["Longitude"] = pd.to_numeric(
+                df_peta_all["Longitude"], errors="coerce"
+            )
         df_peta_all = df_peta_all.dropna(subset=["Latitude", "Longitude"])
 
         col_p1, col_p2, col_p3 = st.columns(3)
@@ -4006,7 +3824,19 @@ def render_admin_map():
     # ============================================================
     # LAYER POLIGON
     # ============================================================
-    features_gabungan = build_polygon_features(tuple(kecamatan_peta_terpilih))
+    polygon_kecamatan = tuple(kecamatan_peta_terpilih)
+    polygon_signature = tuple(
+        (
+            name,
+            (filepath := _resolve_kecamatan_filepath(name)),
+            _file_mtime(filepath) if filepath else 0,
+        )
+        for name in polygon_kecamatan
+    )
+    features_gabungan = build_polygon_features(
+        polygon_kecamatan,
+        polygon_signature,
+    )
     if features_gabungan:
         layers_list.append(
             pdk.Layer(
@@ -4050,6 +3880,17 @@ def render_admin_map():
 
     if not df_warkop_titik.empty:
         st.caption(f"⚪ Menampilkan {len(df_warkop_titik)} titik warkop sesuai polygon sektor / kecamatan.")
+        df_warkop_titik = df_warkop_titik.copy()
+        df_warkop_titik["Tooltip_Text"] = df_warkop_titik.apply(
+            lambda row: _build_map_tooltip_text(
+                [
+                    ("Nama Warkop/LKK", row["Nama"]),
+                    ("Alamat", row["Alamat"]),
+                    ("Kecamatan/Sektor", row["Sektor"]),
+                ]
+            ),
+            axis=1,
+        )
     else:
         st.caption("ℹ️ Tidak ada titik warkop yang bisa ditampilkan (cek file Excel / filter kecamatan).")
 
@@ -4078,6 +3919,32 @@ def render_admin_map():
         df_filtered_map["Koordinat_Str"] = _lat_str + ", " + _lon_str
         df_filtered_map["Link_Google_Maps"] = (
             "https://www.google.com/maps/search/?api=1&query=" + _lat_str + "," + _lon_str
+        )
+        df_filtered_map["Tooltip_Text"] = df_filtered_map.apply(
+            lambda row: _build_map_tooltip_text(
+                [
+                    (
+                        "Kunjungan Ke",
+                        f"#{row['Urutan']} (Jam: {row['Jam_Label']})",
+                    ),
+                    ("Warkop/LKK", row.get("Warkop_LKK")),
+                    (
+                        "Wilayah",
+                        f"{row.get('Kota_Kab', '-')} / {row.get('Kecamatan', '-')}",
+                    ),
+                    ("Team", row.get("Promotor")),
+                    ("SPG", row.get("Nama_SPG")),
+                    ("Plat", row.get("Plat_Mobil")),
+                    (
+                        "Brand & Penjualan",
+                        f"{row.get('Brand_Rokok', '-')} "
+                        f"({row.get('Jumlah_Bungkus', '-')} bks)",
+                    ),
+                    ("Koordinat", row.get("Koordinat_Str")),
+                    ("Waktu", row.get("Waktu")),
+                ]
+            ),
+            axis=1,
         )
 
         point_palette_rgba = [
@@ -4292,58 +4159,24 @@ def render_admin_map():
         ]
         layers_gabungan = layers_list
 
-        tooltip_kunjungan = {
-            "html": (
-                "<b>Kunjungan Ke:</b> #{Urutan} (Jam: {Jam_Label})<br/>"
-                "<b>Warkop / LKK:</b> {Warkop_LKK}<br/>"
-                "<b>Wilayah / Kecamatan:</b> {Kota_Kab} / {Kecamatan}<br/>"
-                "<b>Team & SPG:</b> {Promotor} ({Nama_SPG})<br/>"
-                "<b>Plat Mobil:</b> {Plat_Mobil}<br/>"
-                "<b>Brand:</b> {Brand_Rokok} ({Jumlah_Bungkus} bks)<br/>"
-                "<b>Koordinat:</b> {Koordinat_Str}<br/>"
-                "<b>Waktu Lengkap:</b> {Waktu}"
-            ),
-            "style": {"backgroundColor": "#0F172A", "color": "white"},
-        }
-        ada_kota = not df_warkop_titik.empty and "Kota" in df_warkop_titik.columns
-        tooltip_warkop = {
-            "html": (
-                "<b>Nama:</b> {Nama}<br/>"
-                "<b>Alamat:</b> {Alamat}<br/>"
-                "<b>Sektor:</b> {Sektor}<br/>"
-                + ("<b>Kota:</b> {Kota}<br/>" if ada_kota else "")
-            ),
-            "style": {"backgroundColor": "#0F172A", "color": "white"},
-        }
-        # Tooltip gabungan: memuat semua field, baris kosong diabaikan PyDeck
-        tooltip_gabungan = {
-            "html": (
-                "<b>Nama:</b> {Nama}<br/>"
-                "<b>Alamat:</b> {Alamat}<br/>"
-                "<b>Sektor:</b> {Sektor}<br/>"
-                + ("<b>Kota:</b> {Kota}<br/>" if ada_kota else "")
-                + "<hr style='margin:4px 0;border:none;border-top:1px solid #334155;'/>"
-                "<b>Kunjungan Ke:</b> #{Urutan} (Jam: {Jam_Label})<br/>"
-                "<b>Warkop / LKK:</b> {Warkop_LKK}<br/>"
-                "<b>Wilayah / Kecamatan:</b> {Kota_Kab} / {Kecamatan}<br/>"
-                "<b>Team & SPG:</b> {Promotor} ({Nama_SPG})<br/>"
-                "<b>Plat Mobil:</b> {Plat_Mobil}<br/>"
-                "<b>Brand:</b> {Brand_Rokok} ({Jumlah_Bungkus} bks)<br/>"
-                "<b>Koordinat:</b> {Koordinat_Str}<br/>"
-                "<b>Waktu Lengkap:</b> {Waktu}"
-            ),
-            "style": {"backgroundColor": "#0F172A", "color": "white"},
+        deck_tooltip = {
+            "text": "{Tooltip_Text}",
+            "style": {
+                "backgroundColor": "#0F172A",
+                "color": "white",
+                "whiteSpace": "pre-line",
+                "maxWidth": "340px",
+                "lineHeight": "1.45",
+                "padding": "10px 12px",
+            },
         }
 
         if mode_tampilan == "Kunjungan SPG":
             deck_layers = layers_kunjungan
-            deck_tooltip = tooltip_kunjungan
         elif mode_tampilan == "Titik Warkop":
             deck_layers = layers_warkop
-            deck_tooltip = tooltip_warkop
         else:
             deck_layers = layers_gabungan
-            deck_tooltip = tooltip_gabungan
 
         if deck_layers:
             deck_map = pdk.Deck(
@@ -4517,13 +4350,17 @@ def _render_record_manager(title, key, load_records, save_records, label_columns
         return
 
     st.caption(f"{len(filtered_records)} data ditemukan. Pilih satu data untuk diedit atau dihapus.")
+    paged_records = paginate_dataframe(filtered_records, f"{key}_records")
+    selection_key = f"{key}_selected"
+    if st.session_state.get(selection_key) not in paged_records.index:
+        st.session_state.pop(selection_key, None)
     selected_index = st.selectbox(
         "Pilih data",
-        options=filtered_records.index.tolist(),
+        options=paged_records.index.tolist(),
         format_func=lambda index: _record_label(records, index, label_columns),
-        key=f"{key}_selected",
+        key=selection_key,
     )
-    st.dataframe(filtered_records, use_container_width=True, hide_index=True)
+    st.dataframe(paged_records, use_container_width=True, hide_index=True)
 
     pending_key = f"{key}_pending_delete"
     selected_row = records.loc[selected_index]
@@ -4674,9 +4511,16 @@ def _get_spg_schedule_data():
             )
             for brand in brand_names:
                 brand_key = normalize_brand_key(brand)
-                target_key = (spg_key, work_date, brand_key)
-                if target_key in shift_targets:
-                    continue
+                target_group = get_brand_target_rule(brand).get("group")
+                if target_group == "Black_Siro_Kuro":
+                    target_group = "Black_Matcha"
+                target_key = (
+                    spg_key,
+                    work_date,
+                    f"GRP::{target_group}"
+                    if target_group
+                    else f"BRD::{brand_key}",
+                )
                 try:
                     target_spg = max(
                         0,
@@ -4686,7 +4530,10 @@ def _get_spg_schedule_data():
                     )
                 except (TypeError, ValueError):
                     target_spg = 0
-                shift_targets[target_key] = target_spg
+                shift_targets[target_key] = max(
+                    shift_targets.get(target_key, 0),
+                    target_spg,
+                )
 
     shift_day_columns = [
         "SPG_Key",
@@ -4697,7 +4544,7 @@ def _get_spg_schedule_data():
     target_columns = ["SPG_Key", "Tanggal", "Target_SPG"]
     if not shift_days:
         scheduled_days = pd.DataFrame(
-            columns=[*shift_day_columns, "Target_SPG", "Target_Per_Brand"]
+            columns=[*shift_day_columns, "Target_SPG", "Target_Per_Group"]
         )
         weekly_shifts = pd.DataFrame(
             columns=["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]
@@ -4709,16 +4556,16 @@ def _get_spg_schedule_data():
         {
             "SPG_Key": spg_key,
             "Tanggal": work_date,
-            "Brand_Key": brand_key,
+            "Target_Group_Key": target_group_key,
             "Target_SPG": target,
         }
-        for (spg_key, work_date, brand_key), target in shift_targets.items()
+        for (spg_key, work_date, target_group_key), target in shift_targets.items()
     ]
     target_by_day = pd.DataFrame(target_rows, columns=target_columns)
-    target_per_brand = {}
+    target_per_group = {}
     for row in target_rows:
         day_key = (row["SPG_Key"], row["Tanggal"])
-        target_per_brand.setdefault(day_key, {})[row["Brand_Key"]] = row[
+        target_per_group.setdefault(day_key, {})[row["Target_Group_Key"]] = row[
             "Target_SPG"
         ]
     if not target_by_day.empty:
@@ -4733,8 +4580,8 @@ def _get_spg_schedule_data():
     else:
         scheduled_days["Target_SPG"] = 0
     scheduled_days["Target_SPG"] = scheduled_days["Target_SPG"].fillna(0)
-    scheduled_days["Target_Per_Brand"] = [
-        target_per_brand.get((row["SPG_Key"], row["Tanggal"]), {})
+    scheduled_days["Target_Per_Group"] = [
+        target_per_group.get((row["SPG_Key"], row["Tanggal"]), {})
         for _, row in scheduled_days.iterrows()
     ]
 
@@ -4773,8 +4620,45 @@ def _build_spg_date_range_leaderboard(
             return pd.DataFrame(), pd.DataFrame(
                 columns=["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]
             )
+
+    period_sales = sales[sales["Tanggal"].between(start_date, end_date)].copy()
+    if selected_spg_keys is not None:
+        period_sales = period_sales[
+            period_sales["SPG_Key"].isin(selected_spg_keys)
+        ]
+    scheduled_shift_days = selected_days[["SPG_Key", "Tanggal"]].drop_duplicates()
+    period_sales = period_sales.merge(
+        scheduled_shift_days,
+        on=["SPG_Key", "Tanggal"],
+        how="inner",
+    )
+    today = (datetime.utcnow() + timedelta(hours=7)).date()
+    recorded_today_shifts = period_sales.loc[
+        period_sales["Tanggal"] == today,
+        ["SPG_Key", "Tanggal"],
+    ]
+    completed_shift_keys = pd.concat(
+        [
+            selected_days.loc[
+                selected_days["Tanggal"] < today,
+                ["SPG_Key", "Tanggal"],
+            ],
+            recorded_today_shifts,
+        ],
+        ignore_index=True,
+    ).drop_duplicates()
+    completed_days = selected_days.merge(
+        completed_shift_keys,
+        on=["SPG_Key", "Tanggal"],
+        how="inner",
+    )
+    if completed_days.empty:
+        return pd.DataFrame(), pd.DataFrame(
+            columns=["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]
+        )
+
     weekly_shifts = (
-        selected_days.groupby(["Minggu_Akhir", "SPG_Key"], as_index=False)
+        completed_days.groupby(["Minggu_Akhir", "SPG_Key"], as_index=False)
         .agg(
             Nama_SPG=("Nama_SPG", "first"),
             Jumlah_Shift=("Tanggal", "nunique"),
@@ -4787,20 +4671,20 @@ def _build_spg_date_range_leaderboard(
             Minggu_Berjadwal=("Minggu_Akhir", "nunique"),
         )
     )
-    scheduled_days_count = selected_days.groupby("SPG_Key", as_index=False).agg(
+    scheduled_days_count = completed_days.groupby("SPG_Key", as_index=False).agg(
         Hari_Berjadwal=("Tanggal", "nunique")
     )
     scheduled_weeks = scheduled_weeks.merge(
         scheduled_days_count, on="SPG_Key", how="left"
     )
-    scheduled_targets = selected_days.groupby("SPG_Key", as_index=False).agg(
+    scheduled_targets = completed_days.groupby("SPG_Key", as_index=False).agg(
         Target_SPG=("Target_SPG", "sum")
     )
-    period_sales = sales[sales["Tanggal"].between(start_date, end_date)].copy()
-    if selected_spg_keys is not None:
-        period_sales = period_sales[
-            period_sales["SPG_Key"].isin(selected_spg_keys)
-        ]
+    period_sales = period_sales.merge(
+        completed_shift_keys,
+        on=["SPG_Key", "Tanggal"],
+        how="inner",
+    )
     sales_totals = (
         period_sales.groupby("SPG_Key", as_index=False)
         .agg(
@@ -4813,85 +4697,7 @@ def _build_spg_date_range_leaderboard(
         scheduled_weeks.merge(scheduled_targets, on="SPG_Key", how="left")
         .merge(sales_totals, on="SPG_Key", how="left")
     )
-    if "Brand_Rokok" in period_sales.columns and "Target_Per_Brand" in selected_days:
-        target_rows = []
-        for _, scheduled_day in selected_days.iterrows():
-            targets = scheduled_day["Target_Per_Brand"]
-            if not isinstance(targets, dict):
-                continue
-            target_rows.extend(
-                {
-                    "SPG_Key": scheduled_day["SPG_Key"],
-                    "Brand_Key": brand_key,
-                    "Target_SPG": target,
-                }
-                for brand_key, target in targets.items()
-            )
-        target_by_spg_brand = pd.DataFrame(
-            target_rows,
-            columns=["SPG_Key", "Brand_Key", "Target_SPG"],
-        )
-        period_sales["Brand_Key"] = (
-            period_sales["Brand_Rokok"]
-            .fillna("")
-            .apply(normalize_brand_key)
-        )
-        bundles_by_spg_brand = (
-            period_sales.groupby(
-                ["SPG_Key", "Brand_Key"], as_index=False
-            )["Jumlah_Bungkus"]
-            .sum()
-            .rename(columns={"Jumlah_Bungkus": "Pencapaian_Bungkus"})
-        )
-        brands_with_sales = bundles_by_spg_brand[
-            ["SPG_Key", "Brand_Key"]
-        ].drop_duplicates()
-        # Petakan setiap brand ke grup targetnya (atau dirinya sendiri jika tanpa grup)
-        def _brand_group_key(brand_key: str) -> str:
-            for rule_brand, rule in TARGET_RULES.items():
-                if normalize_brand_key(rule_brand) == brand_key:
-                    group = rule.get("group")
-                    if group:
-                        return f"GRP::{group}"
-                    break
-            return f"BRD::{brand_key}"
-
-        matching_targets = target_by_spg_brand.merge(
-            brands_with_sales,
-            on=["SPG_Key", "Brand_Key"],
-            how="inner",
-        ).copy()
-        matching_targets["Group_Key"] = matching_targets["Brand_Key"].apply(_brand_group_key)
-
-        # Satu target per grup per SPG (bukan dijumlahkan antar-brand dalam grup)
-        target_per_group = (
-            matching_targets.groupby(["SPG_Key", "Group_Key"], as_index=False)
-            .agg(Target_SPG=("Target_SPG", "max"))
-        )
-        achievement_targets = target_per_group.groupby(
-            "SPG_Key", as_index=False
-        ).agg(Target_Pencapaian=("Target_SPG", "sum"))
-
-        matching_sales = bundles_by_spg_brand.merge(
-            target_by_spg_brand[["SPG_Key", "Brand_Key"]].drop_duplicates(),
-            on=["SPG_Key", "Brand_Key"],
-            how="inner",
-        )
-        achievement_bundles = matching_sales.groupby(
-            "SPG_Key", as_index=False
-        ).agg(Pencapaian_Bungkus=("Pencapaian_Bungkus", "sum"))
-        performance = performance.merge(
-            achievement_targets, on="SPG_Key", how="left"
-        ).merge(achievement_bundles, on="SPG_Key", how="left")
-        performance["Target_Pencapaian"] = performance[
-            "Target_Pencapaian"
-        ].fillna(0)
-        performance["Pencapaian_Bungkus"] = performance[
-            "Pencapaian_Bungkus"
-        ].fillna(0)
-    else:
-        performance["Target_Pencapaian"] = performance["Target_SPG"]
-        performance["Pencapaian_Bungkus"] = performance["Omset_Bungkus"]
+    performance["Target_Pencapaian"] = performance["Target_SPG"].fillna(0)
     for column in (
         "Hari_Berjadwal",
         "Target_SPG",
@@ -4901,7 +4707,7 @@ def _build_spg_date_range_leaderboard(
     ):
         performance[column] = performance[column].fillna(0)
     performance["Pencapaian_Target_Persen"] = (
-        performance["Pencapaian_Bungkus"]
+        performance["Omset_Bungkus"]
         .div(
             performance["Target_Pencapaian"].where(
                 performance["Target_Pencapaian"] > 0
@@ -5028,24 +4834,17 @@ def _render_spg_leaderboard_podium(ranking):
 def render_admin_spg_leaderboard():
     st.markdown("## 🏆 Leaderboard SPG")
     st.caption(
-        "Pencapaian membandingkan total bungkus terjual dengan target SPG untuk "
-        "brand yang terjual pada tanggal terjadwal; target brand tanpa penjualan "
-        "tidak masuk pembagi. Omset dan konsumen menampilkan total pada rentang "
-        "tanggal yang dipilih."
+        "Pencapaian dihitung dari total bungkus terjual ÷ total target SPG "
+        "pada shift yang sudah berjalan dalam rentang tanggal. Jadwal sebelum "
+        "hari ini dihitung; shift hari ini masuk setelah ada data penjualan; "
+        "jadwal mendatang tidak dihitung. Target grup merek yang sama dihitung "
+        "satu kali per SPG per shift."
     )
 
-    sales = load_database()
+    sales = load_admin_dashboard_sales()
     if not sales.empty:
-        sales["Waktu_Dt"] = pd.to_datetime(sales["Waktu"], errors="coerce")
-        sales["Minggu_Akhir"] = sales["Waktu_Dt"].apply(_custom_week_ending)
-        sales["Tanggal"] = sales["Waktu_Dt"].dt.date
-        sales["Nama_SPG"] = sales["Nama_SPG"].fillna("").astype(str).str.strip()
-        sales["SPG_Key"] = sales["Nama_SPG"].apply(
-            lambda name: " ".join(name.casefold().split())
-        )
-        sales["Jumlah_Bungkus"] = pd.to_numeric(
-            sales["Jumlah_Bungkus"], errors="coerce"
-        ).fillna(0)
+        sales["Nama_SPG"] = sales["_Nama_SPG_Clean"]
+        sales["Tanggal"] = sales["Tanggal_Date"]
         harga_map = load_harga_konsumen()
         sales["Harga_Konsumen"] = sales["Brand_Rokok"].apply(
             lambda brand: get_harga_konsumen_brand(brand, harga_map)
@@ -5105,7 +4904,10 @@ def render_admin_spg_leaderboard():
         if selected_start == today and selected_end == today:
             st.info("Belum ada data untuk hari ini.")
         else:
-            st.info("Tidak ada jadwal shift SPG pada rentang tanggal yang dipilih.")
+            st.info(
+                "Belum ada shift yang berjalan atau tercatat pada rentang tanggal "
+                "yang dipilih. Jadwal mendatang tidak dihitung."
+            )
     else:
         st.markdown("### 🏆 Peringkat SPG")
         _render_spg_leaderboard_podium(ranking)
@@ -5149,15 +4951,17 @@ def render_admin_spg_leaderboard():
     if not ranking.empty:
         st.markdown("### Daftar Lengkap Penilaian SPG")
         st.caption(
-            "Pencapaian dihitung dari bungkus yang dinilai ÷ target SPG yang dinilai "
-            "pada rentang tanggal terpilih."
+            "Pencapaian = total bungkus terjual ÷ total target SPG pada rentang "
+            "tanggal terpilih. Jadwal mendatang dikecualikan; target shift hari "
+            "ini dihitung jika sudah ada data penjualan. Grup brand terjadwal "
+            "tetap dihitung meski tanpa penjualan, tetapi tidak digandakan dalam "
+            "satu shift."
         )
         complete_ranking = ranking[
             [
                 "Peringkat",
                 "Nama_SPG",
                 "Omset_Bungkus",
-                "Pencapaian_Bungkus",
                 "Target_Pencapaian",
                 "Omset_Rp",
                 "Konsumen_Beli",
@@ -5168,8 +4972,7 @@ def render_admin_spg_leaderboard():
             columns={
                 "Nama_SPG": "Nama SPG",
                 "Omset_Bungkus": "Total Bungkus",
-                "Pencapaian_Bungkus": "Bungkus Dinilai",
-                "Target_Pencapaian": "Target SPG Dinilai",
+                "Target_Pencapaian": "Total Target SPG",
                 "Omset_Rp": "Total Omset",
                 "Konsumen_Beli": "Total Konsumen Beli",
                 "Hari_Berjadwal": "Hari Berjadwal",
@@ -5187,8 +4990,7 @@ def render_admin_spg_leaderboard():
                 complete_ranking,
                 columns=[
                     "Total Bungkus",
-                    "Bungkus Dinilai",
-                    "Target SPG Dinilai",
+                    "Total Target SPG",
                     "Total Konsumen Beli",
                     "Hari Berjadwal",
                 ],
@@ -5236,11 +5038,133 @@ def render_admin_spg_leaderboard():
         st.rerun()
 
 
+def _render_today_team_sales(today: date) -> None:
+    st.markdown("---")
+    st.markdown("### 📊 Hasil Penjualan Team Hari Ini")
+    st.caption(
+        "Ringkasan ini hanya mencakup team yang memiliki jadwal aktif hari ini."
+    )
+
+    scheduled_slots = get_scheduled_slots_for_date(today)
+    scheduled_teams = {}
+    for slot in scheduled_slots:
+        team_name = str(slot.get("team", "") or "").strip()
+        team_key = " ".join(team_name.casefold().split())
+        if team_key and team_key not in {"-", "nan", "none"}:
+            scheduled_teams.setdefault(team_key, team_name)
+    team_names = sorted(scheduled_teams.values(), key=str.casefold)
+    if not team_names:
+        st.info("Tidak ada team yang terjadwal hari ini.")
+        return
+
+    sales = load_admin_dashboard_sales()
+    if sales.empty:
+        today_sales = sales.copy()
+    else:
+        today_sales = sales[sales["Tanggal_Date"] == today].copy()
+        today_sales["_Team_Key"] = (
+            today_sales["Promotor"]
+            .fillna("")
+            .astype(str)
+            .map(lambda name: " ".join(name.casefold().split()))
+        )
+        today_sales = today_sales[
+            today_sales["_Team_Key"].isin(scheduled_teams)
+        ].copy()
+        today_sales["Team_Hari_Ini"] = today_sales["_Team_Key"].map(
+            scheduled_teams
+        )
+
+    total_packs = int(today_sales["Jumlah_Bungkus"].sum())
+    target_total = 0
+    if not today_sales.empty:
+        target_groups = (
+            today_sales.groupby(
+                ["Team_Hari_Ini", "Kota_Kab", "Brand_Rokok"],
+                dropna=False,
+            )
+            .size()
+            .reset_index(name="Jumlah_Entry")
+        )
+        target_groups["Brand_Rokok_Clean"] = target_groups[
+            "Brand_Rokok"
+        ].apply(clean_brand_target_name)
+        target_groups = target_groups.drop_duplicates(
+            ["Team_Hari_Ini", "Kota_Kab", "Brand_Rokok_Clean"]
+        )
+        target_total = int(
+            target_groups["Brand_Rokok_Clean"]
+            .apply(lambda brand: get_target_for_brand(brand, "target_team", 50))
+            .sum()
+        )
+    achievement = int(total_packs / target_total * 100) if target_total else 0
+    range_label = today.strftime("%d-%m-%Y")
+
+    metric_columns = st.columns(4)
+    metrics = [
+        (f"{total_packs:,} bks", "Omset Hari Ini"),
+        (f"{target_total:,} bks", "Target Team Hari Ini"),
+        (f"{achievement}%", "Pencapaian Hari Ini"),
+        (f"{len(today_sales):,}", "Konsumen Beli Hari Ini"),
+    ]
+    for column, (value, label) in zip(metric_columns, metrics):
+        with column:
+            render_dashboard_card(
+                f"""
+                <div>
+                    <div class="card-value">{value}</div>
+                    <div class="card-subtext">{range_label}</div>
+                </div>""",
+                label,
+            )
+
+    team_totals = (
+        today_sales.groupby("Team_Hari_Ini", as_index=False)
+        .agg(
+            Jumlah_Bungkus=("Jumlah_Bungkus", "sum"),
+            Transaksi=("Jumlah_Bungkus", "size"),
+        )
+        if not today_sales.empty
+        else pd.DataFrame(
+            columns=["Team_Hari_Ini", "Jumlah_Bungkus", "Transaksi"]
+        )
+    )
+    team_summary = pd.DataFrame({"Team": team_names}).merge(
+        team_totals,
+        left_on="Team",
+        right_on="Team_Hari_Ini",
+        how="left",
+    )
+    team_summary[["Jumlah_Bungkus", "Transaksi"]] = (
+        team_summary[["Jumlah_Bungkus", "Transaksi"]]
+        .fillna(0)
+        .astype(int)
+    )
+    st.markdown("#### Ringkasan Penjualan per Team")
+    st.dataframe(
+        team_summary[["Team", "Jumlah_Bungkus", "Transaksi"]],
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    st.markdown("#### Grafik Penjualan per Team dan Merek")
+    if today_sales.empty:
+        st.info("Belum ada transaksi penjualan dari team terjadwal hari ini.")
+    else:
+        _render_sales_grouped_bar_chart(
+            today_sales,
+            category_column="Team_Hari_Ini",
+            category_label="Team",
+            category_order=team_names,
+        )
+
+
 def render_admin_today_schedule():
     today = (datetime.utcnow() + timedelta(hours=7)).date()
     st.markdown("## 📅 Jadwal Hari Ini")
     st.caption(f"Jadwal team dan detail penugasan untuk {today.strftime('%d-%m-%Y')}.")
     render_today_schedule_editor(today)
+    _render_today_team_sales(today)
 
     if st.button("⬅️ Kembali ke Dashboard", key="btn_back_admin_today"):
         st.session_state["admin_view"] = "Dashboard"
@@ -5248,6 +5172,20 @@ def render_admin_today_schedule():
     st.stop()
 
 # Source: pages/admin/sidebar.py
+def _render_admin_sidebar_button(label: str, view: str, key: str) -> None:
+    if st.button(
+        label,
+        key=key,
+        use_container_width=True,
+        type=(
+            "primary"
+            if st.session_state.get("admin_view", "Dashboard") == view
+            else "secondary"
+        ),
+    ):
+        _open_admin_view(view)
+
+
 def render_admin_sidebar():
     with st.sidebar:
         st.markdown("### 🔐 Panel Admin & Supervisor")
@@ -5267,60 +5205,62 @@ def render_admin_sidebar():
                     else:
                         st.error("❌ Password salah!")
         else:
-            st.success("🟢 :red[Mode Admin Aktif]")
-
-            st.markdown("##### 📊 :red[Monitoring & Laporan]")
-            if st.button("🏠 Dashboard Utama", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Dashboard" else "secondary"):
-                st.session_state["admin_view"] = "Dashboard"
-                st.rerun()
-            if st.button("📅 Hari Ini", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Hari_Ini" else "secondary"):
-                st.session_state["admin_view"] = "Hari_Ini"
-                st.rerun()
-            if st.button("🏆 Leaderboard SPG", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Leaderboard_SPG" else "secondary"):
-                st.session_state["admin_view"] = "Leaderboard_SPG"
-                st.rerun()
-            if st.button("📈 Analitik Lapangan", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Analitik" else "secondary"):
-                st.session_state["admin_view"] = "Analitik"
-                st.rerun()
-            if st.button("🗺️ Peta Rute & Poligon", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Peta_Rute" else "secondary"):
-                st.session_state["admin_view"] = "Peta_Rute"
-                st.rerun()
-            st.markdown("##### ⚙️ :red[Master Data]")
-            if st.button("🔑 PIN & Hak Akses User", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Master_Akses" else "secondary"):
-                st.session_state["admin_view"] = "Master_Akses"
-                st.rerun()
-            if st.button("📍 Pengaturan Geotag", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Pengaturan_Geotag" else "secondary"):
-                st.session_state["admin_view"] = "Pengaturan_Geotag"
-                st.rerun()
-            if st.button("🏷️ Master Nama Team", use_container_width=True):
-                st.session_state["admin_view"] = "Master_Nama_Team"
-                st.rerun()
-            if st.button("👥 Team & Alokasi Brand", use_container_width=True):
-                st.session_state["admin_view"] = "Master_Team"
-                st.rerun()
-            if st.button("👩‍💼 Master Nama SPG", use_container_width=True):
-                st.session_state["admin_view"] = "Master_SPG"
-                st.rerun()
-            if st.button("🚬 Merek Rokok & Target", use_container_width=True):
-                st.session_state["admin_view"] = "Master_Brand"
-                st.rerun()
-            if st.button("💰 Harga Rokok Konsumen", use_container_width=True):
-                st.session_state["admin_view"] = "Master_Harga"
-                st.rerun()
-            if st.button("🚗 Plat Kendaraan", use_container_width=True):
-                st.session_state["admin_view"] = "Master_Plat"
-                st.rerun()
-            if st.button("📍 Lokasi Warkop (Excel)", use_container_width=True):
-                st.session_state["admin_view"] = "Master_Lokasi"
-                st.rerun()
-            if st.button("📤 Upload Penjualan", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Upload_Penjualan" else "secondary"):
-                st.session_state["admin_view"] = "Upload_Penjualan"
-                st.rerun()
-
-            st.markdown("##### 🛠️ :red[SQL Editor Supabase]")
-            if st.button("🛠️ SQL Editor Supabase", use_container_width=True, type="primary" if st.session_state["admin_view"] == "Supabase_SQL" else "secondary"):
-                st.session_state["admin_view"] = "Supabase_SQL"
-                st.rerun()
+            st.caption("🟢 Mode Admin aktif")
+            view = st.session_state.get("admin_view", "Dashboard")
+            nav_groups = [
+                (
+                    "📊 Monitoring",
+                    {"Dashboard", "Hari_Ini", "Leaderboard_SPG", "Analitik", "Peta_Rute", "Evaluasi", "Evaluasi_Lanjutan"},
+                    [
+                        ("🏠 Dashboard", "Dashboard", "admin_nav_dashboard"),
+                        ("📅 Hari Ini", "Hari_Ini", "admin_nav_today"),
+                        ("🏆 Leaderboard SPG", "Leaderboard_SPG", "admin_nav_leaderboard"),
+                        ("📈 Analitik Lapangan", "Analitik", "admin_nav_analytics"),
+                        ("🗺️ Peta Rute & Poligon", "Peta_Rute", "admin_nav_map"),
+                        ("🧪 Evaluasi Compliance", "Evaluasi", "admin_nav_evaluation"),
+                        ("📊 Evaluasi Lanjutan", "Evaluasi_Lanjutan", "admin_nav_advanced_evaluation"),
+                    ],
+                ),
+                (
+                    "🧾 Operasional",
+                    {"Master_Jadwal_Excel", "Master_Laporan", "Upload_Penjualan"},
+                    [
+                        ("📅 Jadwal & Shift", "Master_Jadwal_Excel", "admin_nav_schedule"),
+                        ("🧾 Laporan Masuk", "Master_Laporan", "admin_nav_records"),
+                        ("📤 Upload Penjualan", "Upload_Penjualan", "admin_nav_sales_upload"),
+                    ],
+                ),
+                (
+                    "⚙️ Master Data",
+                    {"Master_Akses", "Pengaturan_Geotag", "Master_Nama_Team", "Master_Team", "Master_SPG", "Master_Brand", "Master_Harga", "Master_Plat", "Master_Lokasi"},
+                    [
+                        ("🔑 PIN & Hak Akses", "Master_Akses", "admin_nav_access"),
+                        ("📍 Pengaturan Geotag", "Pengaturan_Geotag", "admin_nav_geotag"),
+                        ("🏷️ Nama Team", "Master_Nama_Team", "admin_nav_team_names"),
+                        ("👥 Team & Alokasi Brand", "Master_Team", "admin_nav_teams"),
+                        ("👩‍💼 Nama SPG", "Master_SPG", "admin_nav_spgs"),
+                        ("🚬 Merek Rokok & Target", "Master_Brand", "admin_nav_brands"),
+                        ("💰 Harga Rokok", "Master_Harga", "admin_nav_prices"),
+                        ("🚗 Plat Kendaraan", "Master_Plat", "admin_nav_vehicles"),
+                        ("📍 Lokasi Warkop", "Master_Lokasi", "admin_nav_locations"),
+                    ],
+                ),
+                (
+                    "🧰 Data & Lanjutan",
+                    {"Data_Backup", "Supabase_SQL"},
+                    [
+                        ("☁️ Backup & Unduh Data", "Data_Backup", "admin_nav_data_backup"),
+                        ("🛠️ SQL Editor Supabase", "Supabase_SQL", "admin_nav_sql"),
+                    ],
+                ),
+            ]
+            for group_label, group_views, items in nav_groups:
+                with st.expander(
+                    group_label,
+                    expanded=view in group_views,
+                ):
+                    for label, item_view, key in items:
+                        _render_admin_sidebar_button(label, item_view, key)
 
             st.markdown("---")
             if st.button("🔒 Keluar Mode Admin", use_container_width=True):
@@ -5857,6 +5797,13 @@ def get_active_locked_lkk_point_today(team_name: str, fallback_kota: str = "") -
     }
 
 
+@st.fragment(run_every="5s")
+def _watch_for_spg_lkk_lock(team_name: str, fallback_kota: str = "") -> None:
+    if get_active_locked_lkk_point_today(team_name, fallback_kota):
+        st.rerun()
+    st.caption("Menunggu titik LKK Supervisi — halaman diperiksa otomatis setiap 5 detik.")
+
+
 def get_saved_contact_warkops_on_date(
     team_name: str,
     target_date_str: str,
@@ -5933,8 +5880,149 @@ def _sync_new_entry_to_supabase(entry_type, data, warning_key):
         )
 
 
+def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
+    dataset_labels = {
+        "rekap_laporan": "Rekap laporan SPG",
+        "rekap_supervisi": "Laporan supervisi",
+        "jadwal_spg": "Jadwal SPG",
+        "master_warkop": "Master Warkop/LKK",
+    }
+    if source == "Supabase":
+        if payload.get("backup_version") != 1:
+            raise RuntimeError("Versi atau format backup Supabase tidak didukung.")
+        datasets = payload.get("datasets")
+        master_data = payload.get("master_data")
+        if not isinstance(datasets, dict) or not isinstance(master_data, dict):
+            raise RuntimeError("Struktur data backup Supabase tidak lengkap.")
+        required_datasets = set(dataset_labels)
+        required_masters = {
+            "nama_spg",
+            "nama_team",
+            "team_brand",
+            "brand_rokok",
+            "target_brand",
+            "harga_konsumen",
+            "plat_kendaraan",
+            "jadwal_detail",
+        }
+        if not required_datasets.issubset(datasets) or not required_masters.issubset(master_data):
+            raise RuntimeError("Ada bagian data wajib yang tidak tersedia pada backup Supabase.")
+    elif source == "Google Sheet":
+        datasets = payload
+        master_data = {}
+        if not isinstance(datasets, dict):
+            raise RuntimeError("Data dari Google Sheet tidak valid.")
+    else:
+        raise RuntimeError("Sumber backup tidak dikenali.")
+
+    preview_rows = []
+    dataset_frames = {}
+    for dataset_name, label in dataset_labels.items():
+        rows = datasets.get(dataset_name)
+        if rows is None:
+            if source == "Supabase":
+                raise RuntimeError(f"Data `{dataset_name}` tidak ditemukan pada backup Supabase.")
+            dataframe = pd.DataFrame()
+            row_count = 0
+        elif isinstance(rows, list):
+            try:
+                dataframe = sheet_rows_to_df(rows)
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError(
+                    f"Format data `{dataset_name}` pada backup tidak valid."
+                ) from exc
+            row_count = len(dataframe)
+        else:
+            raise RuntimeError(f"Format data `{dataset_name}` pada backup tidak valid.")
+        dataset_frames[dataset_name] = dataframe
+        if source == "Google Sheet" and not rows:
+            action = "Dilewati (tidak ada data)"
+        elif row_count == 0:
+            action = "Akan dikosongkan"
+        else:
+            action = "Akan diganti"
+        preview_rows.append(
+            {"Data": label, "Baris/item": row_count, "Tindakan": action}
+        )
+
+    warkop_frame = dataset_frames["master_warkop"]
+    latitude_column = next(
+        (column for column in warkop_frame.columns if str(column).strip().casefold() == "latitude"),
+        None,
+    )
+    longitude_column = next(
+        (column for column in warkop_frame.columns if str(column).strip().casefold() == "longitude"),
+        None,
+    )
+    if latitude_column is not None and longitude_column is not None:
+        latitude = pd.to_numeric(warkop_frame[latitude_column], errors="coerce")
+        longitude = pd.to_numeric(warkop_frame[longitude_column], errors="coerce")
+        geotag_count = int((latitude.notna() & longitude.notna()).sum())
+        geotag_action = (
+            "Koordinat lengkap"
+            if geotag_count == len(warkop_frame)
+            else f"Geotag tersedia pada {geotag_count} dari {len(warkop_frame)} titik"
+        )
+    else:
+        geotag_count = 0
+        geotag_action = "Kolom koordinat tidak tersedia pada backup"
+    preview_rows.append(
+        {
+            "Data": "Titik Warkop/LKK dengan geotag",
+            "Baris/item": geotag_count,
+            "Tindakan": geotag_action,
+        }
+    )
+
+    if source == "Supabase":
+        master_labels = {
+            "nama_spg": "Master nama SPG",
+            "nama_team": "Master nama team",
+            "team_brand": "Alokasi team & brand",
+            "brand_rokok": "Master brand",
+            "target_brand": "Target brand",
+            "harga_konsumen": "Harga konsumen",
+            "plat_kendaraan": "Plat kendaraan",
+            "jadwal_detail": "Detail jadwal",
+            "akses_user": "Akses user",
+            "status_warkop": "Status kunjungan Warkop",
+            "pengaturan_geotag": "Pengaturan geotag",
+        }
+        for master_name, label in master_labels.items():
+            value = master_data.get(master_name)
+            count = len(value) if isinstance(value, (dict, list)) else int(value is not None)
+            if master_name in {"akses_user", "status_warkop"} and value is None:
+                action = "Dipertahankan (tidak ada di backup)"
+            elif master_name == "pengaturan_geotag" and master_name not in master_data:
+                action = "Dipertahankan (tidak ada di backup)"
+            elif value is None:
+                action = "File lokal akan dihapus"
+            else:
+                action = "Akan diganti"
+            preview_rows.append(
+                {"Data": label, "Baris/item": count, "Tindakan": action}
+            )
+    return pd.DataFrame(preview_rows)
+
+
+def _restore_google_sheet_data(data_gs: dict) -> None:
+    if "rekap_laporan" in data_gs and len(data_gs["rekap_laporan"]) > 0:
+        save_database(sheet_rows_to_df(data_gs["rekap_laporan"], EXPECTED_COLUMNS))
+    if "rekap_supervisi" in data_gs and len(data_gs["rekap_supervisi"]) > 0:
+        save_supervisi_database(
+            sheet_rows_to_df(data_gs["rekap_supervisi"], EXPECTED_SUPERVISI_COLUMNS)
+        )
+    if "jadwal_spg" in data_gs and len(data_gs["jadwal_spg"]) > 0:
+        if not save_jadwal_spg(sheet_rows_to_df(data_gs["jadwal_spg"])):
+            raise RuntimeError("Gagal menyimpan jadwal dari Google Sheet.")
+    if "master_warkop" in data_gs and len(data_gs["master_warkop"]) > 0:
+        if not save_master_lokasi_excel(sheet_rows_to_df(data_gs["master_warkop"])):
+            raise RuntimeError("Gagal menyimpan master warkop dari Google Sheet.")
+
+
 def render_google_sheet_backup_controls():
-    with st.expander("☁️ Backup & Load Data", expanded=False):
+    pending_restore_key = "admin_pending_data_restore"
+    with st.expander("☁️ Backup & Load Data", expanded=True):
         st.caption("Backup data aplikasi ke Google Spreadsheet atau Supabase.")
 
         try:
@@ -6015,12 +6103,14 @@ def render_google_sheet_backup_controls():
             try:
                 with st.spinner("Memuat backup terbaru dari Supabase..."):
                     backup = get_latest_supabase_backup()
-                    restore_supabase_backup(backup["data"])
-                    st.success(
-                        f"✅ Backup Supabase {backup.get('created_at', '')} "
-                        "berhasil dimuat. Data lokal telah diganti."
-                    )
-                    st.rerun()
+                    snapshot = backup["data"]
+                    _backup_restore_preview("Supabase", snapshot)
+                    st.session_state[pending_restore_key] = {
+                        "source": "Supabase",
+                        "payload": snapshot,
+                        "created_at": backup.get("created_at", ""),
+                    }
+                    st.session_state["confirm_data_restore_understood"] = False
             except Exception as e:
                 st.error(f"Error load Supabase: {e}")
 
@@ -6030,27 +6120,140 @@ def render_google_sheet_backup_controls():
                     res_json = post_google_sheet({"action": "load"})
                     if res_json.get("status") == "success":
                         data_gs = res_json.get("data", {})
-
-                        if "rekap_laporan" in data_gs and len(data_gs["rekap_laporan"]) > 0:
-                            save_database(sheet_rows_to_df(data_gs["rekap_laporan"], EXPECTED_COLUMNS))
-                        if "rekap_supervisi" in data_gs and len(data_gs["rekap_supervisi"]) > 0:
-                            save_supervisi_database(
-                                sheet_rows_to_df(data_gs["rekap_supervisi"], EXPECTED_SUPERVISI_COLUMNS)
-                            )
-                        if "jadwal_spg" in data_gs and len(data_gs["jadwal_spg"]) > 0:
-                            if not save_jadwal_spg(sheet_rows_to_df(data_gs["jadwal_spg"])):
-                                raise RuntimeError("Gagal menyimpan jadwal dari Google Sheet.")
-                        if "master_warkop" in data_gs and len(data_gs["master_warkop"]) > 0:
-                            if not save_master_lokasi_excel(sheet_rows_to_df(data_gs["master_warkop"])):
-                                raise RuntimeError("Gagal menyimpan master warkop dari Google Sheet.")
-
-                        st.success("✅ Data berhasil dimuat dari Google Sheet!")
-                        st.rerun()
+                        _backup_restore_preview("Google Sheet", data_gs)
+                        st.session_state[pending_restore_key] = {
+                            "source": "Google Sheet",
+                            "payload": data_gs,
+                            "created_at": "",
+                        }
+                        st.session_state["confirm_data_restore_understood"] = False
                     else:
                         st.error("❌ " + res_json.get("message", "Gagal load."))
             except Exception as e:
                 st.error(f"Error load: {e}")
 
+        pending_restore = st.session_state.get(pending_restore_key)
+        if pending_restore:
+            source = pending_restore["source"]
+            payload = pending_restore["payload"]
+            try:
+                preview = _backup_restore_preview(source, payload)
+            except (RuntimeError, TypeError, ValueError) as exc:
+                st.error(f"Pratinjau backup tidak dapat dibuat: {exc}")
+                st.session_state.pop(pending_restore_key, None)
+            else:
+                st.markdown("#### Pratinjau pemulihan")
+                if source == "Supabase":
+                    created_at = pending_restore.get("created_at") or "tidak tersedia"
+                    st.warning(
+                        f"Backup Supabase ({created_at}) akan mengganti data lokal, "
+                        "termasuk data master."
+                    )
+                else:
+                    st.warning(
+                        "Dataset Google Sheet yang berisi data akan mengganti data lokal. "
+                        "Dataset yang tidak tersedia dilewati; dataset header-only akan "
+                        "mengosongkan data lokal."
+                    )
+                st.dataframe(preview, hide_index=True, use_container_width=True)
+                warkop_count = int(
+                    preview.loc[
+                        preview["Data"] == "Master Warkop/LKK", "Baris/item"
+                    ].iloc[0]
+                )
+                geotag_count = int(
+                    preview.loc[
+                        preview["Data"] == "Titik Warkop/LKK dengan geotag",
+                        "Baris/item",
+                    ].iloc[0]
+                )
+                if geotag_count < warkop_count:
+                    st.warning(
+                        f"Backup ini memiliki geotag untuk {geotag_count} dari "
+                        f"{warkop_count} titik Warkop/LKK. Pemulihan dapat mengganti "
+                        "master lokasi yang saat ini memiliki koordinat lebih lengkap."
+                    )
+                st.checkbox(
+                    "Saya memahami bahwa pemulihan dapat mengganti data lokal.",
+                    key="confirm_data_restore_understood",
+                )
+                confirm_col, cancel_col = st.columns(2)
+                with confirm_col:
+                    confirm_restore = st.button(
+                        "Pulihkan data",
+                        key="confirm_admin_data_restore",
+                        type="primary",
+                        use_container_width=True,
+                        disabled=not st.session_state.get(
+                            "confirm_data_restore_understood", False
+                        ),
+                    )
+                with cancel_col:
+                    cancel_restore = st.button(
+                        "Batal",
+                        key="cancel_admin_data_restore",
+                        use_container_width=True,
+                    )
+
+                if cancel_restore:
+                    st.session_state.pop(pending_restore_key, None)
+                    st.rerun()
+                if confirm_restore:
+                    try:
+                        with st.spinner(f"Memulihkan data dari {source}..."):
+                            if source == "Supabase":
+                                restore_supabase_backup(payload)
+                            else:
+                                _restore_google_sheet_data(payload)
+                    except Exception as e:
+                        st.error(f"Gagal memulihkan data: {e}")
+                    else:
+                        st.session_state.pop(pending_restore_key, None)
+                        st.success(f"✅ Data berhasil dipulihkan dari {source}.")
+                        st.rerun()
+
+
+def render_admin_data_backup():
+    st.markdown("## ☁️ Backup & Unduh Data")
+    st.caption("Kelola backup dan ekspor rekap. Pemulihan data menampilkan pratinjau sebelum diterapkan.")
+    render_google_sheet_backup_controls()
+
+    st.markdown("### 📥 Unduh Data Utama")
+    st.caption(
+        "File Excel berisi 2 sheet: **Rekap Laporan SPG** dan "
+        "**Rekap Kontak Supervisi**."
+    )
+
+    @st.cache_data(show_spinner="Menyiapkan file Excel...")
+    def _build_rekap_excel_bytes(laporan_signature: str, supervisi_signature: str) -> bytes:
+        df_lap = load_database()
+        df_sup = load_supervisi_database()
+
+        if df_lap is None or df_lap.empty:
+            df_lap = pd.DataFrame(columns=EXPECTED_COLUMNS)
+        if df_sup is None or df_sup.empty:
+            df_sup = pd.DataFrame(columns=EXPECTED_SUPERVISI_COLUMNS)
+
+        buffer = BytesIO()
+        with pd.ExcelWriter(buffer, engine="xlsxwriter") as writer:
+            df_lap.to_excel(writer, sheet_name="Rekap_Laporan_SPG", index=False)
+            df_sup.to_excel(writer, sheet_name="Rekap_Kontak_Supervisi", index=False)
+        return buffer.getvalue()
+
+    laporan = load_database()
+    supervisi = load_supervisi_database()
+    laporan_signature = f"{_file_mtime(DB_FILE)}_{len(laporan)}"
+    supervisi_signature = (
+        f"{_file_mtime(DB_SUPERVISI_KONTAK_FILE)}_{len(supervisi)}"
+    )
+    st.download_button(
+        "⬇️ Download Semua Rekap (Excel, 2 Sheet)",
+        data=_build_rekap_excel_bytes(laporan_signature, supervisi_signature),
+        file_name="rekap_semua_data.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+        key="download_rekap_all_excel_admin",
+    )
 
 # ====================================================
 # FUNGSI BANTUAN UMUM
@@ -6085,6 +6288,39 @@ def add_custom_week_columns(df, date_col="Waktu_Dt"):
         periods.append(p_label)
     df["Periode_Minggu"] = periods
     return df
+
+
+@st.cache_data(show_spinner=False)
+def _cached_admin_dashboard_sales(path: str, mtime: int) -> pd.DataFrame:
+    if not os.path.exists(path):
+        sales = pd.DataFrame(columns=EXPECTED_COLUMNS)
+    else:
+        sales = _cached_load_db_transformed(path, mtime).copy()
+
+    sales["Waktu_Dt"] = pd.to_datetime(sales["Waktu"], errors="coerce")
+    sales["Tanggal_Date"] = sales["Waktu_Dt"].dt.date
+    sales["Tanggal"] = sales["Waktu_Dt"].dt.strftime("%d-%m-%Y")
+    sales = add_custom_week_columns(sales, "Waktu_Dt")
+    sales["Minggu_Akhir"] = sales["Waktu_Dt"].map(_custom_week_ending)
+    sales["Jumlah_Bungkus"] = pd.to_numeric(
+        sales["Jumlah_Bungkus"], errors="coerce"
+    ).fillna(0)
+    sales["_Nama_SPG_Clean"] = sales["Nama_SPG"].fillna("").astype(str).str.strip()
+    sales["SPG_Key"] = sales["_Nama_SPG_Clean"].map(
+        lambda name: " ".join(name.casefold().split())
+    )
+    for column in ("Latitude", "Longitude"):
+        if column in sales.columns:
+            sales[f"_{column}_Num"] = pd.to_numeric(sales[column], errors="coerce")
+    if "Brand_Rokok" in sales.columns:
+        sales["_Brand_Rokok_Key"] = (
+            sales["Brand_Rokok"].fillna("").map(normalize_brand_key)
+        )
+    return sales
+
+
+def load_admin_dashboard_sales() -> pd.DataFrame:
+    return _cached_admin_dashboard_sales(DB_FILE, _file_mtime(DB_FILE))
 
 
 # ====================================================
@@ -6404,31 +6640,19 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
     3. Rekap Stok Dibawa, Terjual 2 SPG & Sisa Stok Per Merk
     4. Rekap Kunjungan Warkop / LKK Hari Ini (4A Wajib Kunjung Belum Dikunjungi & 4B Semua Warkop Dikunjungi)
     """
-    sales_repo = get_sales_repository()
+    df_all_db = load_database()
     df_all_sup_db = load_supervisi_database()
     harga_konsumen_map = load_harga_konsumen()
     stok_sup_map = load_stok_supervisi()
     status_map_report = load_warkop_visit_status_map()
     df_warkop_master = build_warkop_status_dataframe(load_master_lokasi_excel(), status_map_report)
 
-    try:
-        _rekap_date_obj = datetime.strptime(str(target_date_str).strip(), "%Y-%m-%d").date()
-    except ValueError:
-        _rekap_date_obj = get_today_wib()
-
-    _rekap_filter_state = FilterState(
-        mode="SUPERVISI",
-        assigned_team=team_name,
-        selected_team=team_name,
-        start_date=_rekap_date_obj,
-        end_date=_rekap_date_obj,
-    )
-    df_team_spg_today = sales_repo.query(
-        _rekap_filter_state,
-        requested_team=team_name,
-        requested_start=_rekap_date_obj,
-        requested_end=_rekap_date_obj,
-    )
+    df_team_spg_today = pd.DataFrame()
+    if not df_all_db.empty and "Promotor" in df_all_db.columns:
+        df_team_spg_today = df_all_db[
+            (df_all_db["Promotor"].astype(str).str.strip().str.casefold() == str(team_name).strip().casefold())
+            & (df_all_db["Waktu"].astype(str).str.startswith(str(target_date_str).strip()))
+        ].copy()
 
     if not df_team_spg_today.empty:
         df_team_spg_today["Jumlah_Bungkus"] = pd.to_numeric(
@@ -7196,6 +7420,8 @@ def run_app():
     schedule_ok, _, _, daftar_kecamatan_terjadwal, _ = get_schedule_info_for_team(
         st.session_state["user_spg"]
     )
+    from streamlit_js_eval import get_geolocation
+
     loc = get_geolocation()
     geotag_mode = load_geo_tag_mode()
     coords = loc.get("coords") if isinstance(loc, dict) else None
@@ -7207,17 +7433,24 @@ def run_app():
 
     if gps_available:
         try:
-            user_lat = normalize_coordinate(coords.get("latitude"), is_latitude=True)
-            user_lon = normalize_coordinate(coords.get("longitude"), is_latitude=False)
-            akurasi_meter = round(float(coords.get("accuracy", 0) or 0), 1)
-            if user_lat is None or user_lon is None:
-                raise ValueError("GPS coordinates are invalid or outside valid ranges")
+            user_lat = float(coords["latitude"])
+            user_lon = float(coords["longitude"])
+            akurasi_meter = round(float(coords.get("accuracy", 0)), 1)
+            if (
+                not math.isfinite(user_lat)
+                or not math.isfinite(user_lon)
+                or not -90 <= user_lat <= 90
+                or not -180 <= user_lon <= 180
+            ):
+                raise ValueError("GPS coordinates are outside valid ranges")
         except (KeyError, TypeError, ValueError):
             gps_available = False
             user_lat = None
             user_lon = None
 
     if gps_available:
+        from shapely.geometry import Point
+
         point_user = Point(user_lon, user_lat)
         city_geofence_result = is_point_within_city(
             st.session_state["kota_kab"], point_user
@@ -7447,20 +7680,35 @@ def run_app():
                         horizontal=True,
                         key="sup_manual_lkk_status",
                     )
-                    if manual_lkk_nama and not df_master_excel.empty and col_kec_excel and col_warkop_excel:
-                        dup_mask = (
-                            df_master_excel[col_kec_excel].astype(str).str.strip().str.casefold()
-                            == str(kecamatan_pilihan).strip().casefold()
-                        ) & (
-                            df_master_excel[col_warkop_excel].astype(str).str.strip().str.casefold()
-                            == manual_lkk_nama.casefold()
+                    if gps_available:
+                        st.caption(
+                            "Koordinat GPS saat ini: "
+                            f"{user_lat:.6f}, {user_lon:.6f} "
+                            f"(akurasi ±{akurasi_meter:.1f} m)."
                         )
-                        if dup_mask.any():
-                            st.warning(
-                                f"⚠️ LKK dengan nama **{manual_lkk_nama}** sudah ada di kecamatan "
-                                f"**{kecamatan_pilihan}**. Gunakan nama lain atau pilih dari daftar."
-                            )
+                    else:
+                        st.warning(
+                            "Aktifkan izin lokasi/GPS pada browser dan tunggu "
+                            "sampai lokasi tersedia sebelum menyimpan LKK baru."
+                        )
+                    similar_lkk_matches = find_similar_lkk_master_names(
+                        df_master_excel,
+                        manual_lkk_nama,
+                        st.session_state["kota_kab"],
+                        str(kecamatan_pilihan),
+                    )
+                    if similar_lkk_matches:
+                        matched_names = ", ".join(
+                            f"**{name}** ({similarity:.0%})"
+                            for name, similarity in similar_lkk_matches[:5]
+                        )
+                        st.warning(
+                            f"Nama **{manual_lkk_nama}** sama atau mirip dengan nama di master "
+                            f"untuk kecamatan ini: {matched_names}. Simpan hanya jika titik ini "
+                            "memang lokasi yang berbeda."
+                        )
                 else:
+                    similar_lkk_matches = []
                     status_warkop_terpilih = get_warkop_visit_status(
                         st.session_state["kota_kab"], kecamatan_pilihan, nama_warkop_manual, status_map_sup
                     )
@@ -7492,10 +7740,72 @@ def run_app():
                     f"(batas {MAX_KUNJUNGAN_LKK_PER_MINGGU}x per minggu, lintas semua supervisi)."
                 )
 
-                if st.button("🔒 Save Titik LKK (Buka Akses Input SPG)", type="primary", use_container_width=True, key="btn_save_lock_lkk"):
+                confirmation_state_key = "pending_lkk_duplicate_confirmation"
+                similarity_signature = None
+                if similar_lkk_matches:
+                    similarity_signature = (
+                        str(manual_lkk_nama).strip().casefold(),
+                        tuple(
+                            (name.casefold(), round(similarity, 4))
+                            for name, similarity in similar_lkk_matches
+                        ),
+                    )
+                pending_similarity_signature = st.session_state.get(
+                    confirmation_state_key
+                )
+                if pending_similarity_signature and (
+                    pending_similarity_signature != similarity_signature
+                ):
+                    st.session_state.pop(confirmation_state_key, None)
+                    pending_similarity_signature = None
+                confirmation_pending = (
+                    bool(similar_lkk_matches)
+                    and pending_similarity_signature == similarity_signature
+                )
+
+                if confirmation_pending:
+                    st.warning(
+                        "Apakah Anda yakin ingin menambahkan LKK baru dengan nama yang sama/mirip "
+                        "dengan data master?"
+                    )
+                    confirm_col, cancel_col = st.columns(2)
+                    with confirm_col:
+                        save_requested = st.button(
+                            "✅ Ya, tetap tambahkan",
+                            type="primary",
+                            use_container_width=True,
+                            key="btn_confirm_similar_lkk",
+                        )
+                    with cancel_col:
+                        cancel_confirmation = st.button(
+                            "Batal",
+                            use_container_width=True,
+                            key="btn_cancel_similar_lkk",
+                        )
+                    if cancel_confirmation:
+                        st.session_state.pop(confirmation_state_key, None)
+                        st.rerun()
+                else:
+                    save_requested = st.button(
+                        "🔒 Save Titik LKK (Buka Akses Input SPG)",
+                        type="primary",
+                        use_container_width=True,
+                        key="btn_save_lock_lkk",
+                    )
+
+                if save_requested:
                     if nama_warkop_manual == MANUAL_LKK_SENTINEL and not manual_lkk_nama:
                         st.error("❌ Nama LKK baru wajib diisi sebelum Save.")
+                    elif is_manual_lkk and not gps_available:
+                        st.error(
+                            "❌ Titik LKK baru belum disimpan karena lokasi GPS tidak tersedia. "
+                            "Izinkan akses lokasi lalu coba lagi."
+                        )
+                    elif similar_lkk_matches and not confirmation_pending:
+                        st.session_state[confirmation_state_key] = similarity_signature
+                        st.rerun()
                     else:
+                        st.session_state.pop(confirmation_state_key, None)
                         lock_key = (
                             str(st.session_state.get("kota_kab", "")).strip().casefold(),
                             str(kecamatan_pilihan).strip().casefold(),
@@ -7518,14 +7828,39 @@ def run_app():
                                     kecamatan=str(kecamatan_pilihan).strip(),
                                     nama_warkop=manual_lkk_nama,
                                     alamat=manual_lkk_alamat,
+                                    latitude=user_lat,
+                                    longitude=user_lon,
+                                    allow_duplicate=confirmation_pending,
                                 )
                                 if not appended:
                                     st.error(
                                         f"❌ Gagal menambahkan LKK baru. Kemungkinan nama "
-                                        f"**{manual_lkk_nama}** sudah ada di kecamatan ini, "
-                                        "atau file master tidak dapat disimpan."
+                                        f"**{manual_lkk_nama}**, GPS tidak valid, atau file "
+                                        "master tidak dapat disimpan."
                                     )
                                     st.stop()
+                                try:
+                                    with st.spinner(
+                                        "Mencadangkan master LKK terbaru ke Supabase..."
+                                    ):
+                                        post_supabase_backup(load_supabase_backup_data())
+                                    st.session_state["sup_lkk_backup_status"] = {
+                                        "ok": True,
+                                        "message": (
+                                            "Master LKK terbaru berhasil dicadangkan ke Supabase."
+                                        ),
+                                    }
+                                except (
+                                    OSError,
+                                    RuntimeError,
+                                    TypeError,
+                                    ValueError,
+                                    requests.RequestException,
+                                ) as exc:
+                                    st.session_state["sup_lkk_backup_status"] = {
+                                        "ok": False,
+                                        "message": str(exc),
+                                    }
 
                             saved_lock = save_locked_lkk_point(
                                 team_name=st.session_state["user_spg"],
@@ -7612,6 +7947,15 @@ def run_app():
             st.success(st.session_state.pop("sup_last_saved_msg"))
         if st.session_state.get("sup_sync_warning"):
             st.warning(st.session_state.pop("sup_sync_warning"))
+        if st.session_state.get("sup_lkk_backup_status"):
+            backup_status = st.session_state.pop("sup_lkk_backup_status")
+            if backup_status["ok"]:
+                st.success(backup_status["message"])
+            else:
+                st.warning(
+                    "LKK tetap tersimpan lokal, tetapi backup otomatis ke Supabase gagal: "
+                    f"{backup_status['message']} Gunakan tombol Backup ke Supabase setelah koneksi pulih."
+                )
 
         # --- LIST WARKOP WAJIB KUNJUNG YANG BELUM DIKUNJUNGI DI BAWAH DASHBOARD SUPERVISI ---
         st.markdown("#### 📌 List Warkop Wajib Kunjung yang Belum Dikunjungi Hari Ini")
@@ -7651,34 +7995,21 @@ def run_app():
 
         st.markdown("---")
 
-        sales_repo_sup = get_sales_repository()
-        df_all_db = sales_repo_sup.raw_df
+        df_all_db = load_database()
         df_sup_db = load_supervisi_database()
-
-        today_date_sup = get_today_wib()
-        today_str_sup = today_date_sup.strftime("%Y-%m-%d")
-        if "sup_filter_state" not in st.session_state:
-            st.session_state["sup_filter_state"] = FilterState(
-                mode="SUPERVISI",
-                assigned_team=st.session_state["user_spg"],
-                selected_team=st.session_state["user_spg"],
-            )
-        sup_filter_state: FilterState = st.session_state["sup_filter_state"]
-        sup_filter_state.sync_rollover_day(today_date_sup)
 
         df_current_team_spg = pd.DataFrame()
         if not df_all_db.empty and "Promotor" in df_all_db.columns:
-            df_current_team_spg = df_all_db[
-                df_all_db["Promotor"].astype(str).str.strip().str.casefold()
-                == str(st.session_state["user_spg"]).strip().casefold()
-            ].drop(columns=["_dt", "_date", "_team_norm"], errors="ignore").copy()
+            df_current_team_spg = df_all_db[df_all_db["Promotor"] == st.session_state["user_spg"]].copy()
 
         df_current_team_sup = pd.DataFrame()
         if not df_sup_db.empty and "Promotor" in df_sup_db.columns:
             df_current_team_sup = df_sup_db[df_sup_db["Promotor"] == st.session_state["user_spg"]].copy()
 
+        today_str_sup = (datetime.utcnow() + timedelta(hours=7)).strftime("%Y-%m-%d")
         harga_konsumen_map = load_harga_konsumen()
 
+        df_team_spg_today = pd.DataFrame()
         if not df_current_team_spg.empty:
             df_current_team_spg["Jumlah_Bungkus"] = pd.to_numeric(
                 df_current_team_spg["Jumlah_Bungkus"], errors="coerce"
@@ -7689,23 +8020,9 @@ def run_app():
             df_current_team_spg["Total_Uang_Rp"] = (
                 df_current_team_spg["Jumlah_Bungkus"] * df_current_team_spg["Harga_Konsumen"]
             ).astype(int)
-
-        df_team_spg_today = sales_repo_sup.query(
-            sup_filter_state,
-            requested_team=st.session_state["user_spg"],
-            requested_start=today_date_sup,
-            requested_end=today_date_sup,
-        )
-        if not df_team_spg_today.empty:
-            df_team_spg_today["Jumlah_Bungkus"] = pd.to_numeric(
-                df_team_spg_today["Jumlah_Bungkus"], errors="coerce"
-            ).fillna(0)
-            df_team_spg_today["Harga_Konsumen"] = df_team_spg_today["Brand_Rokok"].apply(
-                lambda b: get_harga_konsumen_brand(b, harga_konsumen_map)
-            )
-            df_team_spg_today["Total_Uang_Rp"] = (
-                df_team_spg_today["Jumlah_Bungkus"] * df_team_spg_today["Harga_Konsumen"]
-            ).astype(int)
+            df_team_spg_today = df_current_team_spg[
+                df_current_team_spg["Waktu"].astype(str).str.startswith(today_str_sup)
+            ].copy()
 
         df_lkk_active_spg = pd.DataFrame()
         if not df_team_spg_today.empty and str(nama_warkop_manual).strip():
@@ -7909,9 +8226,13 @@ def run_app():
 
     # --- 2. FORM INPUT KONSUMEN ---
     if not has_locked_lkk:
+        _watch_for_spg_lkk_lock(
+            team_name=st.session_state["user_spg"],
+            fallback_kota=st.session_state.get("kota_kab", ""),
+        )
         st.error(
             "🔒 **Form Input SPG Terkunci:** Supervisi belum memilih dan menyimpan (**Save Titik LKK**) titik lokasi LKK hari ini. "
-            "Silakan tunggu Supervisi me-lock titik LKK lalu tampilkan **📍 Titik Kunjungan Lapangan** di bawah untuk menekan **🔄 Refresh**."
+            "Setelah Supervisi menyimpan titik, halaman akan terbuka otomatis. Tombol refresh manual tetap tersedia di bagian **📍 Titik Kunjungan Lapangan**."
         )
     elif can_submit_sale and str(nama_spg_manual).strip() != "":
         if city_geofence_result is False:
@@ -8160,30 +8481,11 @@ def run_app():
     st.markdown("---")
     st.markdown(f"### 📈 Ringkasan Performa: {st.session_state['user_spg']} ({nama_spg_manual or 'Semua SPG'})")
 
-    sales_repo_spg = get_sales_repository()
-    spg_filter_state = FilterState(
-        mode="SPG",
-        assigned_team=st.session_state["user_spg"],
-    )
-    # Query O(1) terindeks terkunci pada tim SPG & hari ini (anti-kebocoran lintas tim)
-    df_team_today_indexed = sales_repo_spg.query(spg_filter_state)
-
-    df_all = sales_repo_spg.raw_df
+    df_all = load_admin_dashboard_sales()
     if not df_all.empty and "Promotor" in df_all.columns:
-        df_team_user = df_all[
-            df_all["Promotor"].astype(str).str.strip().str.casefold()
-            == str(st.session_state["user_spg"]).strip().casefold()
-        ].drop(columns=["_dt", "_date", "_team_norm"], errors="ignore").copy()
+        df_team_user = df_all[df_all["Promotor"] == st.session_state["user_spg"]].copy()
     else:
         df_team_user = pd.DataFrame(columns=EXPECTED_COLUMNS)
-
-    if not df_team_user.empty:
-        df_team_user["Waktu_Dt"] = pd.to_datetime(df_team_user["Waktu"], errors="coerce")
-        df_team_user["Tanggal"] = df_team_user["Waktu_Dt"].dt.strftime("%d-%m-%Y")
-        df_team_user = add_custom_week_columns(df_team_user, "Waktu_Dt")
-        df_team_user["Jumlah_Bungkus"] = pd.to_numeric(
-            df_team_user["Jumlah_Bungkus"], errors="coerce"
-        ).fillna(0)
 
     df_user = df_team_user.copy()
     active_spg_name = str(nama_spg_manual or "").strip()
@@ -8427,12 +8729,21 @@ ADMIN_PAGES = {
     'Master_Laporan': render_admin_records,
     'Supabase_SQL': render_admin_sql_editor,
     'Upload_Penjualan': render_admin_upload_sales,
-    'Evaluasi': render_evaluation, 
-    'Evaluasi_Lanjutan': render_evaluation_advanced,
+    'Data_Backup': render_admin_data_backup,
 }
 
 
 def render_admin_page(admin_view: str):
+    if admin_view == "Evaluasi":
+        from pages.admin.evaluation import render_evaluation
+
+        render_evaluation()
+        return
+    if admin_view == "Evaluasi_Lanjutan":
+        from pages.admin.evaluation_advanced import render_evaluation_advanced
+
+        render_evaluation_advanced()
+        return
     ADMIN_PAGES.get(admin_view, render_admin_dashboard)()
 
 
