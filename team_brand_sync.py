@@ -27,7 +27,7 @@ DEFAULT_TEAM_BRANDS_FALLBACK = [
     "LA Bold 16",
     "LA Bold 20",
     "LA Bold 16 - Venue Shamrock",
-    "LA Bold 20- Venue Shamrock",
+    "LA Bold 20 - Venue Shamrock",
 
 ]
 
@@ -80,6 +80,15 @@ def _is_event_team(team_name: str, team_names_map: dict) -> bool:
         }
         for slot_key, team_label in team_names_map.items()
     )
+
+
+def is_event_team(team_name: str, team_names_map: dict | None = None) -> bool:
+    names_dict = (
+        team_names_map
+        if isinstance(team_names_map, dict)
+        else _read_json_safe(TEAM_NAMES_FILE, {})
+    )
+    return _is_event_team(team_name, names_dict)
 
 
 def _read_json_safe(path: str, fallback):
@@ -210,10 +219,9 @@ def resolve_team_allowed_brands(
     prefer_keyword_match: bool = True,
 ) -> list[str]:
     """
-    Team event/venue dapat membawa semua brand aktif. Team dengan keluarga brand
-    yang dikenal dibatasi ke keluarga tersebut; team lain menggabungkan alokasi
-    manual dan brand yang cocok dengan kata kunci.
-    Jika keduanya tidak menghasilkan brand, gunakan seluruh brand aktif.
+    Event/venue mengikuti alokasi manual. Team dengan keluarga brand yang dikenal
+    dibatasi ke keluarga tersebut; team lain menggabungkan alokasi manual dan
+    brand yang cocok dengan kata kunci.
     """
     brands_pool = load_active_brands() if all_brands is None else [
         str(b).strip() for b in all_brands if str(b).strip()
@@ -226,13 +234,6 @@ def resolve_team_allowed_brands(
         if isinstance(team_names_map, dict)
         else _read_json_safe(TEAM_NAMES_FILE, {})
     )
-    if _is_event_team(team_name, names_dict):
-        return brands_pool
-
-    family_brands = _brands_for_team_family(team_name, brands_pool)
-    if family_brands is not None:
-        return family_brands
-
     allocations = (
         _read_json_safe(TEAM_BRANDS_FILE, {})
         if team_brands_map is None
@@ -256,6 +257,13 @@ def resolve_team_allowed_brands(
                     resolved = allowed_lookup.get(str(brand).strip().casefold())
                     if resolved and resolved not in allocated_brands:
                         allocated_brands.append(resolved)
+
+    if _is_event_team(team_name, names_dict):
+        return allocated_brands
+
+    family_brands = _brands_for_team_family(team_name, brands_pool)
+    if family_brands is not None:
+        return family_brands
 
     keywords = extract_team_brand_keywords(team_name)
     keyword_matched = []
