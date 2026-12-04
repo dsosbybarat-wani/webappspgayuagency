@@ -155,8 +155,8 @@ DEFAULT_TARGET_RULES = {
     "LA Ice Mangoboost 16": {"target_spg": 40, "target_team": 80, "group": "LA_Family"},
     "LA Bold 16": {"target_spg": 40, "target_team": 80, "group": "Bold_Family"},
     "LA Bold 20": {"target_spg": 40, "target_team": 80, "group": "Bold_Family"},
-    "LA Bold 16": {"target_spg": 25, "target_team": 50, "group": "Venue_Shamrock"},
-    "LA Bold 20": {"target_spg": 25, "target_team": 50, "group": "Venue_Shamrock"},
+    "LA Bold 16 - Venue Shamrock": {"target_spg": 25, "target_team": 50, "group": "Venue_Shamrock"},
+    "LA Bold 20 - Venue Shamrock": {"target_spg": 25, "target_team": 50, "group": "Venue_Shamrock"},
 
     
     
