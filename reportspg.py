@@ -1387,36 +1387,19 @@ def get_schedule_info_for_team(team_name, target_date=None):
     )
 
 
-def get_schedule_team_names() -> list[str]:
-    df_jadwal = load_jadwal_spg()
-    if df_jadwal is None or df_jadwal.empty:
-        return []
-
-    date_column = _named_column(df_jadwal, "tanggal")
-    team_column = _named_column(df_jadwal, "nama team", "nama tim", "team", "tim")
-    if date_column and team_column:
-        team_cells = df_jadwal[team_column].tolist()
-    else:
-        city_column, district_column = _location_columns(df_jadwal)
-        if not city_column or not district_column:
-            return []
-        date_columns = [
-            column
-            for column in df_jadwal.columns
-            if column not in {city_column, district_column}
-            and _parsed_schedule_date(column) is not None
-        ]
-        team_cells = df_jadwal[date_columns].to_numpy().ravel().tolist()
+def _merge_login_team_names(team_mapping, scheduled_team_names) -> list[str]:
+    candidates = list(team_mapping.values()) if isinstance(team_mapping, dict) else []
+    candidates.extend(scheduled_team_names or [])
 
     names = []
     seen = set()
-    for cell in team_cells:
-        name = normalize_text(cell)
-        if not name or name.casefold() in {"nan", "none", "-"}:
+    for candidate in candidates:
+        name = normalize_text(candidate)
+        key = " ".join(name.casefold().split())
+        if not name or key in {"-", "nan", "none"} or key in seen:
             continue
-        if name.casefold() not in seen:
-            seen.add(name.casefold())
-            names.append(name)
+        seen.add(key)
+        names.append(name)
     return names
 
 
@@ -7225,13 +7208,12 @@ def run_app():
                 st.session_state["login_mode"] = "Rekapitulasi"
                 st.session_state["spg_authenticated_name"] = ""
                 st.rerun()
-
         team_name_mapping = load_master_team_names()
-        list_team = [
-            team_name_mapping[f"Team SPG {i}"]
-            for i in range(1, 21)
-            if team_name_mapping[f"Team SPG {i}"]
-        ]
+        list_team = _merge_login_team_names(
+            team_name_mapping,
+            get_schedule_team_names(),
+        )
+        
         akses_cfg_login = load_master_akses()
 
         if st.session_state["login_mode"] == "Rekapitulasi":
