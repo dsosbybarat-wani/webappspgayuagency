@@ -35,16 +35,19 @@ from schedule_entry import (
     get_scheduled_personnel_for_team,
     get_scheduled_spg_names,
     get_scheduled_vehicles,
+    load_persistent_schedule_once,
     load_details,
     location_master_for_storage,
     normalize_location_master_columns,
+    persist_current_schedule,
     render_today_schedule_editor,
     render_schedule_entry,
+    supervisi_choices,
 )
 from team_brand_sync import match_brands_by_team_name, resolve_team_allowed_brands
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbyQ2Vnf3oiC29G9hVt81GZcZeQVD0WQrR_TY9A4VxlW-5XkG-4URhq9_7U4VviOhIrJfg/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzYvDTlaARKyAqUD2VtXiu0toAJNxLaXClmPXlF8mIHlD-BzHw5tmFIxN3LHZCP_0RoKQ/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -56,6 +59,7 @@ STOK_SUPERVISI_FILE = "stok_rokok_supervisi.json"
 MASTER_AKSES_FILE = "master_akses_user.json"
 MASTER_LOKASI_FILE = "WarkopLKK_Sudah_Validasi_Geotag.xlsx"
 MASTER_SPG_FILE = "master_nama_spg.json"
+MASTER_SUPERVISI_FILE = "master_nama_supervisi.json"
 MASTER_TEAM_BRAND_FILE = "master_team_brand.json"
 MASTER_PLAT_FILE = "master_plat_kendaraan.json"
 MASTER_TEAM_NAME_FILE = "master_nama_team.json"
@@ -999,6 +1003,7 @@ def load_supabase_backup_data():
         },
         "master_data": {
             "nama_spg": read_json_file(MASTER_SPG_FILE),
+            "nama_supervisi": load_master_supervisors(),
             "nama_team": read_json_file(MASTER_TEAM_NAME_FILE),
             "team_brand": read_json_file(MASTER_TEAM_BRAND_FILE),
             "brand_rokok": read_json_file(MASTER_BRAND_FILE),
@@ -1043,6 +1048,7 @@ def restore_supabase_backup(snapshot):
 
     master_file_paths = {
         "nama_spg": MASTER_SPG_FILE,
+        "nama_supervisi": MASTER_SUPERVISI_FILE,
         "nama_team": MASTER_TEAM_NAME_FILE,
         "team_brand": MASTER_TEAM_BRAND_FILE,
         "brand_rokok": MASTER_BRAND_FILE,
@@ -1054,6 +1060,8 @@ def restore_supabase_backup(snapshot):
     files_to_remove = []
     for master_name, file_path in master_file_paths.items():
         if master_name not in master_data:
+            if master_name == "nama_supervisi":
+                continue
             raise RuntimeError(f"Data master `{master_name}` tidak ditemukan pada backup Supabase.")
         master_value = master_data[master_name]
         if master_value is None:
@@ -2534,6 +2542,7 @@ def render_admin_access():
     spv_list_known = sorted(
         set(
             [s.get("supervisi", "") for s in get_scheduled_slots_for_date(None) if s.get("supervisi")]
+            + load_master_supervisors()
             + list(akses_cfg.get("supervisi_pins", {}).keys())
         )
     )
@@ -5253,13 +5262,14 @@ def render_admin_sidebar():
                 ),
                 (
                     "⚙️ Master Data",
-                    {"Master_Akses", "Pengaturan_Geotag", "Master_Nama_Team", "Master_Team", "Master_SPG", "Master_Brand", "Master_Harga", "Master_Plat", "Master_Lokasi"},
+                    {"Master_Akses", "Pengaturan_Geotag", "Master_Nama_Team", "Master_Team", "Master_SPG", "Master_Supervisi", "Master_Brand", "Master_Harga", "Master_Plat", "Master_Lokasi"},
                     [
                         ("🔑 PIN & Hak Akses", "Master_Akses", "admin_nav_access"),
                         ("📍 Pengaturan Geotag", "Pengaturan_Geotag", "admin_nav_geotag"),
                         ("🏷️ Nama Team", "Master_Nama_Team", "admin_nav_team_names"),
                         ("👥 Team & Alokasi Brand", "Master_Team", "admin_nav_teams"),
                         ("👩‍💼 Nama SPG", "Master_SPG", "admin_nav_spgs"),
+                        ("🧑‍💼 Nama Supervisi", "Master_Supervisi", "admin_nav_supervisors"),
                         ("🚬 Merek Rokok & Target", "Master_Brand", "admin_nav_brands"),
                         ("💰 Harga Rokok", "Master_Harga", "admin_nav_prices"),
                         ("🚗 Plat Kendaraan", "Master_Plat", "admin_nav_vehicles"),
@@ -5330,6 +5340,60 @@ def render_admin_spgs():
         st.session_state["admin_view"] = "Dashboard"
         st.rerun()
     st.stop()
+
+
+def render_admin_supervisors():
+    st.markdown("## 🧑‍💼 Master Data: Nama Supervisi")
+    st.caption(
+        "Daftar nama Supervisi ini tersedia sebagai pilihan saat mengatur "
+        "personel pada Jadwal SPG."
+    )
+    supervisors = load_master_supervisors()
+
+    with st.form("form_add_supervisor_master"):
+        new_name = st.text_input(
+            "Nama Supervisi Baru",
+            placeholder="Contoh: Budi",
+        )
+        submitted = st.form_submit_button("➕ Tambah Nama Supervisi")
+        if submitted:
+            clean_name = new_name.strip()
+            existing = {" ".join(name.casefold().split()) for name in supervisors}
+            if not clean_name:
+                st.warning("Mohon masukkan nama Supervisi.")
+            elif " ".join(clean_name.casefold().split()) in existing:
+                st.warning("Nama Supervisi tersebut sudah ada.")
+            else:
+                supervisors.append(clean_name)
+                if save_master_supervisors(supervisors):
+                    st.success(f"Nama Supervisi {clean_name} berhasil ditambahkan.")
+                    st.rerun()
+
+    st.markdown("---")
+    st.markdown("#### 📋 Daftar Nama Supervisi")
+    if not supervisors:
+        st.info("Belum ada nama Supervisi di master data.")
+    for index, name in enumerate(supervisors):
+        col_name, col_action = st.columns([0.8, 0.2])
+        with col_name:
+            st.write(f"**{index + 1}.** {name}")
+        with col_action:
+            if st.button("🗑️ Hapus", key=f"delete_master_supervisor_{index}"):
+                updated = [
+                    item for item in supervisors
+                    if " ".join(item.casefold().split())
+                    != " ".join(name.casefold().split())
+                ]
+                if save_master_supervisors(updated):
+                    st.success(f"Nama Supervisi {name} dihapus dari master.")
+                    st.rerun()
+
+    st.markdown("---")
+    if st.button("⬅️ Kembali ke Dashboard", key="back_master_supervisors"):
+        st.session_state["admin_view"] = "Dashboard"
+        st.rerun()
+    st.stop()
+
 
 # Source: pages/admin/sql_editor.py
 def render_admin_sql_editor():
@@ -6042,6 +6106,9 @@ def _restore_google_sheet_data(data_gs: dict) -> None:
     jadwal_detail = data_gs.get("jadwal_detail")
     if isinstance(jadwal_detail, (dict, list)):
         write_json_atomic(SCHEDULE_DETAIL_FILE, jadwal_detail)
+    nama_supervisi = data_gs.get("nama_supervisi")
+    if isinstance(nama_supervisi, list):
+        save_master_supervisors(nama_supervisi, sync_schedule=False)
 
 
 def render_google_sheet_backup_controls():
@@ -6107,6 +6174,13 @@ def render_google_sheet_backup_controls():
                         "jadwal_spg": ds["jadwal_spg"],
                         "master_warkop": ds["master_warkop"],
                         "jadwal_detail": snapshot["master_data"].get("jadwal_detail"),
+                        "nama_supervisi": [
+                            ["Nama Supervisi"],
+                            *[
+                                [name]
+                                for name in snapshot["master_data"].get("nama_supervisi", [])
+                            ],
+                        ],
                     }
                     res_json = post_google_sheet(payload)
                     if res_json.get("status") == "success":
@@ -6612,6 +6686,47 @@ def load_master_spgs():
 
 def save_master_spgs(spgs):
     write_json_atomic(MASTER_SPG_FILE, spgs)
+
+
+def load_master_supervisors():
+    data = _read_json_safe(MASTER_SUPERVISI_FILE)
+    if isinstance(data, list):
+        names = []
+        seen = set()
+        for value in data:
+            name = str(value or "").strip()
+            key = " ".join(name.casefold().split())
+            if name and key not in seen and key not in {"-", "nan", "none"}:
+                seen.add(key)
+                names.append(name)
+        return names
+    return supervisi_choices()
+
+
+def save_master_supervisors(supervisors, sync_schedule=True):
+    cleaned = []
+    seen = set()
+    for value in supervisors if isinstance(supervisors, list) else []:
+        name = str(value or "").strip()
+        key = " ".join(name.casefold().split())
+        if name and key not in seen and key not in {"-", "nan", "none"}:
+            seen.add(key)
+            cleaned.append(name)
+    try:
+        write_json_atomic(MASTER_SUPERVISI_FILE, cleaned)
+    except (OSError, TypeError, ValueError) as exc:
+        st.error(f"Gagal menyimpan master nama Supervisi: {exc}")
+        return False
+
+    if sync_schedule:
+        try:
+            persist_current_schedule()
+        except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
+            st.warning(
+                "Master nama Supervisi tersimpan di aplikasi, tetapi gagal "
+                f"disinkronkan permanen ke Google Sheets: {exc}"
+            )
+    return True
 
 
 
@@ -7180,6 +7295,8 @@ def run_app():
         st.session_state["spg_form_nonce"] = 0
     if "sup_kontak_nonce" not in st.session_state:
         st.session_state["sup_kontak_nonce"] = 0
+
+    load_persistent_schedule_once()
 
     # ====================================================
     # AKSES TERPISAH HALAMAN ADMIN VIA QUERY PARAM (?page=admin)
@@ -8744,6 +8861,7 @@ ADMIN_PAGES = {
     'Master_Plat': render_admin_vehicles,
     'Master_Team': render_admin_team_brands,
     'Master_SPG': render_admin_spgs,
+    'Master_Supervisi': render_admin_supervisors,
     'Master_Brand': render_admin_brands_targets,
     'Master_Harga': render_admin_prices,
     'Master_Lokasi': render_admin_locations,
