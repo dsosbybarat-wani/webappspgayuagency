@@ -29,8 +29,8 @@ class ScheduleOptionTests(unittest.TestCase):
         self.assertEqual(apel_team, ["D.76 Apel", "D.76 Apel Royal"])
 
     def test_team_brand_choices_combine_manual_allocation_and_name_match(self):
-        brands = ["D.Super 12", "D.Super Kretek", "Brand Baru"]
-        team_allocations = {"Team Super AA 1": ["Brand Baru"]}
+        brands = ["Fresh Cola 16", "Brand Baru"]
+        team_allocations = {"Team Fresh": ["Brand Baru"]}
 
         with patch(
             "schedule_entry.read_json",
@@ -42,11 +42,11 @@ class ScheduleOptionTests(unittest.TestCase):
                 else {}
             ),
         ):
-            allowed_brands = brands_for_team("Team Super AA 1")
+            allowed_brands = brands_for_team("Team Fresh")
 
         self.assertEqual(
             allowed_brands,
-            ["Brand Baru", "D.Super 12", "D.Super Kretek"],
+            ["Brand Baru", "Fresh Cola 16"],
         )
 
     def test_custom_team_uses_allocation_saved_under_its_slot(self):
@@ -55,14 +55,14 @@ class ScheduleOptionTests(unittest.TestCase):
         team_names = {"Team SPG 1": "Team Ibiza"}
 
         with patch(
+            "schedule_entry.team_mapping", return_value=team_names
+        ), patch(
             "schedule_entry.read_json",
             side_effect=lambda path, fallback: (
                 brands
                 if path == "master_brand_rokok.json"
                 else team_allocations
                 if path == "master_team_brand.json"
-                else team_names
-                if path == "master_nama_team.json"
                 else {}
             ),
         ):
@@ -90,6 +90,70 @@ class ScheduleOptionTests(unittest.TestCase):
             allowed_brands = brands_for_team("Team Event Ibiza")
 
         self.assertEqual(allowed_brands, brands)
+
+    def test_brand_family_teams_only_get_their_assigned_brands(self):
+        brands = [
+            "D.Super 12",
+            "D.Super Kretek 12",
+            "D.76 Apel 12",
+            "D.76 Apel Royal 12",
+            "Forte Fuji Apple 20",
+            "Black Matcha K12",
+            "Black Matcha Siro 16",
+            "Black Matcha Kuro 16",
+            "LA Lights 16",
+            "LA Ice 16",
+            "LA Ice Purple Boost 16",
+            "LA Ice Mangoboost 16",
+            "LA Bold 16",
+            "LA Bold 20",
+            "LA Bold 16 - Venue Shamrock",
+            "Brand Baru",
+        ]
+        allocations = {
+            "Team Apel": ["Brand Baru"],
+            "Team Super": ["D.76 Apel 12"],
+            "Team Matcha": ["Brand Baru"],
+            "Team LA Family": ["Brand Baru"],
+            "Team Bold": ["Brand Baru"],
+        }
+
+        with patch(
+            "schedule_entry.read_json",
+            side_effect=lambda path, fallback: (
+                brands
+                if path == "master_brand_rokok.json"
+                else allocations
+                if path == "master_team_brand.json"
+                else {}
+            ),
+        ):
+            self.assertEqual(
+                brands_for_team("Tim Apel"),
+                ["D.76 Apel 12", "D.76 Apel Royal 12"],
+            )
+            self.assertEqual(
+                brands_for_team("Team Super"),
+                ["D.Super 12", "D.Super Kretek 12"],
+            )
+            self.assertEqual(
+                brands_for_team("Team Matcha"),
+                ["Black Matcha K12", "Black Matcha Siro 16", "Black Matcha Kuro 16"],
+            )
+            self.assertEqual(
+                brands_for_team("Team LA Family"),
+                [
+                    "LA Lights 16",
+                    "LA Ice 16",
+                    "LA Ice Purple Boost 16",
+                    "LA Ice Mangoboost 16",
+                ],
+            )
+            self.assertEqual(
+                brands_for_team("Team Bold"),
+                ["LA Bold 16", "LA Bold 20"],
+            )
+            self.assertEqual(brands_for_team("Team Venue"), brands)
 
     @patch(
         "schedule_entry.load_master_akses",
