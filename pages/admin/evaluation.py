@@ -44,7 +44,9 @@ def _render_toggle_table(data, state_key: str, title: str, **kwargs) -> None:
             st.session_state[state_key] = not is_visible
             st.rerun()
     if st.session_state.get(state_key, False):
-        st.dataframe(data, **kwargs)
+        from reportspg import paginate_dataframe
+
+        st.dataframe(paginate_dataframe(data, state_key), **kwargs)
 
 
 def _prepare_period(df_sales: pd.DataFrame, start_date, end_date) -> pd.DataFrame:
@@ -52,8 +54,10 @@ def _prepare_period(df_sales: pd.DataFrame, start_date, end_date) -> pd.DataFram
     if df_sales is None or df_sales.empty:
         return pd.DataFrame()
     work = df_sales.copy()
-    work["Waktu_Dt"] = pd.to_datetime(work["Waktu"], errors="coerce")
-    work["Tanggal_Date"] = work["Waktu_Dt"].dt.date
+    if "Waktu_Dt" not in work.columns:
+        work["Waktu_Dt"] = pd.to_datetime(work["Waktu"], errors="coerce")
+    if "Tanggal_Date" not in work.columns:
+        work["Tanggal_Date"] = work["Waktu_Dt"].dt.date
     work = work[work["Tanggal_Date"].between(start_date, end_date)].copy()
     return work
 
@@ -105,30 +109,31 @@ def _compliance_kehadiran(df_sales: pd.DataFrame, df_schedule: pd.DataFrame) -> 
 def _compliance_jam_kerja(df_sales: pd.DataFrame) -> pd.DataFrame:
     if df_sales is None or df_sales.empty:
         return pd.DataFrame()
-    work = df_sales.dropna(subset=["Waktu_Dt"]).copy()
+    work = df_sales.dropna(subset=["Waktu_Dt"])
     if work.empty:
         return pd.DataFrame()
-
     grouped = (
         work.groupby(["Tanggal_Date", "Nama_SPG", "Promotor"], dropna=False)
         .agg(
-            Jam_Mulai=("Waktu_Dt", "min"),
-            Jam_Selesai=("Waktu_Dt", "max"),
+            Jam_Mulai_Dt=("Waktu_Dt", "min"),
+            Jam_Selesai_Dt=("Waktu_Dt", "max"),
             Jumlah_Entry=("Waktu_Dt", "size"),
         )
         .reset_index()
     )
     grouped["Durasi_Jam"] = (
-        (grouped["Jam_Selesai"] - grouped["Jam_Mulai"]).dt.total_seconds() / 3600
+        (grouped["Jam_Selesai_Dt"] - grouped["Jam_Mulai_Dt"])
+        .dt.total_seconds()
+        / 3600
     ).round(2)
-    grouped["Jam_Mulai_Str"] = grouped["Jam_Mulai"].dt.strftime("%H:%M")
-    grouped["Jam_Selesai_Str"] = grouped["Jam_Selesai"].dt.strftime("%H:%M")
+    grouped["Jam_Mulai"] = grouped["Jam_Mulai_Dt"].dt.strftime("%H:%M")
+    grouped["Jam_Selesai"] = grouped["Jam_Selesai_Dt"].dt.strftime("%H:%M")
 
     def _flag(row):
         flags = []
         try:
-            sh = int(row["Jam_Mulai_Str"].split(":")[0])
-            eh = int(row["Jam_Selesai_Str"].split(":")[0])
+            sh = int(row["Jam_Mulai"].split(":")[0])
+            eh = int(row["Jam_Selesai"].split(":")[0])
         except (ValueError, IndexError):
             return ""
         if sh >= 12:
@@ -142,22 +147,9 @@ def _compliance_jam_kerja(df_sales: pd.DataFrame) -> pd.DataFrame:
         return "; ".join(flags)
 
     grouped["Flag"] = grouped.apply(_flag, axis=1)
-
-    # RENAME dengan aman (hindari duplikat)
-    grouped = grouped.rename(columns={
-        "Tanggal_Date": "Tanggal",
-        "Jam_Mulai_Str": "Jam_Mulai",
-        "Jam_Selesai_Str": "Jam_Selesai",
-    })
-
-    # Pastikan kolom unik — buang kolom duplikat jika ada
-    grouped = grouped.loc[:, ~grouped.columns.duplicated()]
-
-    # Pilih hanya kolom yang dibutuhkan (menghindari sisa kolom bentrok)
-    keep = ["Tanggal", "Nama_SPG", "Promotor", "Jam_Mulai",
-            "Jam_Selesai", "Durasi_Jam", "Jumlah_Entry", "Flag"]
-    existing = [c for c in keep if c in grouped.columns]
-    return grouped[existing]
+    grouped = grouped.rename(columns={"Tanggal_Date": "Tanggal"})
+    return grouped[["Tanggal", "Nama_SPG", "Promotor", "Jam_Mulai",
+                    "Jam_Selesai", "Durasi_Jam", "Jumlah_Entry", "Flag"]]
 
 
 def _compliance_durasi_kunjungan(df_sales: pd.DataFrame) -> pd.DataFrame:
@@ -195,75 +187,50 @@ def _compliance_durasi_kunjungan(df_sales: pd.DataFrame) -> pd.DataFrame:
                     "Waktu_Terakhir", "Jumlah_Entry", "Durasi_Menit", "Flag"]]
 
 
-def _compliance_batas_lkk(start_date=None, end_date=None) -> pd.DataFrame:
-    """
-    Deteksi warkop yang dikunjungi > MAX_KUNJUNGAN_LKK_PER_MINGGU kali per minggu
-    oleh SUPERVISI, dihitung dari JUMLAH BARIS (entry) di
-    rekap_kontak_supervisi.csv untuk warkop tersebut — BUKAN dari
-    Jumlah_Kontak_Manual.
-    """
-    try:
-        from reportspg import load_supervisi_database
-        df_sup = load_supervisi_database()
-    except Exception:
+def _compliance_batas_lkk(df_supervisi: pd.DataFrame) -> pd.DataFrame:
+    if df_supervisi is None or df_supervisi.empty:
         return pd.DataFrame()
-
-    if df_sup is None or df_sup.empty:
-        return pd.DataFrame()
-
-    work = df_sup.copy()
+    work = df_supervisi.copy()
     work["Waktu_Dt"] = pd.to_datetime(work["Waktu"], errors="coerce")
-    work = work.dropna(subset=["Waktu_Dt"])
+    work["Warkop_LKK"] = work["Warkop_LKK"].fillna("").astype(str).str.strip()
+    work = work[
+        work["Waktu_Dt"].notna()
+        & ~work["Warkop_LKK"].str.casefold().isin({"", "-", "nan", "none"})
+    ]
     if work.empty:
         return pd.DataFrame()
-
-    # Filter tanggal (opsional)
-    if start_date is not None and end_date is not None:
-        work["Tanggal_Date"] = work["Waktu_Dt"].dt.date
-        work = work[work["Tanggal_Date"].between(start_date, end_date)]
-        if work.empty:
-            return pd.DataFrame()
-
     work["Minggu"] = work["Waktu_Dt"].dt.to_period("W").astype(str)
-
-    # Kolom nama supervisi: auto-detect
-    sup_col = next(
-        (c for c in ["Supervisi", "Nama_Supervisi", "Nama Supervisi", "Promotor"]
-         if c in work.columns),
-        None,
-    )
-    if sup_col is None:
-        return pd.DataFrame()
-
-    # HITUNG JUMLAH KUNJUNGAN = jumlah baris (entry) per (Minggu, Supervisi, Warkop)
     grouped = (
-        work.groupby(["Minggu", sup_col, "Kota_Kab", "Kecamatan", "Warkop_LKK"], dropna=False)
-        .size()
-        .reset_index(name="Jumlah_Kunjungan")
-        .rename(columns={sup_col: "Supervisi"})
+        work.groupby(["Minggu", "Warkop_LKK"], dropna=False)
+        .size().reset_index(name="Jumlah_Kunjungan")
     )
-
     grouped["Batas"] = MAX_KUNJUNGAN_LKK_PER_MINGGU
     grouped["Status"] = grouped["Jumlah_Kunjungan"].apply(
         lambda x: "⚠️ Melebihi" if x > MAX_KUNJUNGAN_LKK_PER_MINGGU else "✅ Normal"
     )
-
-    grouped = grouped.loc[:, ~grouped.columns.duplicated()]
     return grouped.sort_values("Jumlah_Kunjungan", ascending=False)
 
 
 # ---------------------------------------------------------------------------
 # COMPLIANCE — render
 # ---------------------------------------------------------------------------
-def render_compliance_report(df_sales: pd.DataFrame, start_date, end_date) -> None:
+def render_compliance_report(
+    df_sales: pd.DataFrame,
+    df_supervisi: pd.DataFrame,
+    start_date,
+    end_date,
+) -> None:
     st.markdown("### 📋 Compliance Report — Kepatuhan Kerja SPG")
     st.caption(
         "Membandingkan jadwal vs aktivitas aktual untuk mendeteksi SPG yang tidak "
         "bekerja sesuai jadwal, jam kerja tidak wajar, atau melanggar aturan kunjungan."
     )
 
-    if df_sales is None or df_sales.empty:
-        st.info("Tidak ada data penjualan pada rentang tanggal ini.")
+    if (
+        (df_sales is None or df_sales.empty)
+        and (df_supervisi is None or df_supervisi.empty)
+    ):
+        st.info("Tidak ada data penjualan atau laporan supervisi pada rentang tanggal ini.")
         return
 
     # 1. Kehadiran vs Jadwal
@@ -274,7 +241,11 @@ def render_compliance_report(df_sales: pd.DataFrame, start_date, end_date) -> No
         sched = _build_schedule_lookup(d.date())
         if sched.empty:
             continue
-        day_sales = df_sales[df_sales["Tanggal_Date"] == d.date()]
+        day_sales = (
+            df_sales[df_sales["Tanggal_Date"] == d.date()]
+            if df_sales is not None and not df_sales.empty
+            else pd.DataFrame()
+        )
         frames.append(_compliance_kehadiran(day_sales, sched))
     if frames:
         df_hadir = pd.concat(frames, ignore_index=True)
@@ -319,21 +290,21 @@ def render_compliance_report(df_sales: pd.DataFrame, start_date, end_date) -> No
         )
 
     # 4. Batas Kunjungan LKK
-    st.markdown("#### 4️⃣ Pelanggaran Batas Kunjungan LKK per Minggu (Per Supervisi)")
+    st.markdown("#### 4️⃣ Pelanggaran Batas Kunjungan LKK per Minggu")
     st.caption(
-        f"Batas maksimal {MAX_KUNJUNGAN_LKK_PER_MINGGU} kali kunjungan per warkop per minggu "
-        "per **Supervisi** — dihitung dari jumlah entry di rekap kontak supervisi, "
-        "bukan dari Jumlah_Kontak_Manual."
+        f"Batas maksimal {MAX_KUNJUNGAN_LKK_PER_MINGGU} kunjungan per warkop "
+        "per minggu, dihitung dari laporan supervisi seluruh team (satu laporan "
+        "pada satu titik dihitung sebagai satu kunjungan)."
     )
-    df_lkk = _compliance_batas_lkk(start_date, end_date)
+    df_lkk = _compliance_batas_lkk(df_supervisi)
     if df_lkk.empty:
-        st.info("Belum ada data kontak supervisi untuk dianalisis pada rentang tanggal ini.")
+        st.info("Tidak ada data kunjungan LKK.")
     else:
         n_lebih = int(df_lkk["Status"].str.startswith("⚠️").sum())
-        st.metric("⚠️ Kunjungan Supervisi Melebihi Batas", n_lebih)
+        st.metric("⚠️ Warkop Melebihi Batas", n_lebih)
         _render_toggle_table(
             df_lkk, "eval_tbl_lkk",
-            "Tabel Batas Kunjungan LKK per Supervisi",
+            "Tabel Batas Kunjungan LKK",
             use_container_width=True, hide_index=True,
         )
 
@@ -668,24 +639,34 @@ def render_evaluation():
 
     # Muat database
     try:
-        from reportspg import load_database
-        df_raw = load_database()
+        from reportspg import load_admin_dashboard_sales, load_supervisi_database
+        df_raw = load_admin_dashboard_sales()
+        df_supervisi_raw = load_supervisi_database()
     except Exception as exc:
         st.error(f"Gagal memuat database: {exc}")
         return
 
-    if df_raw is None or df_raw.empty:
-        st.info("Belum ada data penjualan di database.")
+    if (
+        (df_raw is None or df_raw.empty)
+        and (df_supervisi_raw is None or df_supervisi_raw.empty)
+    ):
+        st.info("Belum ada data penjualan atau laporan supervisi di database.")
         return
 
     df_sales = _prepare_period(df_raw, start_date, end_date)
+    df_supervisi = _prepare_period(df_supervisi_raw, start_date, end_date)
 
     tab_comp, tab_integ = st.tabs([
         "📋 Compliance Report",
         "🔍 Data Integrity Report",
     ])
     with tab_comp:
-        render_compliance_report(df_sales, start_date, end_date)
+        render_compliance_report(
+            df_sales,
+            df_supervisi,
+            start_date,
+            end_date,
+        )
     with tab_integ:
         render_data_integrity_report(df_sales, start_date, end_date)
 
