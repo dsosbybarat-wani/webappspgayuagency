@@ -2795,6 +2795,9 @@ def _select_all_filter_options(state_key, options):
     st.session_state[state_key] = list(options)
 
 
+ALL_BRAND_OPTION = "All Brand"
+
+
 def _render_admin_date_range_filter(
     key_prefix: str,
     default_start: date | None = None,
@@ -2806,48 +2809,33 @@ def _render_admin_date_range_filter(
     end_key = f"{key_prefix}_end"
     applied_start_key = f"{key_prefix}_applied_start"
     applied_end_key = f"{key_prefix}_applied_end"
-    brand_key = f"{key_prefix}_brands"
+    brand_key = f"{key_prefix}_brand"
     applied_brand_key = f"{key_prefix}_applied_brands"
     brand_options_key = f"{key_prefix}_brand_options"
+
     show_brand_filter = brand_options is not None
-    brand_options = list(brand_options or [])
+    clean_brand_options = list(dict.fromkeys(brand_options or []))
+    brand_choices = [ALL_BRAND_OPTION] + clean_brand_options
+
     if show_brand_filter:
         previous_brand_options = st.session_state.get(brand_options_key)
-        if previous_brand_options is not None:
-            selected_brands = st.session_state.get(
-                brand_key, previous_brand_options
-            )
-            applied_brands = st.session_state.get(
-                applied_brand_key, previous_brand_options
-            )
-            st.session_state[brand_key] = (
-                brand_options
-                if selected_brands == previous_brand_options
-                else [
-                    brand
-                    for brand in selected_brands
-                    if brand in brand_options
-                ]
-            )
-            st.session_state[applied_brand_key] = (
-                brand_options
-                if applied_brands == previous_brand_options
-                else [
-                    brand
-                    for brand in applied_brands
-                    if brand in brand_options
-                ]
-            )
-        st.session_state[brand_options_key] = brand_options
+        current_choice = st.session_state.get(brand_key)
+        if previous_brand_options is not None and current_choice not in (
+            None,
+            ALL_BRAND_OPTION,
+        ):
+            if current_choice not in clean_brand_options:
+                st.session_state[brand_key] = ALL_BRAND_OPTION
+        st.session_state[brand_options_key] = clean_brand_options
+
     st.session_state.setdefault(start_key, default_start or today)
     st.session_state.setdefault(end_key, default_end or today)
     st.session_state.setdefault(applied_start_key, st.session_state[start_key])
     st.session_state.setdefault(applied_end_key, st.session_state[end_key])
+
     if show_brand_filter:
-        st.session_state.setdefault(brand_key, brand_options)
-        st.session_state.setdefault(
-            applied_brand_key, st.session_state[brand_key]
-        )
+        st.session_state.setdefault(brand_key, ALL_BRAND_OPTION)
+        st.session_state.setdefault(applied_brand_key, list(clean_brand_options))
 
     date_columns = st.columns(2)
     with date_columns[0]:
@@ -2858,15 +2846,13 @@ def _render_admin_date_range_filter(
     if show_brand_filter:
         brand_columns = st.columns([5, 1])
         with brand_columns[0]:
-            brand_choices = ["All Brand"] + list(brand_options)
             st.selectbox(
                 "Filter Brand / Merek Rokok",
                 options=brand_choices,
                 key=brand_key,
             )
-        
         st.caption(
-            "Pilih satu atau beberapa brand, atau tekan Pilih Semua."
+            "Pilih satu brand atau pilih 'All Brand' untuk menampilkan semua brand."
         )
 
     preset_columns = st.columns(3)
@@ -2897,9 +2883,11 @@ def _render_admin_date_range_filter(
             st.session_state[applied_start_key] = start
             st.session_state[applied_end_key] = end
             if show_brand_filter:
-                st.session_state[applied_brand_key] = list(
-                    st.session_state[brand_key]
-                )
+                chosen = st.session_state.get(brand_key, ALL_BRAND_OPTION)
+                if chosen == ALL_BRAND_OPTION or not chosen:
+                    st.session_state[applied_brand_key] = list(clean_brand_options)
+                else:
+                    st.session_state[applied_brand_key] = [chosen]
             st.session_state[f"{key_prefix}_invalid_range"] = False
 
     if st.session_state.get(f"{key_prefix}_invalid_range"):
@@ -2908,9 +2896,8 @@ def _render_admin_date_range_filter(
     return (
         st.session_state[applied_start_key],
         st.session_state[applied_end_key],
-        st.session_state.get(applied_brand_key, []),
+        st.session_state.get(applied_brand_key, []) if show_brand_filter else [],
     )
-
 
 def _get_brand_filter_options(sales: pd.DataFrame) -> list[str]:
     brands = list(load_master_brands())
