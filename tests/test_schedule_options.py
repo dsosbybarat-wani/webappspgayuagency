@@ -70,9 +70,12 @@ class ScheduleOptionTests(unittest.TestCase):
 
         self.assertEqual(allowed_brands, ["LA Bold 20"])
 
-    def test_event_team_can_bring_all_active_brands(self):
-        brands = ["LA Bold 20", "Brand Baru"]
-        team_allocations = {"Team SPG 1": ["LA Bold 20"]}
+    def test_event_team_uses_only_brands_selected_in_master_allocation(self):
+        brands = ["LA Bold 20", "Brand Baru", "LA Ice 16"]
+        team_allocations = {
+            "Team Event Ibiza": ["Brand Baru", "LA Ice 16"],
+            "Team SPG 1": ["LA Bold 20"],
+        }
         team_names = {"Team SPG 1": "Team Event Ibiza"}
 
         with patch(
@@ -89,7 +92,19 @@ class ScheduleOptionTests(unittest.TestCase):
         ):
             allowed_brands = brands_for_team("Team Event Ibiza")
 
-        self.assertEqual(allowed_brands, brands)
+        self.assertEqual(allowed_brands, ["Brand Baru", "LA Ice 16"])
+
+    def test_venue_team_without_manual_allocation_has_no_allowed_brands(self):
+        brands = ["LA Bold 20", "Brand Baru"]
+        with patch(
+            "schedule_entry.read_json",
+            side_effect=lambda path, fallback: (
+                brands if path == "master_brand_rokok.json" else {}
+            ),
+        ):
+            allowed_brands = brands_for_team("Team Venue Shamrock")
+
+        self.assertEqual(allowed_brands, [])
 
     def test_brand_family_teams_only_get_their_assigned_brands(self):
         brands = [
@@ -108,6 +123,7 @@ class ScheduleOptionTests(unittest.TestCase):
             "LA Bold 16",
             "LA Bold 20",
             "LA Bold 16 - Venue Shamrock",
+            "LA Bold 20 - Venue Shamrock",
             "Brand Baru",
         ]
         allocations = {
@@ -116,6 +132,7 @@ class ScheduleOptionTests(unittest.TestCase):
             "Team Matcha": ["Brand Baru"],
             "Team LA Family": ["Brand Baru"],
             "Team Bold": ["Brand Baru"],
+            "Team Venue/Event LA Bold - Shamrock": ["LA Bold 16 - Venue Shamrock"],
         }
 
         with patch(
@@ -153,7 +170,10 @@ class ScheduleOptionTests(unittest.TestCase):
                 brands_for_team("Team Bold"),
                 ["LA Bold 16", "LA Bold 20"],
             )
-            self.assertEqual(brands_for_team("Team Venue"), brands)
+            self.assertEqual(
+                brands_for_team("Team Venue/Event LA Bold - Shamrock"),
+                ["LA Bold 16 - Venue Shamrock"],
+            )
 
     @patch(
         "schedule_entry.load_master_akses",
