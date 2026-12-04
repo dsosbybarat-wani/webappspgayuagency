@@ -26,6 +26,8 @@ DEFAULT_TEAM_BRANDS_FALLBACK = [
     "LA Ice Mangoboost 16",
     "LA Bold 16",
     "LA Bold 20",
+    "LA Bold 16 - Venue Shamrock",
+    "LA Bold 20- Venue Shamrock",
 
 ]
 
@@ -340,6 +342,8 @@ DEFAULT_HARGA_KONSUMEN_FALLBACK = {
     "LA Ice Mangoboost 16": 36000,
     "LA Bold 20": 40000,
     "LA Bold 16": 31000,
+    "LA Bold 16 - Venue Shamrock": 31000,
+    "LA Bold 20 - Venue Shamrock": 40.000,
 }
 
 
