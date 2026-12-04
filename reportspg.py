@@ -2856,22 +2856,15 @@ def _render_admin_date_range_filter(
         st.date_input("Sampai", key=end_key)
 
     if show_brand_filter:
-        brand_columns = st.columns([5, 1])
-        with brand_columns[0]:
-            st.multiselect(
-                "Filter Brand / Merek Rokok",
-                options=brand_options,
-                key=brand_key,
-            )
-        with brand_columns[1]:
-            st.button(
-                "Pilih Semua",
-                key=f"{key_prefix}_select_all_brands",
-                on_click=_select_all_filter_options,
-                args=(brand_key, brand_options),
-                disabled=not brand_options,
-                use_container_width=True,
-            )
+    brand_columns = st.columns([5, 1])
+    with brand_columns[0]:
+        brand_choices = ["All Brand"] + list(brand_options)
+        st.selectbox(
+            "Filter Brand / Merek Rokok",
+            options=brand_choices,
+            key=brand_key,
+        )
+        
         st.caption(
             "Pilih satu atau beberapa brand, atau tekan Pilih Semua."
         )
