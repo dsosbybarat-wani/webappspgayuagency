@@ -53,8 +53,11 @@ DEFAULT_HARGA_KONSUMEN = {
     "LA Ice 16": 36000,
     "LA Ice Purple Boost 16": 36000,
     "LA Ice Mangoboost 16": 36000,
-    "LA Bold 20": 36000,
-    "LA Bold 16": 40000,
+    "LA Bold 20": 40000,
+    "LA Bold 16": 31000,
+    "LA Bold 20 - Venue Shamrock": 40000,
+    "LA Bold 16 - Venue Shamrock": 31000,
+    
     
 }
 
