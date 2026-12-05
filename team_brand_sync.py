@@ -240,81 +240,93 @@ def _resolve_allocated_brands(
     return allocated_brands
 
 
-def resolve_team_allowed_brands(
+def _normalize_text(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text or "")
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", text.lower()).strip()
+
+
+def _extract_event_venue_keywords(team_name: str, aliases: Optional[Iterable[str]] = None) -> List[str]:
+    candidates = [team_name] + (list(aliases) if aliases else [])
+    stop_tokens = {"team", "spg", "event", "venue", "and", "dan", "the"}
+
+    for raw in candidates:
+        norm = _normalize_text(raw)
+        if "event" not in norm and "venue" not in norm:
+            continue
+
+        # Ambil bagian setelah kata 'event' atau 'venue'
+        match = re.search(r"\b(?:event|venue)\b\s*[:\-–/]?\s*(.+)$", norm)
+        target = match.group(1) if match else norm
+
+        # Pecah berdasarkan pemisah umum (-, /, &, koma, spasi)
+        tokens = re.split(r"[\s\-–/,&+|()]+", target)
+        keywords = [t for t in tokens if t and len(t) > 1 and t not in stop_tokens]
+
+        # Hilangkan duplikat sambil menjaga urutan
+        return list(dict.fromkeys(keywords))
+
+    return []
+
+
+def resolve_event_venue_brands(
     team_name: str,
-    all_brands: list[str] | None = None,
-    team_brands_map: dict | None = None,
-    team_names_map: dict | None = None,
-    prefer_keyword_match: bool = True,
-) -> list[str]:
-    """
-    Menentukan daftar brand yang boleh dibawa oleh sebuah team.
+    active_brands: List[str],
+    manual_brands: Optional[List[str]] = None,
+    aliases: Optional[Iterable[str]] = None,
+    fallback_to_all: bool = True,
+) -> List[str]:
+    active_set = {b: b for b in active_brands}
+    norm_to_active = {_normalize_text(b): b for b in active_brands}
 
-    Aturan:
-    - Team event/venue: pakai alokasi manual dari Master Data jika ada.
-      Jika alokasi kosong, baru fallback ke seluruh brand aktif.
-    - Team dengan keluarga brand dikenal (Matcha/Apel/Super/LA/Bold):
-      dibatasi ke keluarga tersebut. Jika ada alokasi manual, iris dengan
-      keluarga tersebut (fallback ke keluarga jika irisan kosong).
-    - Team lain: gabungan alokasi manual + brand yang cocok kata kunci.
-    - Jika tidak ada hasil, gunakan seluruh brand aktif.
-    """
-    brands_pool = load_active_brands() if all_brands is None else [
-        str(b).strip() for b in all_brands if str(b).strip()
-    ]
-    if not brands_pool:
-        return []
+    # 1. Jika ada alokasi manual, gunakan yang terdaftar di brand aktif
+    if manual_brands:
+        resolved_manual = []
+        for b in manual_brands:
+            if b in active_set and b not in resolved_manual:
+                resolved_manual.append(b)
+            else:
+                nb = _normalize_text(b)
+                if nb in norm_to_active and norm_to_active[nb] not in resolved_manual:
+                    resolved_manual.append(norm_to_active[nb])
+        if resolved_manual:
+            return resolved_manual
 
-    names_dict = (
-        team_names_map
-        if isinstance(team_names_map, dict)
-        else _read_json_safe(TEAM_NAMES_FILE, {})
-    )
-
-    allocations = (
-        _read_json_safe(TEAM_BRANDS_FILE, {})
-        if team_brands_map is None
-        else team_brands_map
-    )
-
-    # Alokasi manual diambil lebih dulu — berlaku juga untuk team event/venue.
-    allocated_brands = _resolve_allocated_brands(
-        team_name=team_name,
-        brands_pool=brands_pool,
-        allocations=allocations,
-        names_dict=names_dict,
-    )
-
-    # Team event/venue: hormati alokasi manual, fallback ke semua brand.
-    if _is_event_team(team_name, names_dict):
-        return allocated_brands or brands_pool
-
-    # Team dengan keluarga brand dikenal.
-    family_brands = _brands_for_team_family(team_name, brands_pool)
-    if family_brands is not None:
-        if allocated_brands:
-            intersection = [b for b in allocated_brands if b in family_brands]
-            return intersection or family_brands
-        return family_brands
-
-    # Team lain: alokasi manual + cocok kata kunci.
-    keywords = extract_team_brand_keywords(team_name)
-    keyword_matched = []
-    if prefer_keyword_match and keywords:
-        keyword_matched = [
-            brand
-            for brand in brands_pool
-            if any(kw in brand.casefold() for kw in keywords)
+    # 2. Aturan AND: semua kata kunci wajib ada di nama brand
+    keywords = _extract_event_venue_keywords(team_name, aliases=aliases)
+    if keywords:
+        matched = [
+            brand for brand in active_brands
+            if all(kw in _normalize_text(brand) for kw in keywords)
         ]
+        if matched:
+            return matched
 
-    resolved_brands = list(allocated_brands)
-    for brand in keyword_matched:
-        if brand not in resolved_brands:
-            resolved_brands.append(brand)
-    if resolved_brands:
-        return resolved_brands
+    # 3. Fallback jika tidak ada yang cocok dengan semua kata kunci
+    return list(active_brands) if fallback_to_all else []
 
-    return match_brands_by_team_name(team_name, brands_pool)
+
+# --- Setter Helper ---
+def set_team_allowed_brands(
+    master_team_brand: dict,
+    team_name: str,
+    brands: List[str],
+    active_brands: Optional[List[str]] = None,
+) -> dict:
+    """Setter untuk menyimpan/memperbarui alokasi brand tim secara eksplisit."""
+    if active_brands is not None:
+        active_norm = {_normalize_text(b): b for b in active_brands}
+        cleaned = []
+        for b in brands:
+            nb = _normalize_text(b)
+            target = active_brands[active_brands.index(b)] if b in active_brands else active_norm.get(nb)
+            if target and target not in cleaned:
+                cleaned.append(target)
+    else:
+        cleaned = list(dict.fromkeys(brands))
+
+    master_team_brand[team_name] = cleaned
+    return master_team_brand
 
 
 def sync_masters_from_schedule_upload(
