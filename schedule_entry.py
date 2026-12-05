@@ -15,7 +15,7 @@ import streamlit as st
 from team_brand_sync import resolve_team_allowed_brands, sync_masters_from_schedule_upload
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbyMPurfRIeB3x4vFS71DwvJXQV_TEAN4pYmwxlAkCWOYr8qMimv2cz9aZ2-n1vtQW5QXw/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzaQ7QoC0SIV2ZhwlQjzkoZ6k9bNgADrF6gya4PK6Fxl4pQs0spAps2Cr9oNaBFsNR-HA/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
