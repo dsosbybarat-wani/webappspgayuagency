@@ -2927,13 +2927,72 @@ def _open_admin_view(view: str) -> None:
 def _set_admin_date_range_preset(preset: str, key_prefix: str) -> None:
     today = (datetime.utcnow() + timedelta(hours=7)).date()
     if preset == "7 Hari":
-        start = today - timedelta(days=6)
+        mode = "last_7_days"
     elif preset == "Bulan Ini":
-        start = today.replace(day=1)
+        mode = "this_month"
     else:
-        start = today
+        mode = "today"
+    start, end = _admin_date_range_for_mode(mode, today)
     st.session_state[f"{key_prefix}_start"] = start
-    st.session_state[f"{key_prefix}_end"] = today
+    st.session_state[f"{key_prefix}_end"] = end
+    st.session_state[f"{key_prefix}_range_mode"] = mode
+
+
+def _admin_date_range_for_mode(mode: str, today: date) -> tuple[date, date]:
+    if mode == "last_7_days":
+        return today - timedelta(days=6), today
+    if mode == "this_month":
+        return today.replace(day=1), today
+    return today, today
+
+
+def _mark_admin_date_range_manual(key_prefix: str) -> None:
+    st.session_state[f"{key_prefix}_range_mode"] = "manual"
+
+
+def _advance_admin_date_range_state(state, key_prefix: str, today: date) -> None:
+    today_key = f"{key_prefix}_range_today"
+    mode_key = f"{key_prefix}_range_mode"
+    applied_mode_key = f"{key_prefix}_applied_range_mode"
+    previous_today = state.get(today_key)
+    if previous_today is None:
+        yesterday = today - timedelta(days=1)
+        if (
+            state.get(mode_key, "today") == "today"
+            and state.get(applied_mode_key, "today") == "today"
+            and state.get(f"{key_prefix}_start") == yesterday
+            and state.get(f"{key_prefix}_end") == yesterday
+            and state.get(f"{key_prefix}_applied_start") == yesterday
+            and state.get(f"{key_prefix}_applied_end") == yesterday
+        ):
+            for key in (
+                f"{key_prefix}_start",
+                f"{key_prefix}_end",
+                f"{key_prefix}_applied_start",
+                f"{key_prefix}_applied_end",
+            ):
+                state[key] = today
+        state[today_key] = today
+        return
+    if previous_today == today:
+        return
+
+    mode_keys = (
+        (f"{key_prefix}_range_mode", f"{key_prefix}_start", f"{key_prefix}_end"),
+        (
+            f"{key_prefix}_applied_range_mode",
+            f"{key_prefix}_applied_start",
+            f"{key_prefix}_applied_end",
+        ),
+    )
+    for mode_key, start_key, end_key in mode_keys:
+        mode = state.get(mode_key, "today")
+        if mode == "manual":
+            continue
+        start, end = _admin_date_range_for_mode(mode, today)
+        state[start_key] = start
+        state[end_key] = end
+    state[today_key] = today
 
 
 def _select_all_filter_options(state_key, options):
@@ -2977,6 +3036,12 @@ def _render_admin_date_range_filter(
     st.session_state.setdefault(end_key, default_end or today)
     st.session_state.setdefault(applied_start_key, st.session_state[start_key])
     st.session_state.setdefault(applied_end_key, st.session_state[end_key])
+    st.session_state.setdefault(f"{key_prefix}_range_mode", "today")
+    st.session_state.setdefault(
+        f"{key_prefix}_applied_range_mode",
+        st.session_state[f"{key_prefix}_range_mode"],
+    )
+    _advance_admin_date_range_state(st.session_state, key_prefix, today)
 
     if show_brand_filter:
         st.session_state.setdefault(brand_key, ALL_BRAND_OPTION)
@@ -2984,9 +3049,19 @@ def _render_admin_date_range_filter(
 
     date_columns = st.columns(2)
     with date_columns[0]:
-        st.date_input("Dari", key=start_key)
+        st.date_input(
+            "Dari",
+            key=start_key,
+            on_change=_mark_admin_date_range_manual,
+            args=(key_prefix,),
+        )
     with date_columns[1]:
-        st.date_input("Sampai", key=end_key)
+        st.date_input(
+            "Sampai",
+            key=end_key,
+            on_change=_mark_admin_date_range_manual,
+            args=(key_prefix,),
+        )
 
     if show_brand_filter:
         brand_columns = st.columns([5, 1])
@@ -3027,6 +3102,9 @@ def _render_admin_date_range_filter(
         else:
             st.session_state[applied_start_key] = start
             st.session_state[applied_end_key] = end
+            st.session_state[f"{key_prefix}_applied_range_mode"] = st.session_state[
+                f"{key_prefix}_range_mode"
+            ]
             if show_brand_filter:
                 chosen = st.session_state.get(brand_key, ALL_BRAND_OPTION)
                 if chosen == ALL_BRAND_OPTION or not chosen:
