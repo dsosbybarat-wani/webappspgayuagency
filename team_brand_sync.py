@@ -2,39 +2,23 @@ import json
 import os
 import re
 
+from shared_helpers import DEFAULT_BRAND_NAMES
+
 TEAM_NAMES_FILE = "master_nama_team.json"
 TEAM_BRANDS_FILE = "master_team_brand.json"
 BRANDS_FILE = "master_brand_rokok.json"
 VEHICLES_FILE = "master_plat_kendaraan.json"
 MASTER_SPG_FILE = "master_nama_spg.json"
 
-DEFAULT_TEAM_BRANDS_FALLBACK = [
-    "D.Super 12",
-    "D.Super Kretek 12",
-    "MLD Fresh Cola 16",
-    "D.76 Apel 12",
-    "D.76 Apel Royal 12",
-    "Djarum 76 Aksara 12",
-    "Black Matcha K12",
-    "Black Matcha Siro 16",
-    "Black Matcha Kuro 16",
-    "Forte Fuji Apple 20",
-    "Forte Hokkaido Melon 20",
-    "LA Lights 16",
-    "LA Ice 16",
-    "LA Ice Purple Boost 16",
-    "LA Ice Mangoboost 16",
-    "LA Bold 16",
-    "LA Bold 20",
-    "LA Bold 16 - Venue Shamrock",
-    "LA Bold 20- Venue Shamrock",
-]
+DEFAULT_TEAM_BRANDS_FALLBACK = list(DEFAULT_BRAND_NAMES)
 
 # Kata non-varian pada nama team yang diabaikan saat mencocokkan brand otomatis
 TEAM_KEYWORD_STOPWORDS = {
     "team",
     "tim",
     "spg",
+    "event",
+    "venue",
     "yc1",
     "yc2",
     "yc3",
@@ -136,6 +120,23 @@ def extract_team_brand_keywords(team_name: str) -> list[str]:
     return keywords
 
 
+def _brands_for_event_team(team_name: str, brands_pool: list[str]) -> list[str]:
+    """Memilih semua brand yang memenuhi seluruh kata kunci team Event/Venue."""
+    normalized_team = normalize_team_label(team_name)
+    if not ("event" in normalized_team or "venue" in normalized_team):
+        return []
+
+    keywords = extract_team_brand_keywords(team_name)
+    if not keywords:
+        return []
+
+    return [
+        brand
+        for brand in brands_pool
+        if all(keyword in brand.casefold() for keyword in keywords)
+    ]
+
+
 def match_brands_by_team_name(team_name: str, all_brands: list[str]) -> list[str]:
     clean_brands = [str(b).strip() for b in all_brands if str(b).strip()]
     if not clean_brands:
@@ -206,38 +207,55 @@ def _resolve_allocated_brands(
     brands_pool: list[str],
     allocations: dict,
     names_dict: dict,
-) -> list[str]:
+) -> tuple[bool, list[str], bool]:
     """
     Mengambil brand yang dialokasikan manual untuk sebuah team dari
     master_team_brand.json, dengan mempertimbangkan alias di master_nama_team.json.
     """
     if not isinstance(allocations, dict) or not allocations:
-        return []
+        return False, [], False
 
     norm_target = normalize_team_label(team_name)
-    candidate_keys = {norm_target}
+    allowed_lookup = {b.casefold(): b for b in brands_pool}
+
+    def resolve_entry(candidate_key: str) -> tuple[bool, list[str]]:
+        for raw_key, assigned_list in allocations.items():
+            if (
+                normalize_team_label(raw_key) != candidate_key
+                or not isinstance(assigned_list, list)
+            ):
+                continue
+            resolved_brands = []
+            for brand in assigned_list:
+                resolved = allowed_lookup.get(str(brand).strip().casefold())
+                if resolved and resolved not in resolved_brands:
+                    resolved_brands.append(resolved)
+            return True, resolved_brands
+        return False, []
+
+    found, allocated_brands = resolve_entry(norm_target)
+    if found:
+        return True, allocated_brands, True
+
     if isinstance(names_dict, dict):
         for slot_key, alias_val in names_dict.items():
             if normalize_team_label(alias_val) == norm_target:
-                candidate_keys.add(normalize_team_label(slot_key))
+                found, allocated_brands = resolve_entry(
+                    normalize_team_label(slot_key)
+                )
+                if found:
+                    return True, allocated_brands, False
             elif (
                 normalize_team_label(slot_key) == norm_target
                 and str(alias_val or "").strip()
             ):
-                candidate_keys.add(normalize_team_label(alias_val))
+                found, allocated_brands = resolve_entry(
+                    normalize_team_label(alias_val)
+                )
+                if found:
+                    return True, allocated_brands, False
 
-    allowed_lookup = {b.casefold(): b for b in brands_pool}
-    allocated_brands: list[str] = []
-    for raw_key, assigned_list in allocations.items():
-        if (
-            normalize_team_label(raw_key) in candidate_keys
-            and isinstance(assigned_list, list)
-        ):
-            for brand in assigned_list:
-                resolved = allowed_lookup.get(str(brand).strip().casefold())
-                if resolved and resolved not in allocated_brands:
-                    allocated_brands.append(resolved)
-    return allocated_brands
+    return False, [], False
 
 
 def resolve_team_allowed_brands(
@@ -251,13 +269,10 @@ def resolve_team_allowed_brands(
     Menentukan daftar brand yang boleh dibawa oleh sebuah team.
 
     Aturan:
-    - Team event/venue: pakai alokasi manual dari Master Data jika ada.
-      Jika alokasi kosong, baru fallback ke seluruh brand aktif.
-    - Team dengan keluarga brand dikenal (Matcha/Apel/Super/LA/Bold):
-      dibatasi ke keluarga tersebut. Jika ada alokasi manual, iris dengan
-      keluarga tersebut (fallback ke keluarga jika irisan kosong).
-    - Team lain: gabungan alokasi manual + brand yang cocok kata kunci.
-    - Jika tidak ada hasil, gunakan seluruh brand aktif.
+    - Alokasi manual yang tersimpan untuk nama team menjadi pilihan utama.
+    - Alokasi slot lama yang berisi seluruh katalog dianggap sebagai default
+      otomatis; pilihan default kemudian mengikuti nama team.
+    - Team tanpa alokasi memakai pencocokan Event/Venue atau keluarga brand.
     """
     brands_pool = load_active_brands() if all_brands is None else [
         str(b).strip() for b in all_brands if str(b).strip()
@@ -277,27 +292,36 @@ def resolve_team_allowed_brands(
         else team_brands_map
     )
 
-    # Alokasi manual diambil lebih dulu — berlaku juga untuk team event/venue.
-    allocated_brands = _resolve_allocated_brands(
+    has_allocation, allocated_brands, exact_allocation = _resolve_allocated_brands(
         team_name=team_name,
         brands_pool=brands_pool,
         allocations=allocations,
         names_dict=names_dict,
     )
+    default_brand_keys = {name.casefold() for name in DEFAULT_BRAND_NAMES}
+    active_default_brands = {
+        brand.casefold() for brand in brands_pool
+    } & default_brand_keys
+    is_legacy_all_brands_slot = (
+        has_allocation
+        and not exact_allocation
+        and len(active_default_brands) >= 5
+        and {brand.casefold() for brand in allocated_brands} == active_default_brands
+    )
+    if has_allocation and not is_legacy_all_brands_slot:
+        return allocated_brands
 
-    # Team event/venue: hormati alokasi manual, fallback ke semua brand.
+    # Team event/venue: cocokkan semua kata kunci nama team terhadap nama brand.
+    # Contoh: "bold" + "shamrock" hanya mengembalikan varian Bold Shamrock.
     if _is_event_team(team_name, names_dict):
-        return allocated_brands or brands_pool
+        return _brands_for_event_team(team_name, brands_pool)
 
     # Team dengan keluarga brand dikenal.
     family_brands = _brands_for_team_family(team_name, brands_pool)
     if family_brands is not None:
-        if allocated_brands:
-            intersection = [b for b in allocated_brands if b in family_brands]
-            return intersection or family_brands
         return family_brands
 
-    # Team lain: alokasi manual + cocok kata kunci.
+    # Team umum: cocokkan kata kunci, lalu gunakan fallback nama team.
     keywords = extract_team_brand_keywords(team_name)
     keyword_matched = []
     if prefer_keyword_match and keywords:
@@ -307,12 +331,8 @@ def resolve_team_allowed_brands(
             if any(kw in brand.casefold() for kw in keywords)
         ]
 
-    resolved_brands = list(allocated_brands)
-    for brand in keyword_matched:
-        if brand not in resolved_brands:
-            resolved_brands.append(brand)
-    if resolved_brands:
-        return resolved_brands
+    if keyword_matched:
+        return keyword_matched
 
     return match_brands_by_team_name(team_name, brands_pool)
 
@@ -332,8 +352,7 @@ def sync_masters_from_schedule_upload(
     - Mengisi master_nama_team.json berdasarkan urutan nama team aktif di Excel.
     - Menggabungkan plat kendaraan baru dari Excel ke master_plat_kendaraan.json.
     - Menggabungkan nama SPG 1 & SPG 2 baru dari Excel ke master_nama_spg.json.
-    - Menyelaraskan master_team_brand.json dengan tetap menghormati alokasi manual
-      yang sudah dipilih admin di menu Master Data.
+    - Menghitung alokasi efektif tanpa menyimpan default otomatis sebagai override.
     """
     clean_teams = []
     seen_teams = set()
@@ -405,29 +424,26 @@ def sync_masters_from_schedule_upload(
         if added_spgs:
             _write_json_atomic(spg_file, sorted(merged_spgs, key=str.casefold))
 
-    # Sinkronisasi alokasi brand per team, HORMATI alokasi manual yang sudah ada.
+    # Keep defaults rule-based; only the Master Data form writes manual overrides.
     all_brands = load_active_brands(brands_file)
     existing_allocations = _read_json_safe(team_brands_file, {})
     if not isinstance(existing_allocations, dict):
         existing_allocations = {}
 
-    synced_team_brands = {}
+    effective_team_brands = {}
     for team_label in clean_teams:
-        synced_team_brands[team_label] = resolve_team_allowed_brands(
+        effective_team_brands[team_label] = resolve_team_allowed_brands(
             team_name=team_label,
             all_brands=all_brands,
             team_brands_map=existing_allocations,
             team_names_map=team_names_payload,
         )
 
-    if not _write_json_atomic(team_brands_file, synced_team_brands):
-        return False, {"error": f"Gagal menulis {team_brands_file}"}
-
     return True, {
         "teams": clean_teams,
         "added_vehicles": added_vehicles,
         "added_spgs": added_spgs,
-        "team_brands": synced_team_brands,
+        "team_brands": effective_team_brands,
     }
 
 HARGA_KONSUMEN_FILE = "master_harga_konsumen.json"

@@ -47,20 +47,23 @@ flowchart TB
 | Komponen | Lokasi | Tanggung Jawab |
 |---|---|---|
 | Entry point | `reportspg.py` | Mengatur konfigurasi Streamlit lalu memanggil aplikasi |
-| Aplikasi, komponen UI, halaman admin, autentikasi, penyimpanan, backup, geografi, dan aturan domain | `reportspg.py` | Seluruh alur aplikasi utama dan halaman admin dalam satu file |
+| Aplikasi, komponen UI, autentikasi, penyimpanan, backup, geografi, dan aturan domain | `reportspg.py` | Alur utama aplikasi dan routing halaman admin |
 | Form dan master jadwal | `schedule_entry.py` | Entry jadwal, alokasi kendaraan/merek, dan detail penugasan beserta helper yang dibutuhkan |
 | Sinkronisasi team dan brand | `team_brand_sync.py` | Pencocokan brand dan sinkronisasi master team |
+| Helper bersama | `shared_helpers.py` | Pembacaan/penulisan file atomik, normalisasi, dan konstanta brand |
+| Halaman evaluasi | `pages/admin/evaluation.py`, `pages/admin/evaluation_advanced.py` | Laporan compliance, integritas data, dan evaluasi lanjutan |
 | Filter Dashboard Utama | Admin → Dashboard | Rentang tanggal dan dropdown brand dengan Pilih Semua untuk ringkasan, tabel penjualan, dan grafik batang |
 | Pengaturan geotag | Admin → Pengaturan Geotag | Mengatur apakah laporan penjualan SPG wajib berada di dalam poligon |
 | Jadwal hari ini | Admin → Hari Ini | Menambah jadwal mendadak untuk sektor yang belum terisi serta mengedit team, personel, supervisi, dan brand |
 | Leaderboard SPG | Admin → Leaderboard SPG | Filter rentang tanggal dan dropdown Nama SPG dengan Pilih Semua; kartu capaian diikuti daftar lengkap penilaian, dengan pencapaian berdasarkan target SPG untuk brand yang terjual serta total omset dan konsumen sesuai rentang tanggal |
+| Success Rate LKK | Admin → Evaluasi → Success Rate LKK | Membandingkan transaksi pembelian dan total bungkus seluruh brand dengan kontak konsumen Supervisi per team dan titik LKK; tampilkan Top 10 serta tabel lengkap tersembunyi dengan filter kota/kabupaten dan kecamatan/sektor |
 | Penyimpanan operasional | `*.csv`, `*.xlsx`, `*.json` | Menyimpan rekap laporan, kontak supervisi, jadwal, master data, dan detail penugasan |
 | Batas geografis | `Surabaya Barat.geojson`, `Gresik.geojson` | Memvalidasi posisi pengguna terhadap wilayah kerja |
 | Sinkronisasi awan | Google Apps Script + Google Spreadsheet; Supabase REST API | Backup dan pemuatan data melalui Google Sheets, serta snapshot backup ke Supabase |
 
 Alur SPG dan supervisi, rekap laporan, serta seluruh halaman admin berada di
-`reportspg.py`. File aplikasi utama hanya bergantung pada dua modul Python lain:
-`schedule_entry.py` dan `team_brand_sync.py`.
+`reportspg.py` dan memakai modul `schedule_entry.py`, `team_brand_sync.py`,
+`shared_helpers.py`, serta halaman evaluasi di `pages/admin/`.
 
 ## Alur Data
 
@@ -90,13 +93,24 @@ Alur SPG dan supervisi, rekap laporan, serta seluruh halaman admin berada di
    kecamatan dan warkop/LKK.
 4. Rekap menampilkan jumlah kontak, konsumen beli, jumlah SPG, dan total bungkus.
 
+### Upload Laporan Supervisi
+
+Admin dapat mengimpor CSV atau Excel dari menu **Operasional → Upload Laporan
+Supervisi**. Kolom wajib: `Waktu`, `Promotor`, `Kota_Kab`, `Kecamatan`,
+`Warkop_LKK`, dan `Jumlah_Kontak_Manual`. Excel memakai sheet
+`Rekap_Kontak_Supervisi` jika tersedia, atau sheet pertama. Mode gabung
+menghapus duplikasi berdasarkan waktu, team, wilayah, titik LKK, dan jumlah
+kontak; data disimpan ke `rekap_kontak_supervisi.csv`.
+
 ### Template Jadwal SPG
 
 1. Pada tab **Download / Upload Excel**, pilih tanggal acuan untuk minggu template
    lalu unduh file Excel.
 2. Template berisi daftar kecamatan Surabaya dan Gresik, kolom Nama Team serta
    Kendaraan/Plat Nomor untuk Senin–Jumat, dan pilihan team/plat dari master data.
-3. Isi jadwal pada file tersebut lalu unggah melalui menu yang sama. Format header
+3. Pada entry jadwal manual, pilihan SPG dan Supervisi hanya berasal dari Master
+   Data. Upload format personel juga menolak nama SPG/Supervisi yang tidak terdaftar.
+4. Isi jadwal pada file tersebut lalu unggah melalui menu yang sama. Format header
    template sudah sesuai dengan validator upload jadwal.
 
 ### Sinkronisasi Google Sheets
@@ -177,14 +191,15 @@ pengiriman ulang; ID unik mencegah duplikasi saat pengiriman dicoba kembali.
 |---|---|
 | Rekap laporan konsumen | `rekap_laporan_spg.csv` |
 | Rekap kontak supervisi | `rekap_kontak_supervisi.csv` |
-| Jadwal SPG | `Jadwal SPG 1.1.xlsx` |
+| Jadwal SPG | `Jadwal SPG AA.xlsx` |
 | Detail penugasan jadwal | `jadwal_spg_detail.json` |
 | Nama team | `master_nama_team.json` |
+| Nama Supervisi | `master_nama_supervisi.json` |
 | Alokasi team dan merek | `master_team_brand.json` |
 | Master merek | `master_brand_rokok.json` |
 | Master target merek | `master_target_brand.json` |
 | Master kendaraan | `master_plat_kendaraan.json` |
-| Master Warkop/LKK | `Master WarkopLKK.xlsx` |
+| Master Warkop/LKK | `WarkopLKK_Sudah_Validasi_Geotag.xlsx` |
 
 Laporan konsumen memiliki data waktu, promotor/team, plat kendaraan, nama SPG,
 wilayah, kecamatan, warkop/LKK, konsumen, demografi, merek, jumlah bungkus,
