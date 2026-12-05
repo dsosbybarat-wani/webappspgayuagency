@@ -52,7 +52,7 @@ from team_brand_sync import (
 )
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzskt_EBnhHGsNLjuaTVSWzATE_gEmT_nnALit5sUTlA6J5gd_vMvxK2m9Z7_xt-PGYcg/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbw3d9tF37KC9lQWkYTeTh6XoDgk82Hq5VrIlNa_s3l2_huR6guC5jFaqSm-QvTD439kPw/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -89,6 +89,7 @@ GOOGLE_SHEET_BACKUP_TABS = {
     "akses_user": "Master_Akses_User",
     "status_warkop": "Status_Warkop",
     "pengaturan_geotag": "Pengaturan_Geotag",
+    "nama_spg_persisten": "Master_Nama_SPG_Persisten",
 }
 GEOJSON_INDEX_FILE = os.path.join("geojson_by_kecamatan", "_index.json")
 GEO_TAG_REQUIRE_POLYGON = "require_polygon"
@@ -1047,7 +1048,7 @@ def load_supabase_backup_data():
             "master_warkop": df_to_sheet_rows(df_lokasi),
         },
         "master_data": {
-            "nama_spg": read_json_file(MASTER_SPG_FILE),
+            "nama_spg": load_master_spgs(),
             "nama_supervisi": load_master_supervisors(),
             "nama_team": read_json_file(MASTER_TEAM_NAME_FILE),
             "team_brand": read_json_file(MASTER_TEAM_BRAND_FILE),
