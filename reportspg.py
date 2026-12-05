@@ -52,7 +52,7 @@ from team_brand_sync import (
 )
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbw3d9tF37KC9lQWkYTeTh6XoDgk82Hq5VrIlNa_s3l2_huR6guC5jFaqSm-QvTD439kPw/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbyMPurfRIeB3x4vFS71DwvJXQV_TEAN4pYmwxlAkCWOYr8qMimv2cz9aZ2-n1vtQW5QXw/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -1158,6 +1158,8 @@ def restore_supabase_backup(snapshot):
         for staged_path in staged_files.values():
             if os.path.exists(staged_path):
                 os.remove(staged_path)
+
+    st.cache_data.clear()
 
 # Source: core/supabase_sql.py
 def get_supabase_database_url():
@@ -6403,6 +6405,20 @@ def render_google_sheet_backup_controls():
                     except Exception as e:
                         st.error(f"Gagal memulihkan data: {e}")
                     else:
+                        try:
+                            persist_current_schedule()
+                        except (
+                            OSError,
+                            requests.RequestException,
+                            RuntimeError,
+                            TypeError,
+                            ValueError,
+                        ) as exc:
+                            st.warning(
+                                "Data berhasil dimuat ke penyimpanan aplikasi, tetapi "
+                                "gagal memperbarui tab jadwal permanen: "
+                                f"{exc}"
+                            )
                         st.session_state.pop(pending_restore_key, None)
                         st.success(f"✅ Data berhasil dipulihkan dari {source}.")
                         st.rerun()
