@@ -906,6 +906,169 @@ def _schedule_request(action, **data):
     return result
 
 
+def _supabase_backup_config():
+    try:
+        supabase_url = st.secrets.get(
+            "SUPABASE_URL", os.environ.get("SUPABASE_URL")
+        )
+        supabase_key = st.secrets.get(
+            "SUPABASE_KEY", os.environ.get("SUPABASE_KEY")
+        )
+    except FileNotFoundError:
+        supabase_url = os.environ.get("SUPABASE_URL")
+        supabase_key = os.environ.get("SUPABASE_KEY")
+    if not supabase_url or not supabase_key:
+        raise RuntimeError(
+            "SUPABASE_URL dan SUPABASE_KEY belum dikonfigurasi untuk backup jadwal."
+        )
+    return str(supabase_url).rstrip("/"), str(supabase_key)
+
+
+def _supabase_backup_headers(key):
+    return {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+    }
+
+
+def _get_latest_supabase_backup_data():
+    supabase_url, supabase_key = _supabase_backup_config()
+    response = requests.get(
+        f"{supabase_url}/rest/v1/app_backups",
+        params={
+            "select": "id,created_at,data",
+            "order": "created_at.desc,id.desc",
+            "limit": "1",
+        },
+        headers=_supabase_backup_headers(supabase_key),
+        timeout=(10, 120),
+    )
+    try:
+        response.raise_for_status()
+    except requests.HTTPError as exc:
+        raise RuntimeError(
+            f"Supabase mengembalikan HTTP {response.status_code}: "
+            f"{response.text[:500]}"
+        ) from exc
+    try:
+        backups = response.json()
+    except ValueError as exc:
+        raise RuntimeError("Supabase tidak mengembalikan JSON backup yang valid.") from exc
+    if not isinstance(backups, list) or not backups:
+        raise RuntimeError("Backup Supabase belum tersedia.")
+    backup_data = backups[0].get("data") if isinstance(backups[0], dict) else None
+    if not isinstance(backup_data, dict):
+        raise RuntimeError("Format backup terbaru di Supabase tidak valid.")
+    return backup_data
+
+
+def _persist_schedule_snapshot_to_supabase(snapshot):
+    supabase_url, supabase_key = _supabase_backup_config()
+    backup_data = _get_latest_supabase_backup_data()
+    if backup_data.get("backup_version") != 1:
+        raise RuntimeError("Versi backup Supabase tidak mendukung jadwal.")
+    datasets = backup_data.get("datasets")
+    master_data = backup_data.get("master_data")
+    if not isinstance(datasets, dict) or not isinstance(master_data, dict):
+        raise RuntimeError("Struktur backup Supabase tidak lengkap.")
+
+    updated_data = json.loads(json.dumps(backup_data))
+    updated_data["datasets"]["jadwal_spg"] = snapshot["jadwal_spg"]
+    updated_data["master_data"]["jadwal_detail"] = snapshot["jadwal_detail"]
+    updated_data["master_data"]["nama_supervisi"] = snapshot["nama_supervisi"]
+    updated_data["master_data"]["nama_spg"] = snapshot["nama_spg"]
+    response = requests.post(
+        f"{supabase_url}/rest/v1/app_backups",
+        json={"data": updated_data},
+        headers={
+            **_supabase_backup_headers(supabase_key),
+            "Prefer": "return=minimal",
+        },
+        timeout=(10, 120),
+    )
+    try:
+        response.raise_for_status()
+    except requests.HTTPError as exc:
+        raise RuntimeError(
+            f"Supabase mengembalikan HTTP {response.status_code}: "
+            f"{response.text[:500]}"
+        ) from exc
+
+
+def _restore_schedule_from_supabase_backup():
+    backup_data = _get_latest_supabase_backup_data()
+    if backup_data.get("backup_version") != 1:
+        raise RuntimeError("Versi backup Supabase tidak mendukung jadwal.")
+    datasets = backup_data.get("datasets")
+    master_data = backup_data.get("master_data")
+    if not isinstance(datasets, dict) or not isinstance(master_data, dict):
+        raise RuntimeError("Struktur backup Supabase tidak lengkap.")
+
+    rows = datasets.get("jadwal_spg")
+    if not isinstance(rows, list):
+        raise RuntimeError("Backup Supabase tidak berisi dataset jadwal yang valid.")
+    if rows and rows != [[]] and rows != [["__backup_empty__"]]:
+        if not all(isinstance(row, list) for row in rows):
+            raise RuntimeError("Format baris jadwal pada backup Supabase tidak valid.")
+        columns = [str(column) for column in rows[0]]
+        if columns and all(len(row) == len(columns) for row in rows):
+            schedule = pd.DataFrame(rows[1:], columns=columns)
+        else:
+            raise RuntimeError("Jumlah kolom jadwal pada backup Supabase tidak konsisten.")
+    else:
+        schedule = pd.DataFrame(columns=["Kota", "Kecamatan"])
+
+    local_schedule = _read_schedule_workbook()
+    if schedule.empty and not local_schedule.empty:
+        st.warning(
+            "Jadwal pada backup Supabase kosong; jadwal lokal dipertahankan "
+            "agar tidak terhapus."
+        )
+    else:
+        write_dataframe_atomic(schedule, SCHEDULE_FILE)
+
+    details = master_data.get("jadwal_detail")
+    if isinstance(details, (dict, list)):
+        local_details = read_json(SCHEDULE_DETAIL_FILE, None)
+        if not details and isinstance(local_details, (dict, list)) and local_details:
+            st.warning(
+                "Detail jadwal pada backup Supabase kosong; detail lokal "
+                "dipertahankan agar personel dan plat tidak hilang."
+            )
+        else:
+            write_json_atomic(SCHEDULE_DETAIL_FILE, details)
+
+    for key, path in (
+        ("nama_supervisi", MASTER_SUPERVISI_FILE),
+        ("nama_spg", MASTER_SPG_FILE),
+    ):
+        names = master_data.get(key)
+        if isinstance(names, list) and names:
+            write_json_atomic(path, names)
+    st.cache_data.clear()
+
+
+def _sync_schedule_snapshot(snapshot):
+    errors = []
+    for sync in (
+        lambda: _persist_schedule_snapshot_to_supabase(snapshot),
+        lambda: _schedule_request("schedule_save", **snapshot),
+    ):
+        try:
+            sync()
+        except (
+            OSError,
+            requests.RequestException,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            errors.append(str(exc))
+    if errors:
+        raise RuntimeError("Gagal menyinkronkan jadwal: " + "; ".join(errors))
+
+
 def _persist_schedule_snapshot(schedule, details):
     if os.path.exists(MASTER_SUPERVISI_FILE):
         supervisor_names = read_json(MASTER_SUPERVISI_FILE, [])
@@ -921,7 +1084,7 @@ def _persist_schedule_snapshot(schedule, details):
         "nama_spg": spg_names,
     }
     write_json_atomic(SCHEDULE_SYNC_PENDING_FILE, snapshot)
-    _schedule_request("schedule_save", **snapshot)
+    _sync_schedule_snapshot(snapshot)
     try:
         os.remove(SCHEDULE_SYNC_PENDING_FILE)
     except FileNotFoundError:
@@ -936,71 +1099,50 @@ def persist_current_schedule():
 
 def persist_master_spg_names(names):
     _schedule_request("spg_master_save", nama_spg=names)
+    if os.path.exists(MASTER_SUPERVISI_FILE):
+        supervisor_names = read_json(MASTER_SUPERVISI_FILE, [])
+    else:
+        supervisor_names = supervisi_choices()
+    snapshot = {
+        "jadwal_spg": _schedule_to_sheet_rows(_read_schedule_workbook()),
+        "jadwal_detail": load_details(),
+        "nama_supervisi": (
+            supervisor_names if isinstance(supervisor_names, list) else []
+        ),
+        "nama_spg": names,
+    }
+    _persist_schedule_snapshot_to_supabase(snapshot)
 
 
 def load_persistent_schedule_once():
     if st.session_state.get("_persistent_schedule_checked"):
         return
     st.session_state["_persistent_schedule_checked"] = True
-    if not _google_sheet_backup_token():
-        return
     if os.path.exists(SCHEDULE_SYNC_PENDING_FILE):
         pending_snapshot = read_json(SCHEDULE_SYNC_PENDING_FILE, None)
         if not isinstance(pending_snapshot, dict):
             st.warning(
                 "Jadwal lokal belum disinkronkan karena file antrean sinkronisasi "
-                "tidak valid. Jadwal Google Sheets tidak dimuat agar data lokal "
+                "tidak valid. Backup Supabase tidak dimuat agar data lokal "
                 "tidak tertimpa."
             )
             return
         try:
-            _schedule_request("schedule_save", **pending_snapshot)
+            _sync_schedule_snapshot(pending_snapshot)
         except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
             st.warning(
                 "Jadwal lokal belum tersimpan permanen. Sinkronisasi akan dicoba "
-                f"lagi; salinan Google Sheets tidak dimuat agar tidak menimpa data: {exc}"
+                f"lagi; backup Supabase tidak dimuat agar tidak menimpa data: {exc}"
             )
             return
         os.remove(SCHEDULE_SYNC_PENDING_FILE)
         return
     try:
-        result = _schedule_request("schedule_load")
-        data = result.get("data") or {}
-        supervisors = data.get("nama_supervisi")
-        if isinstance(supervisors, list):
-            write_json_atomic(MASTER_SUPERVISI_FILE, supervisors)
-        spg_names = data.get("nama_spg")
-        if isinstance(spg_names, list) and spg_names:
-            write_json_atomic(MASTER_SPG_FILE, spg_names)
-        details = data.get("jadwal_detail")
-        if isinstance(details, (dict, list)) and (
-            details or data.get("jadwal_detail_present") is True
-        ):
-            write_json_atomic(SCHEDULE_DETAIL_FILE, details)
-        rows = data.get("jadwal_spg")
-        if data.get("jadwal_spg_present") is True and isinstance(rows, list):
-            if rows:
-                columns = [str(column) for column in rows[0]]
-                frame = pd.DataFrame(rows[1:], columns=columns)
-            else:
-                frame = pd.DataFrame(columns=["Kota", "Kecamatan"])
-            write_dataframe_atomic(frame, SCHEDULE_FILE)
-        elif isinstance(rows, list) and rows:
-            columns = [str(column) for column in rows[0]]
-            if columns:
-                frame = pd.DataFrame(rows[1:], columns=columns)
-                write_dataframe_atomic(frame, SCHEDULE_FILE)
-
-        if not isinstance(spg_names, list) or not spg_names:
-            local_spg_names = read_json(MASTER_SPG_FILE, None)
-            if not isinstance(local_spg_names, list) or not local_spg_names:
-                local_spg_names = get_scheduled_spg_names() or DEFAULT_SPGS
-            if local_spg_names:
-                persist_master_spg_names(local_spg_names)
+        _restore_schedule_from_supabase_backup()
     except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
         st.warning(
-            "Jadwal lokal tetap digunakan karena gagal memuat salinan permanen "
-            f"dari Google Sheets: {exc}"
+            "Jadwal lokal tetap digunakan karena gagal memuat backup Supabase: "
+            f"{exc}"
         )
 
 
@@ -1022,8 +1164,8 @@ def save_schedule(frame):
         _persist_schedule_snapshot(frame, details)
     except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
         st.warning(
-            "Jadwal tersimpan di sesi aplikasi, tetapi gagal disimpan permanen "
-            f"ke Google Sheets: {exc}"
+            "Jadwal tersimpan lokal, tetapi belum tersinkron ke Supabase dan/atau "
+            f"Google Sheets: {exc}"
         )
     return True
 
@@ -1069,8 +1211,8 @@ def save_details(details):
         _persist_schedule_snapshot(schedule, details)
     except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
         st.warning(
-            "Detail jadwal tersimpan di sesi aplikasi, tetapi gagal disimpan "
-            f"permanen ke Google Sheets: {exc}"
+            "Detail jadwal tersimpan lokal, tetapi belum tersinkron ke Supabase "
+            f"dan/atau Google Sheets: {exc}"
         )
     return True
 
