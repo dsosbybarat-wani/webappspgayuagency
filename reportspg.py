@@ -52,7 +52,7 @@ from team_brand_sync import (
 )
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbyMPurfRIeB3x4vFS71DwvJXQV_TEAN4pYmwxlAkCWOYr8qMimv2cz9aZ2-n1vtQW5QXw/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzaQ7QoC0SIV2ZhwlQjzkoZ6k9bNgADrF6gya4PK6Fxl4pQs0spAps2Cr9oNaBFsNR-HA/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -955,6 +955,50 @@ def validate_google_sheet_backup_response(response):
             f"Backup belum mengisi semua tab. Belum diperbarui: {missing_list}."
         )
     return response
+
+
+def validate_google_sheet_load_response(snapshot):
+    expected_tabs = set(GOOGLE_SHEET_BACKUP_TABS.values())
+    if not isinstance(snapshot, dict) or snapshot.get("backup_version") != 1:
+        raise RuntimeError(
+            "Apps Script yang aktif belum memuat format backup terbaru. "
+            "Perbarui dan deploy ulang Apps Script."
+        )
+    loaded_tabs = snapshot.get("loaded_sheets")
+    if not isinstance(loaded_tabs, list):
+        raise RuntimeError(
+            "Apps Script tidak melaporkan tab yang berhasil dibaca. "
+            "Perbarui dan deploy ulang Apps Script."
+        )
+    missing_tabs = expected_tabs - set(loaded_tabs)
+    if missing_tabs:
+        missing_list = ", ".join(sorted(missing_tabs))
+        raise RuntimeError(
+            f"Load belum membaca semua tab backup. Tab tidak terbaca: {missing_list}."
+        )
+
+    datasets = snapshot.get("datasets")
+    master_data = snapshot.get("master_data")
+    required_datasets = {"rekap_laporan", "rekap_supervisi", "jadwal_spg", "master_warkop"}
+    required_masters = {
+        "nama_spg",
+        "nama_supervisi",
+        "nama_team",
+        "team_brand",
+        "brand_rokok",
+        "target_brand",
+        "harga_konsumen",
+        "plat_kendaraan",
+        "jadwal_detail",
+        "akses_user",
+        "status_warkop",
+        "pengaturan_geotag",
+    }
+    if not isinstance(datasets, dict) or not required_datasets.issubset(datasets):
+        raise RuntimeError("Data dataset Google Sheet belum lengkap.")
+    if not isinstance(master_data, dict) or not required_masters.issubset(master_data):
+        raise RuntimeError("Data master Google Sheet belum lengkap.")
+    return snapshot
 
 
 def get_supabase_config():
@@ -6317,6 +6361,11 @@ def render_google_sheet_backup_controls():
                     res_json = post_google_sheet({"action": "load"})
                     if res_json.get("status") == "success":
                         data_gs = res_json.get("data", {})
+                        validate_google_sheet_load_response(data_gs)
+                        st.info(
+                            f"{len(data_gs['loaded_sheets'])} tab berhasil dibaca. "
+                            "Periksa pratinjau, lalu pilih Pulihkan data untuk menerapkannya."
+                        )
                         _backup_restore_preview("Google Sheet", data_gs)
                         st.session_state[pending_restore_key] = {
                             "source": "Google Sheet",
