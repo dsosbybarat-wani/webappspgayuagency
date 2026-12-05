@@ -122,12 +122,18 @@ Alur SPG dan supervisi, rekap laporan, serta seluruh halaman admin berada di
    `Master_Nama_Supervisi_Persisten`, dan `Master_Nama_SPG_Persisten`) disamakan
    sebagai mirror. Load membaca sumber utama dan menyelaraskan kembali mirror;
    jika tab utama belum ada, tab lama dipakai untuk migrasi.
-4. Tempel `google_apps_script_schedule_persistence.gs` ke Apps Script, isi
+4. Saat aplikasi mulai, jadwal aktif, detail personel, dan master SPG/Supervisi
+   dimuat dari backup Supabase terbaru, bukan dari Google Sheets. Setiap perubahan
+   jadwal membuat backup Supabase baru dengan data jadwal terbaru dan tetap
+   memperbarui Google Sheets sebagai mirror. Siapkan minimal satu backup lengkap
+   di Supabase terlebih dahulu. Jika sinkronisasi gagal, aplikasi mempertahankan
+   data lokal dan mencoba ulang melalui antrean sinkronisasi.
+5. Tempel `google_apps_script_schedule_persistence.gs` ke Apps Script, isi
    `SPREADSHEET_ID`, deploy sebagai Web App, dan simpan token yang sama sebagai
    `BACKUP_TOKEN` pada Script Properties serta `GOOGLE_SHEET_BACKUP_TOKEN` di
    Streamlit secrets. Deploy ulang Apps Script dan aplikasi Streamlit agar semua
    jalur mulai memakai tab utama yang sama.
-5. Team Event/Venue memakai pilihan brand yang disimpan di **Master Data → Team &
+6. Team Event/Venue memakai pilihan brand yang disimpan di **Master Data → Team &
    Alokasi Brand**, sama seperti team lainnya; alokasi kosong berarti tidak ada
    brand yang dapat dipilih.
 
