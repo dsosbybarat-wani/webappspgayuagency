@@ -790,6 +790,7 @@ def get_scheduled_slots_for_date(target_date: date | None = None) -> list[dict]:
 # Source: schedule_entry.py
 SCHEDULE_FILE = JADWAL_SPG_FILE
 SCHEDULE_DETAIL_FILE = "jadwal_spg_detail.json"
+SCHEDULE_SYNC_PENDING_FILE = "schedule_sync_pending.json"
 TEAM_NAMES_FILE = "master_nama_team.json"
 TEAM_BRANDS_FILE = "master_team_brand.json"
 BRANDS_FILE = "master_brand_rokok.json"
@@ -913,13 +914,18 @@ def _persist_schedule_snapshot(schedule, details):
     spg_names = read_json(MASTER_SPG_FILE, None)
     if not isinstance(spg_names, list):
         spg_names = get_scheduled_spg_names() or DEFAULT_SPGS
-    _schedule_request(
-        "schedule_save",
-        jadwal_spg=_schedule_to_sheet_rows(schedule),
-        jadwal_detail=details if isinstance(details, dict) else {},
-        nama_supervisi=supervisor_names if isinstance(supervisor_names, list) else [],
-        nama_spg=spg_names,
-    )
+    snapshot = {
+        "jadwal_spg": _schedule_to_sheet_rows(schedule),
+        "jadwal_detail": details if isinstance(details, (dict, list)) else {},
+        "nama_supervisi": supervisor_names if isinstance(supervisor_names, list) else [],
+        "nama_spg": spg_names,
+    }
+    write_json_atomic(SCHEDULE_SYNC_PENDING_FILE, snapshot)
+    _schedule_request("schedule_save", **snapshot)
+    try:
+        os.remove(SCHEDULE_SYNC_PENDING_FILE)
+    except FileNotFoundError:
+        pass
 
 
 def persist_current_schedule():
@@ -937,6 +943,25 @@ def load_persistent_schedule_once():
         return
     st.session_state["_persistent_schedule_checked"] = True
     if not _google_sheet_backup_token():
+        return
+    if os.path.exists(SCHEDULE_SYNC_PENDING_FILE):
+        pending_snapshot = read_json(SCHEDULE_SYNC_PENDING_FILE, None)
+        if not isinstance(pending_snapshot, dict):
+            st.warning(
+                "Jadwal lokal belum disinkronkan karena file antrean sinkronisasi "
+                "tidak valid. Jadwal Google Sheets tidak dimuat agar data lokal "
+                "tidak tertimpa."
+            )
+            return
+        try:
+            _schedule_request("schedule_save", **pending_snapshot)
+        except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
+            st.warning(
+                "Jadwal lokal belum tersimpan permanen. Sinkronisasi akan dicoba "
+                f"lagi; salinan Google Sheets tidak dimuat agar tidak menimpa data: {exc}"
+            )
+            return
+        os.remove(SCHEDULE_SYNC_PENDING_FILE)
         return
     try:
         result = _schedule_request("schedule_load")
