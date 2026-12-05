@@ -464,7 +464,7 @@ def render_admin_upload_sales():
 
             if sync_supabase:
                 for row in df_incoming.to_dict(orient="records"):
-                    enqueue_supabase_entry("penjualan", row)
+                    enqueue_supabase_entry("spg_sale", row)
                 flush_supabase_entry_queue()
 
             st.success(f"✅ Berhasil menyimpan {len(df_incoming):,} baris. Total data aktif sekarang: {len(df_final):,} baris.")
