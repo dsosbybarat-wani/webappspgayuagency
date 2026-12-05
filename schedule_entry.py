@@ -812,6 +812,9 @@ DEFAULT_BRANDS = [
     "LA Ice Mangoboost 16",
     "LA Bold 16",
     "LA Bold 20",
+    "LA Bold 16 - Venue Shamrock",
+    "LA Bold 20 - Venue Shamrock",
+
 ]
 
 FLAT_SCHEDULE_REQUIRED_COLS = {
