@@ -15,7 +15,7 @@ import streamlit as st
 from team_brand_sync import resolve_team_allowed_brands, sync_masters_from_schedule_upload
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzaQ7QoC0SIV2ZhwlQjzkoZ6k9bNgADrF6gya4PK6Fxl4pQs0spAps2Cr9oNaBFsNR-HA/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzSgsi5yZ9JfUqxqVHZZPUH1_LfhfooIk8uK5cdEB6tInmSiQOJGxSZQEC6-eP6pgpJQQ/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -948,7 +948,7 @@ def load_persistent_schedule_once():
         if isinstance(spg_names, list) and spg_names:
             write_json_atomic(MASTER_SPG_FILE, spg_names)
         details = data.get("jadwal_detail")
-        if isinstance(details, dict) and (
+        if isinstance(details, (dict, list)) and (
             details or data.get("jadwal_detail_present") is True
         ):
             write_json_atomic(SCHEDULE_DETAIL_FILE, details)
@@ -1206,7 +1206,24 @@ def _normalize_schedule_details(details):
     if isinstance(details, dict):
         records = list(details.items())
     elif isinstance(details, list):
-        records = [(None, record) for record in details]
+        if details and all(isinstance(row, (list, tuple)) for row in details):
+            headers = [
+                re.sub(r"[^a-z0-9]", "", str(header).casefold())
+                for header in details[0]
+            ]
+            records = [
+                (
+                    None,
+                    {
+                        headers[index]: value
+                        for index, value in enumerate(row)
+                        if index < len(headers)
+                    },
+                )
+                for row in details[1:]
+            ]
+        else:
+            records = [(None, record) for record in details]
     else:
         return {}
 
