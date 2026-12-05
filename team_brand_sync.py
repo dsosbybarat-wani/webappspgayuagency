@@ -1,15 +1,12 @@
 import json
 import os
 import re
-import unicodedata
-from typing import Iterable, List, Optional
 
 TEAM_NAMES_FILE = "master_nama_team.json"
 TEAM_BRANDS_FILE = "master_team_brand.json"
 BRANDS_FILE = "master_brand_rokok.json"
 VEHICLES_FILE = "master_plat_kendaraan.json"
 MASTER_SPG_FILE = "master_nama_spg.json"
-HARGA_KONSUMEN_FILE = "master_harga_konsumen.json"
 
 DEFAULT_TEAM_BRANDS_FALLBACK = [
     "D.Super 12",
@@ -30,7 +27,7 @@ DEFAULT_TEAM_BRANDS_FALLBACK = [
     "LA Bold 16",
     "LA Bold 20",
     "LA Bold 16 - Venue Shamrock",
-    "LA Bold 20 - Venue Shamrock",
+    "LA Bold 20- Venue Shamrock",
 ]
 
 # Kata non-varian pada nama team yang diabaikan saat mencocokkan brand otomatis
@@ -48,11 +45,11 @@ TEAM_KEYWORD_STOPWORDS = {
     "20",
     "12",
     "k12",
-    "lights 16",
-    "ice 16",
-    "ice purple boost 16",
-    "purple boost 16",
-    "mangoboost 16",
+    "Lights 16",
+    "Ice 16",
+    "Ice Purple Boost 16",
+    "Purple Boost 16",
+    "Mangoboost 16",
     "siro",
     "kuro",
     "royal",
@@ -60,31 +57,25 @@ TEAM_KEYWORD_STOPWORDS = {
 }
 
 
-def _normalize_text(text: str) -> str:
-    text = unicodedata.normalize("NFKD", str(text or ""))
-    text = "".join(ch for ch in text if not unicodedata.combining(ch))
-    return re.sub(r"\s+", " ", text.lower()).strip()
-
-
 def normalize_team_label(value) -> str:
-    return _normalize_text(value)
+    return " ".join(str(value or "").strip().split()).casefold()
 
 
 def _is_event_team(team_name: str, team_names_map: dict) -> bool:
-    normalized_name = _normalize_text(team_name)
-    if re.search(r"\b(?:event|venue)\b", normalized_name):
+    normalized_name = normalize_team_label(team_name)
+    if "event" in normalized_name or "venue" in normalized_name:
         return True
     if not isinstance(team_names_map, dict):
         return False
     return any(
         (
-            re.search(r"\b(?:event|venue)\b", _normalize_text(team_label))
-            is not None
+            "event" in normalize_team_label(team_label)
+            or "venue" in normalize_team_label(team_label)
         )
         and normalized_name
         in {
-            _normalize_text(slot_key),
-            _normalize_text(team_label),
+            normalize_team_label(slot_key),
+            normalize_team_label(team_label),
         }
         for slot_key, team_label in team_names_map.items()
     )
@@ -116,10 +107,7 @@ def _write_json_atomic(path: str, payload) -> bool:
         return False
 
 
-def load_active_brands(
-    brands_file: str = BRANDS_FILE,
-    fallback: list[str] | None = None,
-) -> list[str]:
+def load_active_brands(brands_file: str = BRANDS_FILE, fallback: list[str] | None = None) -> list[str]:
     base = list(fallback) if fallback else list(DEFAULT_TEAM_BRANDS_FALLBACK)
     raw = _read_json_safe(brands_file, base)
     if not isinstance(raw, list):
@@ -135,12 +123,12 @@ def load_active_brands(
 
 
 def extract_team_brand_keywords(team_name: str) -> list[str]:
-    raw_tokens = re.split(r"[\s\-_./|]+", _normalize_text(team_name))
+    raw_tokens = re.split(r"[\s\-_./|]+", str(team_name or "").strip())
     keywords = []
     seen = set()
     for token in raw_tokens:
-        cleaned = re.sub(r"[^a-z0-9]", "", token)
-        if len(cleaned) < 2 or cleaned.isdigit() or cleaned in TEAM_KEYWORD_STOPWORDS:
+        cleaned = re.sub(r"[^a-zA-Z0-9]", "", token).casefold()
+        if len(cleaned) < 3 or cleaned.isdigit() or cleaned in TEAM_KEYWORD_STOPWORDS:
             continue
         if cleaned not in seen:
             seen.add(cleaned)
@@ -160,13 +148,13 @@ def match_brands_by_team_name(team_name: str, all_brands: list[str]) -> list[str
     matched = [
         brand
         for brand in clean_brands
-        if any(kw in _normalize_text(brand) for kw in keywords)
+        if any(kw in brand.casefold() for kw in keywords)
     ]
     return matched if matched else clean_brands
 
 
 def _team_brand_family(team_name: str) -> str | None:
-    normalized_name = _normalize_text(team_name)
+    normalized_name = normalize_team_label(team_name)
     if re.search(r"\bmatcha\b", normalized_name):
         return "matcha"
     if re.search(r"\bapel\b", normalized_name):
@@ -186,34 +174,30 @@ def _brands_for_team_family(team_name: str, brands_pool: list[str]) -> list[str]
         return None
 
     if family == "apel":
-        return [
-            brand
-            for brand in brands_pool
-            if re.search(r"\bapel\b", _normalize_text(brand))
-        ]
+        return [brand for brand in brands_pool if re.search(r"\bapel\b", brand, re.IGNORECASE)]
     if family == "super":
         return [
             brand
             for brand in brands_pool
-            if re.search(r"\bsuper\b", _normalize_text(brand))
+            if re.search(r"\bsuper\b", brand, re.IGNORECASE)
         ]
     if family == "matcha":
         return [
             brand
             for brand in brands_pool
-            if "black matcha" in _normalize_text(brand)
+            if "black matcha" in normalize_team_label(brand)
         ]
     if family == "la_family":
         return [
             brand
             for brand in brands_pool
-            if _normalize_text(brand).startswith(("la lights", "la ice"))
+            if normalize_team_label(brand).startswith(("la lights", "la ice"))
         ]
     return [
         brand
         for brand in brands_pool
-        if _normalize_text(brand).startswith("la bold")
-        and "venue" not in _normalize_text(brand)
+        if normalize_team_label(brand).startswith("la bold")
+        and "venue" not in normalize_team_label(brand)
     ]
 
 
@@ -230,187 +214,107 @@ def _resolve_allocated_brands(
     if not isinstance(allocations, dict) or not allocations:
         return []
 
-    norm_target = _normalize_text(team_name)
+    norm_target = normalize_team_label(team_name)
     candidate_keys = {norm_target}
     if isinstance(names_dict, dict):
         for slot_key, alias_val in names_dict.items():
-            if _normalize_text(alias_val) == norm_target:
-                candidate_keys.add(_normalize_text(slot_key))
+            if normalize_team_label(alias_val) == norm_target:
+                candidate_keys.add(normalize_team_label(slot_key))
             elif (
-                _normalize_text(slot_key) == norm_target
+                normalize_team_label(slot_key) == norm_target
                 and str(alias_val or "").strip()
             ):
-                candidate_keys.add(_normalize_text(alias_val))
+                candidate_keys.add(normalize_team_label(alias_val))
 
-    allowed_lookup = {_normalize_text(b): b for b in brands_pool}
+    allowed_lookup = {b.casefold(): b for b in brands_pool}
     allocated_brands: list[str] = []
     for raw_key, assigned_list in allocations.items():
         if (
-            _normalize_text(raw_key) in candidate_keys
+            normalize_team_label(raw_key) in candidate_keys
             and isinstance(assigned_list, list)
         ):
             for brand in assigned_list:
-                resolved = allowed_lookup.get(_normalize_text(brand))
+                resolved = allowed_lookup.get(str(brand).strip().casefold())
                 if resolved and resolved not in allocated_brands:
                     allocated_brands.append(resolved)
     return allocated_brands
 
 
-def _extract_event_venue_keywords(
-    team_name: str,
-    aliases: Optional[Iterable[str]] = None,
-) -> List[str]:
-    candidates = [team_name] + (list(aliases) if aliases else [])
-    stop_tokens = {"team", "tim", "spg", "event", "venue", "and", "dan", "the"}
-
-    for raw in candidates:
-        norm = _normalize_text(raw)
-        if not re.search(r"\b(?:event|venue)\b", norm):
-            continue
-
-        # Ambil bagian setelah kata 'event' atau 'venue'
-        match = re.search(r"\b(?:event|venue)\b\s*[:\-–/]?\s*(.+)$", norm)
-        target = match.group(1) if match else norm
-
-        # Pecah berdasarkan pemisah umum (-, /, &, koma, spasi)
-        tokens = re.split(r"[\s\-–/,&+|()]+", target)
-        keywords = [t for t in tokens if t and len(t) > 1 and t not in stop_tokens]
-        return list(dict.fromkeys(keywords))
-
-    return []
-
-
-def resolve_event_venue_brands(
-    team_name: str,
-    active_brands: List[str],
-    manual_brands: Optional[List[str]] = None,
-    aliases: Optional[Iterable[str]] = None,
-    fallback_to_all: bool = True,
-) -> List[str]:
-    norm_to_active = {_normalize_text(b): b for b in active_brands}
-
-    # 1. Prioritaskan alokasi manual jika ada dan cocok dengan brand aktif
-    if manual_brands:
-        resolved_manual = []
-        for b in manual_brands:
-            matched = norm_to_active.get(_normalize_text(b))
-            if matched and matched not in resolved_manual:
-                resolved_manual.append(matched)
-        if resolved_manual:
-            return resolved_manual
-
-    # 2. Aturan AND: semua kata kunci wajib ada di nama brand
-    keywords = _extract_event_venue_keywords(team_name, aliases=aliases)
-    if keywords:
-        matched = [
-            brand
-            for brand in active_brands
-            if all(kw in _normalize_text(brand) for kw in keywords)
-        ]
-        if matched:
-            return matched
-
-    # 3. Fallback bila tidak ada brand yang memuat seluruh kata kunci sekaligus
-    return list(active_brands) if fallback_to_all else []
-
-
 def resolve_team_allowed_brands(
     team_name: str,
-    all_brands: list[str],
+    all_brands: list[str] | None = None,
     team_brands_map: dict | None = None,
     team_names_map: dict | None = None,
+    prefer_keyword_match: bool = True,
 ) -> list[str]:
-    brands_pool = (
-        load_active_brands(fallback=all_brands)
-        if not all_brands
-        else [str(b).strip() for b in all_brands if str(b).strip()]
+    """
+    Menentukan daftar brand yang boleh dibawa oleh sebuah team.
+
+    Aturan:
+    - Team event/venue: pakai alokasi manual dari Master Data jika ada.
+      Jika alokasi kosong, baru fallback ke seluruh brand aktif.
+    - Team dengan keluarga brand dikenal (Matcha/Apel/Super/LA/Bold):
+      dibatasi ke keluarga tersebut. Jika ada alokasi manual, iris dengan
+      keluarga tersebut (fallback ke keluarga jika irisan kosong).
+    - Team lain: gabungan alokasi manual + brand yang cocok kata kunci.
+    - Jika tidak ada hasil, gunakan seluruh brand aktif.
+    """
+    brands_pool = load_active_brands() if all_brands is None else [
+        str(b).strip() for b in all_brands if str(b).strip()
+    ]
+    if not brands_pool:
+        return []
+
+    names_dict = (
+        team_names_map
+        if isinstance(team_names_map, dict)
+        else _read_json_safe(TEAM_NAMES_FILE, {})
     )
-    allocations = team_brands_map if isinstance(team_brands_map, dict) else {}
-    names_dict = team_names_map if isinstance(team_names_map, dict) else {}
 
-    norm_target = _normalize_text(team_name)
-    aliases: list[str] = []
-    if isinstance(names_dict, dict):
-        for slot_key, alias_val in names_dict.items():
-            if _normalize_text(slot_key) == norm_target and str(alias_val or "").strip():
-                aliases.append(str(alias_val).strip())
-            elif _normalize_text(alias_val) == norm_target and str(slot_key or "").strip():
-                aliases.append(str(slot_key).strip())
+    allocations = (
+        _read_json_safe(TEAM_BRANDS_FILE, {})
+        if team_brands_map is None
+        else team_brands_map
+    )
 
-    manual_brands = _resolve_allocated_brands(
+    # Alokasi manual diambil lebih dulu — berlaku juga untuk team event/venue.
+    allocated_brands = _resolve_allocated_brands(
         team_name=team_name,
         brands_pool=brands_pool,
         allocations=allocations,
         names_dict=names_dict,
     )
 
+    # Team event/venue: hormati alokasi manual, fallback ke semua brand.
     if _is_event_team(team_name, names_dict):
-        return resolve_event_venue_brands(
-            team_name=team_name,
-            active_brands=brands_pool,
-            manual_brands=manual_brands,
-            aliases=aliases,
-            fallback_to_all=True,
-        )
+        return allocated_brands or brands_pool
 
+    # Team dengan keluarga brand dikenal.
     family_brands = _brands_for_team_family(team_name, brands_pool)
     if family_brands is not None:
-        if manual_brands:
-            overlap = [b for b in manual_brands if b in family_brands]
-            return overlap if overlap else family_brands
+        if allocated_brands:
+            intersection = [b for b in allocated_brands if b in family_brands]
+            return intersection or family_brands
         return family_brands
 
-    matched_by_name = match_brands_by_team_name(team_name, brands_pool)
-    if manual_brands:
-        merged = list(manual_brands)
-        for b in matched_by_name:
-            if b not in merged:
-                merged.append(b)
-        return merged
-    return matched_by_name
+    # Team lain: alokasi manual + cocok kata kunci.
+    keywords = extract_team_brand_keywords(team_name)
+    keyword_matched = []
+    if prefer_keyword_match and keywords:
+        keyword_matched = [
+            brand
+            for brand in brands_pool
+            if any(kw in brand.casefold() for kw in keywords)
+        ]
 
+    resolved_brands = list(allocated_brands)
+    for brand in keyword_matched:
+        if brand not in resolved_brands:
+            resolved_brands.append(brand)
+    if resolved_brands:
+        return resolved_brands
 
-def set_team_allowed_brands(
-    team_name: str,
-    brands: list[str],
-    team_brands_file: str = TEAM_BRANDS_FILE,
-    brands_file: str = BRANDS_FILE,
-    persist: bool = True,
-    master_team_brand: dict | None = None,
-) -> tuple[bool, dict]:
-    """Setter resmi untuk menyimpan/memperbarui alokasi brand sebuah tim."""
-    clean_team = str(team_name or "").strip()
-    if not clean_team:
-        return False, {"error": "Nama team tidak boleh kosong."}
-
-    active_brands = load_active_brands(brands_file)
-    active_norm = {_normalize_text(b): b for b in active_brands}
-
-    cleaned_brands: list[str] = []
-    for item in (brands or []):
-        label = str(item or "").strip()
-        target = active_norm.get(_normalize_text(label), label)
-        if target and target not in cleaned_brands:
-            cleaned_brands.append(target)
-
-    current_map = (
-        dict(master_team_brand)
-        if isinstance(master_team_brand, dict)
-        else _read_json_safe(team_brands_file, {})
-    )
-    if not isinstance(current_map, dict):
-        current_map = {}
-
-    current_map[clean_team] = cleaned_brands
-
-    if persist and not _write_json_atomic(team_brands_file, current_map):
-        return False, {"error": f"Gagal menulis {team_brands_file}"}
-
-    return True, {
-        "team": clean_team,
-        "brands": cleaned_brands,
-        "team_brands": current_map,
-    }
+    return match_brands_by_team_name(team_name, brands_pool)
 
 
 def sync_masters_from_schedule_upload(
@@ -449,6 +353,7 @@ def sync_masters_from_schedule_upload(
     if not _write_json_atomic(team_names_file, team_names_payload):
         return False, {"error": f"Gagal menulis {team_names_file}"}
 
+    # Sinkronisasi plat kendaraan dari jadwal Excel ke master_plat_kendaraan.json
     added_vehicles = []
     if uploaded_vehicles:
         existing_raw = _read_json_safe(vehicles_file, [])
@@ -469,11 +374,7 @@ def sync_masters_from_schedule_upload(
 
         for raw_plate in uploaded_vehicles.values():
             plate = str(raw_plate or "").strip().upper()
-            if (
-                plate
-                and plate not in {"-", "NAN", "NONE"}
-                and plate.casefold() not in seen_vehicles
-            ):
+            if plate and plate not in {"-", "NAN", "NONE"} and plate.casefold() not in seen_vehicles:
                 seen_vehicles.add(plate.casefold())
                 merged_vehicles.append(plate)
                 added_vehicles.append(plate)
@@ -481,6 +382,7 @@ def sync_masters_from_schedule_upload(
         if added_vehicles:
             _write_json_atomic(vehicles_file, merged_vehicles)
 
+    # Sinkronisasi nama SPG 1 & SPG 2 dari jadwal Excel ke master_nama_spg.json
     added_spgs = []
     if uploaded_spgs:
         existing_spg_raw = _read_json_safe(spg_file, [])
@@ -495,11 +397,7 @@ def sync_masters_from_schedule_upload(
 
         for raw_spg in uploaded_spgs:
             spg_name = str(raw_spg or "").strip()
-            if (
-                spg_name
-                and spg_name.casefold() not in {"-", "nan", "none"}
-                and spg_name.casefold() not in seen_spgs
-            ):
+            if spg_name and spg_name.casefold() not in {"-", "nan", "none"} and spg_name.casefold() not in seen_spgs:
                 seen_spgs.add(spg_name.casefold())
                 merged_spgs.append(spg_name)
                 added_spgs.append(spg_name)
@@ -507,6 +405,7 @@ def sync_masters_from_schedule_upload(
         if added_spgs:
             _write_json_atomic(spg_file, sorted(merged_spgs, key=str.casefold))
 
+    # Sinkronisasi alokasi brand per team, HORMATI alokasi manual yang sudah ada.
     all_brands = load_active_brands(brands_file)
     existing_allocations = _read_json_safe(team_brands_file, {})
     if not isinstance(existing_allocations, dict):
@@ -531,6 +430,7 @@ def sync_masters_from_schedule_upload(
         "team_brands": synced_team_brands,
     }
 
+HARGA_KONSUMEN_FILE = "master_harga_konsumen.json"
 
 DEFAULT_HARGA_KONSUMEN_FALLBACK = {
     "D.Super 12": 25000,
@@ -556,7 +456,7 @@ DEFAULT_HARGA_KONSUMEN_FALLBACK = {
 
 
 def normalize_brand_label(brand: str) -> str:
-    return "".join(_normalize_text(brand).split())
+    return "".join(str(brand or "").casefold().split())
 
 
 def load_consumer_prices(harga_file: str = HARGA_KONSUMEN_FILE) -> dict[str, int]:
