@@ -39,6 +39,7 @@ from schedule_entry import (
     load_details,
     location_master_for_storage,
     normalize_location_master_columns,
+    persist_master_spg_names,
     persist_current_schedule,
     render_today_schedule_editor,
     render_schedule_entry,
@@ -51,7 +52,7 @@ from team_brand_sync import (
 )
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbziJuJA58iNtOKEZ9qb9MmrI05Gpd3j4Y4EYbaiaAXmFvzpBnleI5kPxGf4zvXNhBAsMQ/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzskt_EBnhHGsNLjuaTVSWzATE_gEmT_nnALit5sUTlA6J5gd_vMvxK2m9Z7_xt-PGYcg/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -6788,6 +6789,13 @@ def load_master_spgs():
 
 def save_master_spgs(spgs):
     write_json_atomic(MASTER_SPG_FILE, spgs)
+    try:
+        persist_master_spg_names(spgs)
+    except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
+        st.warning(
+            "Master nama SPG tersimpan di sesi aplikasi, tetapi gagal disimpan "
+            f"permanen ke Google Sheets: {exc}"
+        )
 
 
 def load_master_supervisors():
