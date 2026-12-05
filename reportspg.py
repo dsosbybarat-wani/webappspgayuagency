@@ -52,7 +52,7 @@ from team_brand_sync import (
 )
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzSgsi5yZ9JfUqxqVHZZPUH1_LfhfooIk8uK5cdEB6tInmSiQOJGxSZQEC6-eP6pgpJQQ/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxbmdVxzvS-77cRv3MzEwJe-suLWpvP292r5yvM-LePD_n_fROISBAwZfXMmpUoBdSQ8w/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -89,6 +89,9 @@ GOOGLE_SHEET_BACKUP_TABS = {
     "akses_user": "Master_Akses_User",
     "status_warkop": "Status_Warkop",
     "pengaturan_geotag": "Pengaturan_Geotag",
+    "jadwal_aktif_persisten": "Jadwal_Aktif_Persisten",
+    "jadwal_detail_persisten": "Jadwal_Detail_Persisten",
+    "nama_supervisi_persisten": "Master_Nama_Supervisi_Persisten",
     "nama_spg_persisten": "Master_Nama_SPG_Persisten",
 }
 GEOJSON_INDEX_FILE = os.path.join("geojson_by_kecamatan", "_index.json")
