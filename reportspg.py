@@ -72,6 +72,11 @@ JADWAL_SPG_FILE = "Jadwal SPG AA.xlsx"
 LOCKED_LKK_POINT_FILE = "titik_lkk_aktif_team.json"
 WARKOP_VISIT_STATUS_FILE = "status_warkop_kunjungan.json"
 GEO_TAG_SETTINGS_FILE = "pengaturan_geotag.json"
+# === TAMBAHAN: file persistensi jadwal & nama ===
+SCHEDULE_AKTIF_PERSISTEN_FILE = "jadwal_aktif_persisten.json"
+SCHEDULE_DETAIL_PERSISTEN_FILE = "jadwal_detail_persisten.json"
+MASTER_SUPERVISI_PERSISTEN_FILE = "master_nama_supervisi_persisten.json"
+MASTER_SPG_PERSISTEN_FILE = "master_nama_spg_persisten.json"
 GOOGLE_SHEET_BACKUP_TABS = {
     "rekap_laporan": "Rekap_Laporan",
     "rekap_supervisi": "Rekap_Supervisi",
@@ -254,6 +259,22 @@ def _write_atomically(path: str, writer) -> None:
         if os.path.exists(temporary_path):
             os.remove(temporary_path)
 
+def invalidate_all_caches() -> None:
+    """Bersihkan semua cache Streamlit + cache modul jadwal.
+
+    Panggil fungsi ini SETELAH setiap operasi tulis file yang memengaruhi
+    data yang di-cache (JSON master, Excel, CSV, jadwal, dsb).
+    """
+    st.cache_data.clear()
+    st.cache_resource.clear()
+    # Cache internal modul schedule_entry (jika ada)
+    try:
+        load_persistent_schedule_once.clear()
+    except AttributeError:
+        pass
+    except Exception:
+        pass
+
 
 def write_json_atomic(path: str, data) -> None:
     def write(temporary_path):
@@ -295,7 +316,7 @@ def _cached_read_excel(path: str, mtime: int) -> pd.DataFrame:
 
 
 @st.cache_data(show_spinner=False)
-def _cached_read_json(path: str, mtime: int):
+def _cached_read_json(path: str, mtime):
     if not os.path.exists(path):
         return None
     try:
@@ -308,9 +329,19 @@ def _cached_read_json(path: str, mtime: int):
         return None
 
 
-def _read_json_safe(path: str) -> dict | list | None:
-    return _cached_read_json(path, _file_mtime(path))
+def _file_fingerprint(path: str) -> str:
+    """Fingerprint isi file (MD5) — lebih andal daripada mtime di container."""
+    if not os.path.exists(path):
+        return "missing"
+    try:
+        with open(path, "rb") as file:
+            return hashlib.md5(file.read()).hexdigest()
+    except OSError:
+        return f"error:{_file_mtime(path)}"
 
+
+def _read_json_safe(path: str) -> dict | list | None:
+    return _cached_read_json(path, _file_fingerprint(path))
 
 def load_geo_tag_mode() -> str:
     settings = _read_json_safe(GEO_TAG_SETTINGS_FILE)
@@ -380,6 +411,7 @@ def save_geo_tag_mode(mode: str) -> None:
     if mode not in {GEO_TAG_REQUIRE_POLYGON, GEO_TAG_ALLOW_OUTSIDE}:
         raise ValueError(f"Mode geotag tidak valid: {mode}")
     write_json_atomic(GEO_TAG_SETTINGS_FILE, {"mode": mode})
+    invalidate_all_caches()
 
 
 def can_submit_spg_sale(mode: str, gps_available: bool, is_inside_geofence: bool) -> bool:
@@ -410,6 +442,7 @@ def load_database():
 
 def save_database(df):
     write_dataframe_atomic(df, DB_FILE)
+    invalidate_all_caches()
 
 def parse_uploaded_sales_file(uploaded_file) -> pd.DataFrame:
     file_name = (getattr(uploaded_file, "name", "") or "").lower()
@@ -490,8 +523,7 @@ def render_admin_upload_sales():
             else:
                 df_final = df_incoming.copy()
 
-            save_database(df_final)
-            st.cache_data.clear()
+            save_database(df_final)  # save_database sudah memanggil invalidate_all_caches()
 
             if sync_supabase:
                 for row in df_incoming.to_dict(orient="records"):
@@ -529,6 +561,7 @@ def load_supervisi_database():
 
 def save_supervisi_database(df):
     write_dataframe_atomic(df, DB_SUPERVISI_KONTAK_FILE)
+    invalidate_all_caches()
 
 
 def load_master_lokasi_excel():
@@ -568,11 +601,11 @@ def save_master_lokasi_excel(df_excel):
             MASTER_LOKASI_FILE,
             sheet_name="Data LKK Rapih",
         )
+        invalidate_all_caches()
         return True
     except Exception as exc:
         st.error(f"Gagal menyimpan file Excel: {exc}")
         return False
-
 
 def append_new_lkk_to_master(
     kota: str,
@@ -778,6 +811,7 @@ def save_master_akses(akses_cfg: dict) -> bool:
         },
     }
     write_json_atomic(MASTER_AKSES_FILE, payload)
+    invalidate_all_caches()
     return True
 
 
@@ -938,8 +972,30 @@ def post_google_sheet(payload):
     return result
 
 
+# Tab yang WAJIB dikonfirmasi Apps Script (subset kritis).
+# Tab persistensi tetap didaftarkan di GOOGLE_SHEET_BACKUP_TABS, tetapi
+# TIDAK diwajibkan di sini selama Apps Script belum menulisnya.
+REQUIRED_GOOGLE_SHEET_TABS = {
+    "Rekap_Laporan",
+    "Rekap_Supervisi",
+    "Jadwal_SPG",
+    "Master_Warkop",
+    "Master_Nama_SPG",
+    "Master_Nama_Supervisi",
+    "Master_Nama_Team",
+    "Master_Team_Brand",
+    "Master_Brand_Rokok",
+    "Master_Target_Brand",
+    "Master_Harga_Konsumen",
+    "Master_Plat_Kendaraan",
+    "Jadwal_Detail",
+    "Master_Akses_User",
+    "Status_Warkop",
+    "Pengaturan_Geotag",
+}
+
+
 def validate_google_sheet_backup_response(response):
-    expected_tabs = set(GOOGLE_SHEET_BACKUP_TABS.values())
     if not isinstance(response, dict) or response.get("backup_version") != 1:
         raise RuntimeError(
             "Apps Script yang aktif belum mendukung backup master versi terbaru. "
@@ -951,17 +1007,24 @@ def validate_google_sheet_backup_response(response):
             "Apps Script tidak mengonfirmasi tab yang diperbarui. "
             "Perbarui dan deploy ulang Apps Script."
         )
-    missing_tabs = expected_tabs - set(updated_tabs)
+    missing_tabs = REQUIRED_GOOGLE_SHEET_TABS - set(updated_tabs)
     if missing_tabs:
         missing_list = ", ".join(sorted(missing_tabs))
         raise RuntimeError(
-            f"Backup belum mengisi semua tab. Belum diperbarui: {missing_list}."
+            f"Backup belum mengisi tab wajib. Belum diperbarui: {missing_list}."
+        )
+    # Tab opsional (persistensi) — hanya beri peringatan, jangan gagalkan
+    optional_tabs = set(GOOGLE_SHEET_BACKUP_TABS.values()) - REQUIRED_GOOGLE_SHEET_TABS
+    missing_optional = optional_tabs - set(updated_tabs)
+    if missing_optional:
+        st.warning(
+            "⚠️ Tab opsional belum terisi (backup tetap dianggap sukses): "
+            + ", ".join(sorted(missing_optional))
         )
     return response
 
 
 def validate_google_sheet_load_response(snapshot):
-    expected_tabs = set(GOOGLE_SHEET_BACKUP_TABS.values())
     if not isinstance(snapshot, dict) or snapshot.get("backup_version") != 1:
         raise RuntimeError(
             "Apps Script yang aktif belum memuat format backup terbaru. "
@@ -973,11 +1036,11 @@ def validate_google_sheet_load_response(snapshot):
             "Apps Script tidak melaporkan tab yang berhasil dibaca. "
             "Perbarui dan deploy ulang Apps Script."
         )
-    missing_tabs = expected_tabs - set(loaded_tabs)
+    missing_tabs = REQUIRED_GOOGLE_SHEET_TABS - set(loaded_tabs)
     if missing_tabs:
         missing_list = ", ".join(sorted(missing_tabs))
         raise RuntimeError(
-            f"Load belum membaca semua tab backup. Tab tidak terbaca: {missing_list}."
+            f"Load belum membaca tab wajib. Tab tidak terbaca: {missing_list}."
         )
 
     datasets = snapshot.get("datasets")
@@ -1003,7 +1066,6 @@ def validate_google_sheet_load_response(snapshot):
         raise RuntimeError("Data master Google Sheet belum lengkap.")
     return snapshot
 
-
 def get_supabase_config():
     try:
         supabase_url = st.secrets.get("SUPABASE_URL", os.environ.get("SUPABASE_URL"))
@@ -1021,6 +1083,7 @@ def get_supabase_config():
 
 
 def post_supabase_backup(snapshot):
+    validate_supabase_backup_payload(snapshot)
     supabase_url, supabase_key = get_supabase_config()
     response = requests.post(
         f"{supabase_url}/rest/v1/app_backups",
@@ -1107,10 +1170,46 @@ def load_supabase_backup_data():
             "akses_user": read_json_file(MASTER_AKSES_FILE),
             "status_warkop": read_json_file(WARKOP_VISIT_STATUS_FILE),
             "pengaturan_geotag": read_json_file(GEO_TAG_SETTINGS_FILE),
+            # === TAMBAHAN: field persistensi yang sebelumnya hilang ===
+            "jadwal_aktif_persisten": read_json_file(SCHEDULE_AKTIF_PERSISTEN_FILE),
+            "jadwal_detail_persisten": read_json_file(SCHEDULE_DETAIL_PERSISTEN_FILE),
+            "nama_supervisi_persisten": read_json_file(MASTER_SUPERVISI_PERSISTEN_FILE),
+            "nama_spg_persisten": read_json_file(MASTER_SPG_PERSISTEN_FILE),
         },
     }
 
+def validate_supabase_backup_payload(snapshot: dict) -> None:
+    """Pastikan payload backup memuat semua field yang akan dibutuhkan restore."""
+    if not isinstance(snapshot, dict):
+        raise RuntimeError("Payload backup bukan dict.")
+    master_data = snapshot.get("master_data")
+    if not isinstance(master_data, dict):
+        raise RuntimeError("Payload backup tidak punya `master_data`.")
 
+    required_masters = {
+        "nama_spg",
+        "nama_supervisi",
+        "nama_team",
+        "team_brand",
+        "brand_rokok",
+        "target_brand",
+        "harga_konsumen",
+        "plat_kendaraan",
+        "jadwal_detail",
+        "akses_user",
+        "status_warkop",
+        "pengaturan_geotag",
+        "jadwal_aktif_persisten",
+        "jadwal_detail_persisten",
+        "nama_supervisi_persisten",
+        "nama_spg_persisten",
+    }
+    missing = required_masters - set(master_data.keys())
+    if missing:
+        raise RuntimeError(
+            f"Payload backup Supabase tidak lengkap. Field hilang: {sorted(missing)}"
+        )
+        
 def restore_supabase_backup(snapshot):
     if not isinstance(snapshot, dict) or snapshot.get("backup_version") != 1:
         raise RuntimeError("Versi atau format backup Supabase tidak didukung.")
@@ -1149,38 +1248,31 @@ def restore_supabase_backup(snapshot):
         "harga_konsumen": MASTER_HARGA_FILE,
         "plat_kendaraan": MASTER_PLAT_FILE,
         "jadwal_detail": SCHEDULE_DETAIL_FILE,
+        "akses_user": MASTER_AKSES_FILE,
+        "status_warkop": WARKOP_VISIT_STATUS_FILE,
+        "pengaturan_geotag": GEO_TAG_SETTINGS_FILE,
+        # === TAMBAHAN: field persistensi ===
+        "jadwal_aktif_persisten": SCHEDULE_AKTIF_PERSISTEN_FILE,
+        "jadwal_detail_persisten": SCHEDULE_DETAIL_PERSISTEN_FILE,
+        "nama_supervisi_persisten": MASTER_SUPERVISI_PERSISTEN_FILE,
+        "nama_spg_persisten": MASTER_SPG_PERSISTEN_FILE,
     }
     files_to_remove = []
     for master_name, file_path in master_file_paths.items():
+        # `nama_supervisi` boleh tidak ada di backup lama (backward compat)
         if master_name not in master_data:
             if master_name == "nama_supervisi":
                 continue
-            raise RuntimeError(f"Data master `{master_name}` tidak ditemukan pada backup Supabase.")
+            raise RuntimeError(
+                f"Data master `{master_name}` tidak ditemukan pada backup Supabase."
+            )
         master_value = master_data[master_name]
         if master_value is None:
+            # Nilai None = file tidak ada saat backup → hapus file lokal
             files_to_remove.append(file_path)
         else:
             file_contents[file_path] = json.dumps(
                 master_value, ensure_ascii=False, indent=2
-            ).encode("utf-8")
-
-    if "akses_user" in master_data and master_data["akses_user"] is not None:
-        file_contents[MASTER_AKSES_FILE] = json.dumps(
-            master_data["akses_user"], ensure_ascii=False, indent=2
-        ).encode("utf-8")
-
-    if "status_warkop" in master_data and master_data["status_warkop"] is not None:
-        file_contents[WARKOP_VISIT_STATUS_FILE] = json.dumps(
-            master_data["status_warkop"], ensure_ascii=False, indent=2
-        ).encode("utf-8")
-
-    if "pengaturan_geotag" in master_data:
-        geotag_settings = master_data["pengaturan_geotag"]
-        if geotag_settings is None:
-            files_to_remove.append(GEO_TAG_SETTINGS_FILE)
-        else:
-            file_contents[GEO_TAG_SETTINGS_FILE] = json.dumps(
-                geotag_settings, ensure_ascii=False, indent=2
             ).encode("utf-8")
 
     staged_files = {}
@@ -1206,7 +1298,7 @@ def restore_supabase_backup(snapshot):
             if os.path.exists(staged_path):
                 os.remove(staged_path)
 
-    st.cache_data.clear()
+    invalidate_all_caches()
 
 # Source: core/supabase_sql.py
 def get_supabase_database_url():
@@ -1389,6 +1481,7 @@ def load_jadwal_spg():
 def save_jadwal_spg(df):
     try:
         write_dataframe_atomic(df, JADWAL_SPG_FILE)
+        invalidate_all_caches()
         return True
     except Exception as exc:
         st.error(f"Gagal menyimpan file Jadwal SPG {JADWAL_SPG_FILE}: {exc}")
@@ -1671,6 +1764,7 @@ def save_target_rules(rules):
     cleaned = rules if isinstance(rules, dict) else {}
     write_json_atomic(MASTER_TARGET_FILE, cleaned)
     refresh_target_rules()
+    invalidate_all_caches()
 
 
 def normalize_brand_key(brand):
