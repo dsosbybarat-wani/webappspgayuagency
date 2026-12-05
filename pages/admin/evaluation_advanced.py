@@ -44,9 +44,15 @@ def _prepare_period(df_sales: pd.DataFrame, start_date, end_date) -> pd.DataFram
     if df_sales is None or df_sales.empty:
         return pd.DataFrame()
     work = df_sales.copy()
-    work["Waktu_Dt"] = pd.to_datetime(work["Waktu"], errors="coerce")
+    timestamps = work["Waktu"].astype(str).str.replace(
+        r"\s*\(WIB\)$", "", case=False, regex=True
+    )
+    work["Waktu_Dt"] = pd.to_datetime(timestamps, errors="coerce")
     work["Tanggal_Date"] = work["Waktu_Dt"].dt.date
-    work = work[work["Tanggal_Date"].between(start_date, end_date)].copy()
+    start_key = pd.Timestamp(start_date).strftime("%Y-%m-%d")
+    end_key = pd.Timestamp(end_date).strftime("%Y-%m-%d")
+    date_keys = work["Waktu_Dt"].dt.strftime("%Y-%m-%d")
+    work = work[date_keys.between(start_key, end_key)].copy()
     if "Jumlah_Bungkus" in work.columns:
         work["Jumlah_Bungkus"] = pd.to_numeric(
             work["Jumlah_Bungkus"], errors="coerce"

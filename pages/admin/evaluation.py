@@ -9,6 +9,7 @@ Dua tab:
 """
 
 from datetime import datetime, timedelta
+from io import BytesIO
 
 import pandas as pd
 import streamlit as st
@@ -54,11 +55,19 @@ def _prepare_period(df_sales: pd.DataFrame, start_date, end_date) -> pd.DataFram
     if df_sales is None or df_sales.empty:
         return pd.DataFrame()
     work = df_sales.copy()
-    if "Waktu_Dt" not in work.columns:
-        work["Waktu_Dt"] = pd.to_datetime(work["Waktu"], errors="coerce")
-    if "Tanggal_Date" not in work.columns:
-        work["Tanggal_Date"] = work["Waktu_Dt"].dt.date
-    work = work[work["Tanggal_Date"].between(start_date, end_date)].copy()
+    timestamps = work["Waktu"].astype(str).str.replace(
+        r"\s*\(WIB\)$", "", case=False, regex=True
+    )
+    work["Waktu_Dt"] = pd.to_datetime(timestamps, errors="coerce")
+    work["Tanggal_Date"] = pd.to_datetime(
+        work["Waktu_Dt"], errors="coerce"
+    ).dt.date
+    start_key = pd.Timestamp(start_date).strftime("%Y-%m-%d")
+    end_key = pd.Timestamp(end_date).strftime("%Y-%m-%d")
+    date_keys = pd.to_datetime(work["Waktu_Dt"], errors="coerce").dt.strftime(
+        "%Y-%m-%d"
+    )
+    work = work[date_keys.between(start_key, end_key)].copy()
     return work
 
 
@@ -210,6 +219,496 @@ def _compliance_batas_lkk(df_supervisi: pd.DataFrame) -> pd.DataFrame:
     )
     return grouped.sort_values("Jumlah_Kunjungan", ascending=False)
 
+
+def _build_lkk_success_rate(
+    df_sales: pd.DataFrame,
+    df_supervisi: pd.DataFrame,
+) -> pd.DataFrame:
+    """Compare purchases with reported consumer contacts per team and LKK."""
+    location_columns = ["Promotor", "Kota_Kab", "Kecamatan", "Warkop_LKK"]
+    key_columns = ["_team_key", "_city_key", "_district_key", "_warkop_key"]
+    display_columns = ["Team", "Kota/Kabupaten", "Kecamatan/Sektor", "Titik LKK"]
+
+    def prepare_source(frame: pd.DataFrame) -> pd.DataFrame:
+        if frame is None or frame.empty:
+            return pd.DataFrame()
+        work = frame.copy()
+        for column in location_columns:
+            if column not in work.columns:
+                work[column] = ""
+        for column in location_columns:
+            work[column] = work[column].fillna("").astype(str).str.strip()
+        work = work[
+            work["Warkop_LKK"].map(_normalize_name).ne("")
+            & work["Warkop_LKK"].map(_normalize_name).ne("-")
+            & work["Promotor"].map(_normalize_name).ne("")
+        ].copy()
+        if work.empty:
+            return pd.DataFrame()
+        work["_team_key"] = work["Promotor"].map(_normalize_name)
+        work["_city_key"] = work["Kota_Kab"].map(_normalize_name)
+        work["_district_key"] = work["Kecamatan"].map(_normalize_name)
+        work["_warkop_key"] = work["Warkop_LKK"].map(_normalize_name)
+        return work
+
+    sales = prepare_source(df_sales)
+    if not sales.empty:
+        sales["Jumlah_Bungkus"] = pd.to_numeric(
+            sales.get("Jumlah_Bungkus", pd.Series(0, index=sales.index)),
+            errors="coerce",
+        ).fillna(0)
+        sales["Nama_Konsumen"] = sales.get(
+            "Nama_Konsumen", pd.Series("", index=sales.index)
+        ).fillna("").astype(str).str.strip()
+        sales_agg = (
+            sales.groupby(key_columns, dropna=False)
+            .agg(
+                Transaksi_Pembelian=("Nama_Konsumen", lambda values: values.ne("").sum()),
+                Total_Bungkus=("Jumlah_Bungkus", "sum"),
+            )
+            .reset_index()
+        )
+        for key, source in zip(key_columns, location_columns):
+            labels = sales.groupby(key, dropna=False)[source].first()
+            sales_agg[display_columns[location_columns.index(source)]] = (
+                sales_agg[key].map(labels)
+            )
+    else:
+        sales_agg = pd.DataFrame(columns=key_columns + display_columns + [
+            "Transaksi_Pembelian", "Total_Bungkus"
+        ])
+
+    contacts = prepare_source(df_supervisi)
+    if not contacts.empty:
+        contacts["Jumlah_Kontak_Manual"] = pd.to_numeric(
+            contacts.get(
+                "Jumlah_Kontak_Manual", pd.Series(0, index=contacts.index)
+            ),
+            errors="coerce",
+        ).fillna(0)
+        contacts_agg = (
+            contacts.groupby(key_columns, dropna=False)
+            .agg(Kontak_Konsumen=("Jumlah_Kontak_Manual", "sum"))
+            .reset_index()
+        )
+        for key, source in zip(key_columns, location_columns):
+            labels = contacts.groupby(key, dropna=False)[source].first()
+            contacts_agg[display_columns[location_columns.index(source)]] = (
+                contacts_agg[key].map(labels)
+            )
+    else:
+        contacts_agg = pd.DataFrame(columns=key_columns + display_columns + [
+            "Kontak_Konsumen"
+        ])
+
+    if sales_agg.empty and contacts_agg.empty:
+        return pd.DataFrame(columns=display_columns + [
+            "Transaksi_Pembelian", "Total_Bungkus", "Kontak_Konsumen",
+            "Success_Rate_Persen",
+        ])
+
+    result = sales_agg.merge(
+        contacts_agg,
+        on=key_columns,
+        how="outer",
+        suffixes=("_sales", "_contacts"),
+    )
+    for column in display_columns:
+        sales_label = f"{column}_sales"
+        contacts_label = f"{column}_contacts"
+        result[column] = result.get(sales_label, pd.Series(index=result.index)).combine_first(
+            result.get(contacts_label, pd.Series(index=result.index))
+        )
+    for column in ("Transaksi_Pembelian", "Total_Bungkus", "Kontak_Konsumen"):
+        if column not in result.columns:
+            result[column] = 0
+        result[column] = pd.to_numeric(result[column], errors="coerce").fillna(0)
+    result["Success_Rate_Persen"] = (
+        result["Transaksi_Pembelian"]
+        .div(result["Kontak_Konsumen"].where(result["Kontak_Konsumen"].ne(0)))
+        .mul(100)
+        .round(1)
+    )
+    return result[
+        display_columns
+        + [
+            "Transaksi_Pembelian",
+            "Total_Bungkus",
+            "Kontak_Konsumen",
+            "Success_Rate_Persen",
+        ]
+    ].sort_values(
+        ["Total_Bungkus", "Transaksi_Pembelian"],
+        ascending=[False, False],
+        kind="stable",
+    ).reset_index(drop=True)
+
+
+def render_lkk_success_rate(
+    df_sales: pd.DataFrame,
+    df_supervisi: pd.DataFrame,
+) -> None:
+    st.markdown("### 🎯 Success Rate Penjualan vs Kontak Konsumen per Titik LKK")
+    st.caption(
+        "Dibandingkan per team dan titik LKK. Success rate = transaksi pembelian "
+        "dibagi jumlah kontak konsumen supervisi; total bungkus menggabungkan semua brand."
+    )
+
+    report = _build_lkk_success_rate(df_sales, df_supervisi)
+    if report.empty:
+        st.info("Tidak ada data penjualan atau kontak konsumen pada rentang ini.")
+        return
+    if df_supervisi is None or df_supervisi.empty:
+        st.warning(
+            "Data kontak konsumen Supervisi belum tersedia pada rentang tanggal ini. "
+            "Total penjualan tetap ditampilkan, tetapi Success Rate belum dapat dihitung."
+        )
+
+    city_options = ["Semua Kota/Kabupaten"] + sorted(
+        report["Kota/Kabupaten"].dropna().astype(str).loc[lambda values: values.str.strip().ne("")].unique().tolist()
+    )
+    city_filter = st.selectbox(
+        "Filter Kota/Kabupaten",
+        city_options,
+        key="eval_lkk_success_city",
+    )
+    filtered = report.copy()
+    if city_filter != "Semua Kota/Kabupaten":
+        filtered = filtered[
+            filtered["Kota/Kabupaten"].astype(str) == city_filter
+        ]
+
+    district_options = ["Semua Kecamatan/Sektor"] + sorted(
+        filtered["Kecamatan/Sektor"].dropna().astype(str).loc[lambda values: values.str.strip().ne("")].unique().tolist()
+    )
+    district_filter = st.selectbox(
+        "Filter Kecamatan/Sektor",
+        district_options,
+        key="eval_lkk_success_district",
+    )
+    if district_filter != "Semua Kecamatan/Sektor":
+        filtered = filtered[
+            filtered["Kecamatan/Sektor"].astype(str) == district_filter
+        ]
+
+    if filtered.empty:
+        st.info("Tidak ada titik LKK untuk filter yang dipilih.")
+        return
+
+    top_ten = filtered.head(10).copy()
+    top_ten["Success Rate"] = top_ten["Success_Rate_Persen"].map(
+        lambda value: f"{value:.1f}%" if pd.notna(value) else "—"
+    )
+    top_ten = top_ten.rename(
+        columns={
+            "Transaksi_Pembelian": "Transaksi Pembelian",
+            "Total_Bungkus": "Total Bungkus (Semua Brand)",
+            "Kontak_Konsumen": "Kontak Konsumen",
+        }
+    )
+    st.markdown("#### 🏆 Top 10 Titik LKK berdasarkan Total Penjualan")
+    st.dataframe(
+        top_ten[
+            [
+                "Team",
+                "Kota/Kabupaten",
+                "Kecamatan/Sektor",
+                "Titik LKK",
+                "Transaksi Pembelian",
+                "Total Bungkus (Semua Brand)",
+                "Kontak Konsumen",
+                "Success Rate",
+            ]
+        ],
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    full_table = filtered.copy()
+    full_table["Success Rate"] = full_table["Success_Rate_Persen"].map(
+        lambda value: f"{value:.1f}%" if pd.notna(value) else "—"
+    )
+    full_table = full_table.rename(
+        columns={
+            "Transaksi_Pembelian": "Transaksi Pembelian",
+            "Total_Bungkus": "Total Bungkus (Semua Brand)",
+            "Kontak_Konsumen": "Kontak Konsumen",
+        }
+    )
+    _render_toggle_table(
+        full_table[
+            [
+                "Team",
+                "Kota/Kabupaten",
+                "Kecamatan/Sektor",
+                "Titik LKK",
+                "Transaksi Pembelian",
+                "Total Bungkus (Semua Brand)",
+                "Kontak Konsumen",
+                "Success Rate",
+            ]
+        ],
+        "eval_tbl_lkk_success_rate",
+        "Data Lengkap Success Rate per Titik LKK",
+        use_container_width=True,
+        hide_index=True,
+    )
+# ---------------------------------------------------------------------------
+# JAM EFEKTIF — builder & render
+# ---------------------------------------------------------------------------
+JAM_EFEKTIF_START = 16
+JAM_EFEKTIF_END = 24
+
+
+def _build_jam_efektif_buckets() -> list[dict]:
+    return [
+        {"hour_start": h, "label": f"{h:02d}:00 - {h + 1:02d}:00"}
+        for h in range(JAM_EFEKTIF_START, JAM_EFEKTIF_END)
+    ]
+
+
+def _compute_jam_efektif_summary(df_sales: pd.DataFrame) -> pd.DataFrame:
+    buckets = _build_jam_efektif_buckets()
+    labels = [b["label"] for b in buckets]
+
+    empty = pd.DataFrame({
+        "Interval": labels,
+        "Total_Bungkus": [0] * len(labels),
+        "Jumlah_Transaksi": [0] * len(labels),
+        "Jumlah_Konsumen_Unik": [0] * len(labels),
+        "Rata2_Bungkus_per_Transaksi": [0.0] * len(labels),
+        "Persentase_Kontribusi": [0.0] * len(labels),
+    })
+
+    if df_sales is None or df_sales.empty or "Waktu_Dt" not in df_sales.columns:
+        return empty
+
+    work = df_sales.dropna(subset=["Waktu_Dt"]).copy()
+    if work.empty:
+        return empty
+
+    work["Jumlah_Bungkus"] = pd.to_numeric(
+        work.get("Jumlah_Bungkus", 0), errors="coerce"
+    ).fillna(0)
+    work["_Jam"] = work["Waktu_Dt"].dt.hour
+    work = work[
+        work["_Jam"].between(JAM_EFEKTIF_START, JAM_EFEKTIF_END - 1)
+    ]
+    if work.empty:
+        return empty
+
+    agg = (
+        work.groupby("_Jam", dropna=False)
+        .agg(
+            Total_Bungkus=("Jumlah_Bungkus", "sum"),
+            Jumlah_Transaksi=("Jumlah_Bungkus", "size"),
+            Jumlah_Konsumen_Unik=("Nama_Konsumen", "nunique"),
+        )
+        .reset_index()
+    )
+    agg["Rata2_Bungkus_per_Transaksi"] = (
+        agg["Total_Bungkus"] / agg["Jumlah_Transaksi"].replace(0, pd.NA)
+    ).fillna(0.0).round(2)
+
+    total = agg["Total_Bungkus"].sum()
+    agg["Persentase_Kontribusi"] = (
+        (agg["Total_Bungkus"] / total * 100).round(2) if total > 0 else 0.0
+    )
+    agg["Interval"] = agg["_Jam"].map(
+        {b["hour_start"]: b["label"] for b in buckets}
+    )
+    agg = agg.drop(columns=["_Jam"])
+
+    result = empty[["Interval"]].merge(
+        agg[[
+            "Interval", "Total_Bungkus", "Jumlah_Transaksi",
+            "Jumlah_Konsumen_Unik", "Rata2_Bungkus_per_Transaksi",
+            "Persentase_Kontribusi",
+        ]],
+        on="Interval", how="left",
+    ).fillna(0)
+    return result
+
+
+def _chart_jam_efektif(summary: pd.DataFrame, value_column: str):
+    labels = [b["label"] for b in _build_jam_efektif_buckets()]
+    return (
+        summary.set_index("Interval")[value_column]
+        .reindex(labels).fillna(0).rename(value_column).to_frame()
+    )
+
+
+def _render_jam_efektif_block(
+    df_sales: pd.DataFrame,
+    title: str,
+    subtitle: str,
+    filter_column: str | None = None,
+    filter_label: str | None = None,
+    state_prefix: str = "jam_efektif",
+) -> None:
+    st.markdown(f"#### {title}")
+    st.caption(subtitle)
+
+    df_scope = df_sales
+    selected = "Semua"
+    if filter_column and filter_column in df_sales.columns:
+        options = ["Semua"] + sorted([
+            str(v) for v in df_sales[filter_column].dropna().unique().tolist()
+            if str(v).strip()
+        ])
+        selected = st.selectbox(
+            filter_label or f"Filter {filter_column}",
+            options=options,
+            key=f"{state_prefix}_filter",
+        )
+        if selected != "Semua":
+            df_scope = df_sales[
+                df_sales[filter_column].astype(str) == selected
+            ]
+
+    summary = _compute_jam_efektif_summary(df_scope)
+    if summary["Total_Bungkus"].sum() == 0:
+        st.info("Belum ada transaksi pada rentang 16:00–24:00 untuk data ini.")
+        return
+
+    peak = summary.loc[summary["Total_Bungkus"].idxmax()]
+    best_avg = summary.loc[summary["Rata2_Bungkus_per_Transaksi"].idxmax()]
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric(
+        "Jam Paling Produktif", str(peak["Interval"]),
+        f"{int(peak['Total_Bungkus']):,}".replace(",", "."),
+    )
+    c2.metric(
+        "Rata2 Terbaik / Transaksi", str(best_avg["Interval"]),
+        f"{best_avg['Rata2_Bungkus_per_Transaksi']:.2f} bungkus",
+    )
+    c3.metric(
+        "Total Bungkus 16:00–24:00",
+        f"{int(summary['Total_Bungkus'].sum()):,}".replace(",", "."),
+    )
+
+    tab1, tab2, tab3 = st.tabs(
+        ["Total Bungkus per Jam", "Jumlah Transaksi", "Rata2 Bungkus/Transaksi"]
+    )
+    with tab1:
+        st.bar_chart(
+            _chart_jam_efektif(summary, "Total_Bungkus"),
+            color="#ad3540", use_container_width=True,
+        )
+    with tab2:
+        st.bar_chart(
+            _chart_jam_efektif(summary, "Jumlah_Transaksi"),
+            color="#547f91", use_container_width=True,
+        )
+    with tab3:
+        st.line_chart(
+            _chart_jam_efektif(summary, "Rata2_Bungkus_per_Transaksi"),
+            color="#16a34a", use_container_width=True,
+        )
+
+    display = summary.copy()
+    display["Persentase_Kontribusi"] = display["Persentase_Kontribusi"].map(
+        lambda v: f"{v:.2f}%".replace(".", ",")
+    )
+    _render_toggle_table(
+        display,
+        f"{state_prefix}_table_{selected}",
+        "Tabel Ringkasan per Interval Jam",
+        use_container_width=True, hide_index=True,
+    )
+
+    st.markdown("**Insight cepat (3 jam teratas):**")
+    for i, (_, row) in enumerate(
+        summary.sort_values("Total_Bungkus", ascending=False).head(3).iterrows(),
+        start=1,
+    ):
+        st.write(
+            f"{i}. **{row['Interval']}** — {int(row['Total_Bungkus'])} bungkus "
+            f"({row['Persentase_Kontribusi']:.2f}%), "
+            f"{int(row['Jumlah_Transaksi'])} transaksi, "
+            f"avg {row['Rata2_Bungkus_per_Transaksi']:.2f} bks/transaksi."
+        )
+
+
+def render_jam_efektif_spg(df_sales: pd.DataFrame) -> None:
+    st.markdown("### ⏰ Evaluasi Jam Efektif SPG (16:00–24:00)")
+    st.caption(
+        "Analisis produktivitas per interval 1 jam pada rentang 16:00–24:00 WIB, "
+        "berdasarkan kolom `Waktu` pada rekap penjualan."
+    )
+
+    if df_sales is None or df_sales.empty:
+        st.info("Tidak ada data penjualan pada rentang tanggal ini.")
+        return
+
+    overall = _compute_jam_efektif_summary(df_sales)
+    if overall["Total_Bungkus"].sum() == 0:
+        st.warning(
+            "Tidak ditemukan transaksi pada 16:00–24:00. "
+            "Pastikan kolom `Waktu` berformat `YYYY-MM-DD HH:MM:SS (WIB)`."
+        )
+        return
+
+    total_bks = int(overall["Total_Bungkus"].sum())
+    total_trx = int(overall["Jumlah_Transaksi"].sum())
+    peak = overall.loc[overall["Total_Bungkus"].idxmax()]
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Total Bungkus", f"{total_bks:,}".replace(",", "."))
+    c2.metric("Total Transaksi", f"{total_trx:,}".replace(",", "."))
+    c3.metric(
+        "Rata2/Transaksi",
+        f"{(total_bks / total_trx if total_trx else 0):.2f}",
+    )
+    c4.metric(
+        "Jam Paling Produktif", str(peak["Interval"]),
+        f"{int(peak['Total_Bungkus']):,}".replace(",", "."),
+    )
+
+    st.markdown("---")
+
+    tab_all, tab_team, tab_spg, tab_brand, tab_wil = st.tabs(
+        ["📊 Semua", "👥 Per Team", "👩‍💼 Per SPG", "🚬 Per Brand", "🗺️ Per Wilayah"]
+    )
+    with tab_all:
+        _render_jam_efektif_block(
+            df_sales, "Semua Data",
+            "Produktivitas gabungan seluruh tim.",
+            state_prefix="jam_all",
+        )
+    with tab_team:
+        _render_jam_efektif_block(
+            df_sales, "Per Team", "Pilih team/promotor.",
+            filter_column="Promotor",
+            filter_label="Pilih Team", state_prefix="jam_team",
+        )
+    with tab_spg:
+        _render_jam_efektif_block(
+            df_sales, "Per SPG", "Pilih nama SPG.",
+            filter_column="Nama_SPG",
+            filter_label="Pilih SPG", state_prefix="jam_spg",
+        )
+    with tab_brand:
+        _render_jam_efektif_block(
+            df_sales, "Per Brand", "Pilih brand rokok.",
+            filter_column="Brand_Rokok",
+            filter_label="Pilih Brand", state_prefix="jam_brand",
+        )
+    with tab_wil:
+        df_w = df_sales.copy()
+        if {"Kota_Kab", "Kecamatan"}.issubset(df_w.columns):
+            df_w["Wilayah"] = (
+                df_w["Kota_Kab"].astype(str).str.strip()
+                + " / " + df_w["Kecamatan"].astype(str).str.strip()
+            )
+            _render_jam_efektif_block(
+                df_w, "Per Wilayah", "Pilih Kota / Kecamatan.",
+                filter_column="Wilayah",
+                filter_label="Pilih Wilayah", state_prefix="jam_wil",
+            )
+        else:
+            st.info("Kolom `Kota_Kab` / `Kecamatan` tidak tersedia.")
 
 # ---------------------------------------------------------------------------
 # COMPLIANCE — render
@@ -456,8 +955,10 @@ def _integrity_brand_tidak_terdaftar(df_sales: pd.DataFrame,
     return grouped.rename(columns={"Tanggal_Date": "Tanggal"})
 
 
-def _integrity_warkop_tidak_terdaftar(df_sales: pd.DataFrame,
-                                      df_master: pd.DataFrame) -> pd.DataFrame:
+def _unregistered_warkop_rows(
+    df_sales: pd.DataFrame,
+    df_master: pd.DataFrame,
+) -> pd.DataFrame:
     if df_sales is None or df_sales.empty or df_master is None or df_master.empty:
         return pd.DataFrame()
     c_kota = next((c for c in df_master.columns if "kota" in str(c).lower()), None)
@@ -485,7 +986,14 @@ def _integrity_warkop_tidak_terdaftar(df_sales: pd.DataFrame,
         ),
         axis=1,
     )
-    out = work[~work["_key"].isin(master_set)].copy()
+    return work[~work["_key"].isin(master_set)].copy()
+
+
+def _integrity_warkop_tidak_terdaftar(
+    df_sales: pd.DataFrame,
+    df_master: pd.DataFrame,
+) -> pd.DataFrame:
+    out = _unregistered_warkop_rows(df_sales, df_master)
     if out.empty:
         return pd.DataFrame()
     grouped = (
@@ -496,6 +1004,93 @@ def _integrity_warkop_tidak_terdaftar(df_sales: pd.DataFrame,
         .size().reset_index(name="Jumlah_Entry")
     )
     return grouped.rename(columns={"Tanggal_Date": "Tanggal"})
+
+
+def _build_unregistered_warkop_export(
+    df_sales: pd.DataFrame,
+    df_master: pd.DataFrame,
+) -> pd.DataFrame:
+    out = _unregistered_warkop_rows(df_sales, df_master)
+    export_columns = [
+        "Kabupaten/Kota",
+        "Kecamatan",
+        "Nama Warkop",
+        "Alamat",
+        "Longitude",
+        "Latitude",
+    ]
+    if out.empty:
+        return pd.DataFrame(columns=export_columns)
+
+    work = out.copy()
+    for column in ("Kota_Kab", "Kecamatan", "Warkop_LKK", "Alamat_Warkop"):
+        if column not in work.columns:
+            work[column] = ""
+    for column, key_column in (
+        ("Warkop_LKK", "_warkop_key"),
+        ("Alamat_Warkop", "_alamat_key"),
+    ):
+        work[key_column] = work[column].map(_normalize_name)
+
+    from reportspg import _normalize_map_coordinate
+
+    for column, axis in (("Longitude", "longitude"), ("Latitude", "latitude")):
+        if column not in work.columns:
+            work[column] = pd.NA
+        work[column] = work[column].map(
+            lambda value: _normalize_map_coordinate(value, axis)
+        )
+
+    if "Waktu_Dt" in work.columns:
+        work = work.sort_values(
+            "Waktu_Dt", kind="stable", na_position="first"
+        )
+
+    def latest_non_empty(values):
+        for value in reversed(values.tolist()):
+            if pd.isna(value):
+                continue
+            if str(value).strip().casefold() not in {"", "-", "nan", "none", "<na>"}:
+                return value
+        return ""
+
+    export = (
+        work.groupby(
+            ["_warkop_key", "_alamat_key"],
+            sort=False,
+            dropna=False,
+        )
+        .agg(
+            {
+                "Kota_Kab": latest_non_empty,
+                "Kecamatan": latest_non_empty,
+                "Warkop_LKK": latest_non_empty,
+                "Alamat_Warkop": latest_non_empty,
+                "Longitude": latest_non_empty,
+                "Latitude": latest_non_empty,
+            }
+        )
+        .reset_index(drop=True)
+        .rename(
+            columns={
+                "Kota_Kab": "Kabupaten/Kota",
+                "Warkop_LKK": "Nama Warkop",
+                "Alamat_Warkop": "Alamat",
+            }
+        )
+    )
+    return export[export_columns]
+
+
+def _build_unregistered_warkop_excel(dataframe: pd.DataFrame) -> bytes:
+    buffer = BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        dataframe.to_excel(
+            writer,
+            sheet_name="Warkop Tidak Terdaftar",
+            index=False,
+        )
+    return buffer.getvalue()
 
 
 # ---------------------------------------------------------------------------
@@ -606,6 +1201,17 @@ def render_data_integrity_report(df_sales: pd.DataFrame, start_date, end_date) -
         st.success("✅ Semua warkop terdaftar.")
     else:
         st.warning(f"⚠️ {len(df_wrk)} baris warkop tidak terdaftar.")
+        df_wrk_export = _build_unregistered_warkop_export(
+            df_sales,
+            master_lokasi,
+        )
+        st.download_button(
+            "⬇️ Download Excel Warkop Tidak Terdaftar",
+            data=_build_unregistered_warkop_excel(df_wrk_export),
+            file_name=f"warkop_tidak_terdaftar_{start_date}_{end_date}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="download_unregistered_warkop_excel",
+        )
         _render_toggle_table(
             df_wrk, "eval_tbl_wrk",
             "Tabel Warkop Tidak Terdaftar",
@@ -619,8 +1225,9 @@ def render_data_integrity_report(df_sales: pd.DataFrame, start_date, end_date) -
 def render_evaluation():
     st.markdown("## 🧪 Evaluasi")
     st.caption(
-        "Dua laporan evaluasi: **Compliance Report** (kepatuhan kerja SPG) dan "
-        "**Data Integrity Report** (deteksi anomali data)."
+        "Laporan kepatuhan kerja, success rate penjualan vs kontak konsumen per titik "
+        "LKK, evaluasi jam efektif SPG (16:00–24:00), dan integritas data."
+        
     )
 
     # Filter rentang tanggal
@@ -656,8 +1263,10 @@ def render_evaluation():
     df_sales = _prepare_period(df_raw, start_date, end_date)
     df_supervisi = _prepare_period(df_supervisi_raw, start_date, end_date)
 
-    tab_comp, tab_integ = st.tabs([
+    tab_comp, tab_success, tab_jam, tab_integ = st.tabs([
         "📋 Compliance Report",
+        "🎯 Success Rate LKK",
+        "⏰ Jam Efektif SPG",
         "🔍 Data Integrity Report",
     ])
     with tab_comp:
@@ -667,6 +1276,10 @@ def render_evaluation():
             start_date,
             end_date,
         )
+    with tab_success:
+        render_lkk_success_rate(df_sales, df_supervisi)
+    with tab_jam:
+        render_jam_efektif_spg(df_sales)
     with tab_integ:
         render_data_integrity_report(df_sales, start_date, end_date)
 
