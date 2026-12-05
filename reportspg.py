@@ -94,15 +94,27 @@ DEFAULT_SUPERVISI_PIN = "1122"
 DEFAULT_SPG_PIN = "2233"
 
 DEFAULT_HARGA_KONSUMEN = {
-    "Black Matcha K12": 22000,
-    "D.Super 12": 24000,
-    "D.Super Kretek": 16000,
-    "D.76 Apel Royal": 18000,
-    "D.76 Apel": 16000,
-    "Djarum 76 Aksara": 16000,
-    "Black Matcha Siro": 23000,
-    "Black Matcha Kuro": 23000,
+  "D.Super 12": 25000,
+  "D.Super Kretek 12": 17000,
+  "MLD Fresh Cola 16": 32000,
+  "D.76 Apel 12": 16000,
+  "D.76 Apel Royal 12": 17000,
+  "Djarum 76 Aksara 12": 15000,
+  "Black Matcha K12": 17000,
+  "Black Matcha Siro 16": 35000,
+  "Black Matcha Kuro 16": 35000,
+  "Forte Fuji Apple 20": 30000,
+  "Forte Hokkaido Melon 20": 30000,
+  "LA Lights 16": 36000,
+  "LA Ice 16": 36000,
+  "LA Ice Purple Boost 16": 36000,
+  "LA Ice Mangoboost 16": 36000,
+  "LA Bold 20": 40000,
+  "LA Bold 16": 31000,
+  "LA Bold 20 - Venue Shamrock": 40000,
+  "LA Bold 16 - Venue Shamrock": 31000
 }
+
 
 EXPECTED_COLUMNS = [
     "Waktu",
