@@ -51,7 +51,7 @@ from team_brand_sync import (
 )
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbwPQqbmmcoz_oawWbW4RsIARI6GdgbgiO-st-wU-rrMX9LrNt3qEVt5srtZMsAAESFfbA/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbziJuJA58iNtOKEZ9qb9MmrI05Gpd3j4Y4EYbaiaAXmFvzpBnleI5kPxGf4zvXNhBAsMQ/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -71,6 +71,24 @@ JADWAL_SPG_FILE = "Jadwal SPG AA.xlsx"
 LOCKED_LKK_POINT_FILE = "titik_lkk_aktif_team.json"
 WARKOP_VISIT_STATUS_FILE = "status_warkop_kunjungan.json"
 GEO_TAG_SETTINGS_FILE = "pengaturan_geotag.json"
+GOOGLE_SHEET_BACKUP_TABS = {
+    "rekap_laporan": "Rekap_Laporan",
+    "rekap_supervisi": "Rekap_Supervisi",
+    "jadwal_spg": "Jadwal_SPG",
+    "master_warkop": "Master_Warkop",
+    "nama_spg": "Master_Nama_SPG",
+    "nama_supervisi": "Master_Nama_Supervisi",
+    "nama_team": "Master_Nama_Team",
+    "team_brand": "Master_Team_Brand",
+    "brand_rokok": "Master_Brand_Rokok",
+    "target_brand": "Master_Target_Brand",
+    "harga_konsumen": "Master_Harga_Konsumen",
+    "plat_kendaraan": "Master_Plat_Kendaraan",
+    "jadwal_detail": "Jadwal_Detail",
+    "akses_user": "Master_Akses_User",
+    "status_warkop": "Status_Warkop",
+    "pengaturan_geotag": "Pengaturan_Geotag",
+}
 GEOJSON_INDEX_FILE = os.path.join("geojson_by_kecamatan", "_index.json")
 GEO_TAG_REQUIRE_POLYGON = "require_polygon"
 GEO_TAG_ALLOW_OUTSIDE = "allow_outside"
@@ -913,6 +931,28 @@ def post_google_sheet(payload):
     if not isinstance(result, dict):
         raise RuntimeError("Format respons Google Apps Script tidak valid.")
     return result
+
+
+def validate_google_sheet_backup_response(response):
+    expected_tabs = set(GOOGLE_SHEET_BACKUP_TABS.values())
+    if not isinstance(response, dict) or response.get("backup_version") != 1:
+        raise RuntimeError(
+            "Apps Script yang aktif belum mendukung backup master versi terbaru. "
+            "Perbarui dan deploy ulang Apps Script."
+        )
+    updated_tabs = response.get("updated_sheets")
+    if not isinstance(updated_tabs, list):
+        raise RuntimeError(
+            "Apps Script tidak mengonfirmasi tab yang diperbarui. "
+            "Perbarui dan deploy ulang Apps Script."
+        )
+    missing_tabs = expected_tabs - set(updated_tabs)
+    if missing_tabs:
+        missing_list = ", ".join(sorted(missing_tabs))
+        raise RuntimeError(
+            f"Backup belum mengisi semua tab. Belum diperbarui: {missing_list}."
+        )
+    return response
 
 
 def get_supabase_config():
@@ -5966,14 +6006,16 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
         "jadwal_spg": "Jadwal SPG",
         "master_warkop": "Master Warkop/LKK",
     }
-    if source == "Supabase":
-        if payload.get("backup_version") != 1:
+    if source in {"Supabase", "Google Sheet"} and (
+        source == "Supabase" or payload.get("backup_version") == 1
+    ):
+        if source == "Supabase" and payload.get("backup_version") != 1:
             raise RuntimeError("Versi atau format backup Supabase tidak didukung.")
         datasets = payload.get("datasets")
         master_data = payload.get("master_data")
         if not isinstance(datasets, dict) or not isinstance(master_data, dict):
-            raise RuntimeError("Struktur data backup Supabase tidak lengkap.")
-        required_datasets = set(dataset_labels)
+            raise RuntimeError(f"Struktur data backup {source} tidak lengkap.")
+        required_datasets = set(dataset_labels) if source == "Supabase" else set()
         required_masters = {
             "nama_spg",
             "nama_team",
@@ -5985,7 +6027,7 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
             "jadwal_detail",
         }
         if not required_datasets.issubset(datasets) or not required_masters.issubset(master_data):
-            raise RuntimeError("Ada bagian data wajib yang tidak tersedia pada backup Supabase.")
+            raise RuntimeError(f"Ada bagian data wajib yang tidak tersedia pada backup {source}.")
     elif source == "Google Sheet":
         datasets = payload
         master_data = {}
@@ -6014,7 +6056,9 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
         else:
             raise RuntimeError(f"Format data `{dataset_name}` pada backup tidak valid.")
         dataset_frames[dataset_name] = dataframe
-        if source == "Google Sheet" and not rows:
+        if source == "Google Sheet" and (
+            dataset_name not in datasets or rows is None
+        ):
             action = "Dilewati (tidak ada data)"
         elif row_count == 0:
             action = "Akan dikosongkan"
@@ -6053,9 +6097,12 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
         }
     )
 
-    if source == "Supabase":
+    if source in {"Supabase", "Google Sheet"} and (
+        source == "Supabase" or payload.get("backup_version") == 1
+    ):
         master_labels = {
             "nama_spg": "Master nama SPG",
+            "nama_supervisi": "Master nama Supervisi",
             "nama_team": "Master nama team",
             "team_brand": "Alokasi team & brand",
             "brand_rokok": "Master brand",
@@ -6070,7 +6117,9 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
         for master_name, label in master_labels.items():
             value = master_data.get(master_name)
             count = len(value) if isinstance(value, (dict, list)) else int(value is not None)
-            if master_name in {"akses_user", "status_warkop"} and value is None:
+            if source == "Google Sheet" and master_name not in master_data:
+                action = "Dipertahankan (tidak ada di Sheet)"
+            elif master_name in {"akses_user", "status_warkop"} and value is None:
                 action = "Dipertahankan (tidak ada di backup)"
             elif master_name == "pengaturan_geotag" and master_name not in master_data:
                 action = "Dipertahankan (tidak ada di backup)"
@@ -6085,6 +6134,66 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
 
 
 def _restore_google_sheet_data(data_gs: dict) -> None:
+    if (
+        isinstance(data_gs, dict)
+        and data_gs.get("backup_version") == 1
+        and isinstance(data_gs.get("datasets"), dict)
+        and isinstance(data_gs.get("master_data"), dict)
+    ):
+        datasets = dict(data_gs["datasets"])
+        master_data = dict(data_gs["master_data"])
+
+        local_dataset_files = {
+            "rekap_laporan": (DB_FILE, EXPECTED_COLUMNS),
+            "rekap_supervisi": (
+                DB_SUPERVISI_KONTAK_FILE,
+                EXPECTED_SUPERVISI_COLUMNS,
+            ),
+            "jadwal_spg": (JADWAL_SPG_FILE, None),
+            "master_warkop": (MASTER_LOKASI_FILE, None),
+        }
+        for dataset_name, (file_path, expected_columns) in local_dataset_files.items():
+            if dataset_name in datasets:
+                continue
+            if not os.path.exists(file_path):
+                dataframe = pd.DataFrame(columns=expected_columns)
+            elif file_path.lower().endswith(".csv"):
+                dataframe = pd.read_csv(file_path)
+            else:
+                dataframe = pd.read_excel(file_path)
+            datasets[dataset_name] = df_to_sheet_rows(dataframe)
+
+        local_master_files = {
+            "nama_spg": MASTER_SPG_FILE,
+            "nama_supervisi": MASTER_SUPERVISI_FILE,
+            "nama_team": MASTER_TEAM_NAME_FILE,
+            "team_brand": MASTER_TEAM_BRAND_FILE,
+            "brand_rokok": MASTER_BRAND_FILE,
+            "target_brand": MASTER_TARGET_FILE,
+            "harga_konsumen": MASTER_HARGA_FILE,
+            "plat_kendaraan": MASTER_PLAT_FILE,
+            "jadwal_detail": SCHEDULE_DETAIL_FILE,
+            "akses_user": MASTER_AKSES_FILE,
+            "status_warkop": WARKOP_VISIT_STATUS_FILE,
+            "pengaturan_geotag": GEO_TAG_SETTINGS_FILE,
+        }
+        for master_name, file_path in local_master_files.items():
+            if master_name in master_data:
+                continue
+            if master_name == "nama_supervisi":
+                master_data[master_name] = load_master_supervisors()
+            else:
+                master_data[master_name] = _read_json_safe(file_path)
+
+        restore_supabase_backup(
+            {
+                "backup_version": 1,
+                "datasets": datasets,
+                "master_data": master_data,
+            }
+        )
+        return
+
     if "rekap_laporan" in data_gs and len(data_gs["rekap_laporan"]) > 0:
         save_database(sheet_rows_to_df(data_gs["rekap_laporan"], EXPECTED_COLUMNS))
     if "rekap_supervisi" in data_gs and len(data_gs["rekap_supervisi"]) > 0:
@@ -6160,24 +6269,15 @@ def render_google_sheet_backup_controls():
             try:
                 with st.spinner("Mem-backup data ke Google Sheet..."):
                     snapshot = load_supabase_backup_data()
-                    ds = snapshot["datasets"]
                     payload = {
                         "action": "backup",
-                        "rekap_laporan": ds["rekap_laporan"],
-                        "rekap_supervisi": ds["rekap_supervisi"],
-                        "jadwal_spg": ds["jadwal_spg"],
-                        "master_warkop": ds["master_warkop"],
-                        "jadwal_detail": snapshot["master_data"].get("jadwal_detail"),
-                        "nama_supervisi": [
-                            ["Nama Supervisi"],
-                            *[
-                                [name]
-                                for name in snapshot["master_data"].get("nama_supervisi", [])
-                            ],
-                        ],
+                        "backup_version": snapshot["backup_version"],
+                        "datasets": snapshot["datasets"],
+                        "master_data": snapshot["master_data"],
                     }
                     res_json = post_google_sheet(payload)
                     if res_json.get("status") == "success":
+                        validate_google_sheet_backup_response(res_json)
                         st.success("✅ " + res_json.get("message", "Backup berhasil!"))
                     else:
                         st.error("❌ " + res_json.get("message", "Gagal backup."))
@@ -6244,9 +6344,9 @@ def render_google_sheet_backup_controls():
                     )
                 else:
                     st.warning(
-                        "Dataset Google Sheet yang berisi data akan mengganti data lokal. "
-                        "Dataset yang tidak tersedia dilewati; dataset header-only akan "
-                        "mengosongkan data lokal."
+                        "Dataset dan master yang tersedia di Google Sheet akan "
+                        "menggantikan data lokal. Bagian yang tidak tersedia "
+                        "dipertahankan; dataset header-only akan mengosongkan data lokal."
                     )
                 st.dataframe(preview, hide_index=True, use_container_width=True)
                 warkop_count = int(
