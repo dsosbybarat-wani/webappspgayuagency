@@ -15,7 +15,7 @@ import streamlit as st
 from team_brand_sync import resolve_team_allowed_brands, sync_masters_from_schedule_upload
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbziJuJA58iNtOKEZ9qb9MmrI05Gpd3j4Y4EYbaiaAXmFvzpBnleI5kPxGf4zvXNhBAsMQ/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzskt_EBnhHGsNLjuaTVSWzATE_gEmT_nnALit5sUTlA6J5gd_vMvxK2m9Z7_xt-PGYcg/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -910,11 +910,15 @@ def _persist_schedule_snapshot(schedule, details):
         supervisor_names = read_json(MASTER_SUPERVISI_FILE, [])
     else:
         supervisor_names = supervisi_choices(details)
+    spg_names = read_json(MASTER_SPG_FILE, None)
+    if not isinstance(spg_names, list):
+        spg_names = get_scheduled_spg_names() or DEFAULT_SPGS
     _schedule_request(
         "schedule_save",
         jadwal_spg=_schedule_to_sheet_rows(schedule),
         jadwal_detail=details if isinstance(details, dict) else {},
         nama_supervisi=supervisor_names if isinstance(supervisor_names, list) else [],
+        nama_spg=spg_names,
     )
 
 
@@ -922,6 +926,10 @@ def persist_current_schedule():
     schedule = _read_schedule_workbook()
     details = load_details()
     _persist_schedule_snapshot(schedule, details)
+
+
+def persist_master_spg_names(names):
+    _schedule_request("spg_master_save", nama_spg=names)
 
 
 def load_persistent_schedule_once():
@@ -936,19 +944,27 @@ def load_persistent_schedule_once():
         supervisors = data.get("nama_supervisi")
         if isinstance(supervisors, list):
             write_json_atomic(MASTER_SUPERVISI_FILE, supervisors)
+        spg_names = data.get("nama_spg")
+        if isinstance(spg_names, list) and spg_names:
+            write_json_atomic(MASTER_SPG_FILE, spg_names)
         details = data.get("jadwal_detail")
         if isinstance(details, dict) and (
             details or data.get("jadwal_detail_present") is True
         ):
             write_json_atomic(SCHEDULE_DETAIL_FILE, details)
         rows = data.get("jadwal_spg")
-        if not isinstance(rows, list) or not rows:
-            return
-        columns = [str(column) for column in rows[0]]
-        if not columns:
-            return
-        frame = pd.DataFrame(rows[1:], columns=columns)
-        write_dataframe_atomic(frame, SCHEDULE_FILE)
+        if isinstance(rows, list) and rows:
+            columns = [str(column) for column in rows[0]]
+            if columns:
+                frame = pd.DataFrame(rows[1:], columns=columns)
+                write_dataframe_atomic(frame, SCHEDULE_FILE)
+
+        if not isinstance(spg_names, list) or not spg_names:
+            local_spg_names = read_json(MASTER_SPG_FILE, None)
+            if not isinstance(local_spg_names, list) or not local_spg_names:
+                local_spg_names = get_scheduled_spg_names() or DEFAULT_SPGS
+            if local_spg_names:
+                persist_master_spg_names(local_spg_names)
     except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
         st.warning(
             "Jadwal lokal tetap digunakan karena gagal memuat salinan permanen "
