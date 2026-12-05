@@ -52,7 +52,7 @@ from team_brand_sync import (
 )
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzaQ7QoC0SIV2ZhwlQjzkoZ6k9bNgADrF6gya4PK6Fxl4pQs0spAps2Cr9oNaBFsNR-HA/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzSgsi5yZ9JfUqxqVHZZPUH1_LfhfooIk8uK5cdEB6tInmSiQOJGxSZQEC6-eP6pgpJQQ/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
