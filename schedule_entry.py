@@ -15,7 +15,7 @@ import streamlit as st
 from team_brand_sync import resolve_team_allowed_brands, sync_masters_from_schedule_upload
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzSgsi5yZ9JfUqxqVHZZPUH1_LfhfooIk8uK5cdEB6tInmSiQOJGxSZQEC6-eP6pgpJQQ/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxbmdVxzvS-77cRv3MzEwJe-suLWpvP292r5yvM-LePD_n_fROISBAwZfXMmpUoBdSQ8w/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -978,7 +978,14 @@ def load_persistent_schedule_once():
         ):
             write_json_atomic(SCHEDULE_DETAIL_FILE, details)
         rows = data.get("jadwal_spg")
-        if isinstance(rows, list) and rows:
+        if data.get("jadwal_spg_present") is True and isinstance(rows, list):
+            if rows:
+                columns = [str(column) for column in rows[0]]
+                frame = pd.DataFrame(rows[1:], columns=columns)
+            else:
+                frame = pd.DataFrame(columns=["Kota", "Kecamatan"])
+            write_dataframe_atomic(frame, SCHEDULE_FILE)
+        elif isinstance(rows, list) and rows:
             columns = [str(column) for column in rows[0]]
             if columns:
                 frame = pd.DataFrame(rows[1:], columns=columns)
