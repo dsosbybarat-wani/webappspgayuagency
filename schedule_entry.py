@@ -1008,15 +1008,7 @@ def read_json(path, fallback):
 
 
 def load_details():
-    details = read_json(SCHEDULE_DETAIL_FILE, {})
-    details = (
-        {
-            key: dict(value) if isinstance(value, dict) else value
-            for key, value in details.items()
-        }
-        if isinstance(details, dict)
-        else {}
-    )
+    details = _normalize_schedule_details(read_json(SCHEDULE_DETAIL_FILE, {}))
     raw_schedule = _read_schedule_workbook()
     flat_schedule = _flat_schedule_as_matrix(raw_schedule)
     if flat_schedule:
@@ -1026,7 +1018,11 @@ def load_details():
                 details[key] = record
             else:
                 for field, value in record.items():
-                    saved.setdefault(field, value)
+                    if (
+                        not _has_schedule_detail_value(saved.get(field))
+                        and _has_schedule_detail_value(value)
+                    ):
+                        saved[field] = value
     return details
 
 
@@ -1197,6 +1193,99 @@ def assignment_key(work_date, city, district):
     normalized_city = str(city).strip().casefold()
     normalized_district = str(district).strip().casefold()
     return f"{date_column(work_date)}|{normalized_city}|{normalized_district}"
+
+
+def _has_schedule_detail_value(value):
+    if isinstance(value, (list, dict, tuple, set)):
+        return bool(value)
+    cleaned = clean_str_cell(value)
+    return bool(cleaned and cleaned != "-")
+
+
+def _normalize_schedule_details(details):
+    if isinstance(details, dict):
+        records = list(details.items())
+    elif isinstance(details, list):
+        records = [(None, record) for record in details]
+    else:
+        return {}
+
+    field_aliases = {
+        "tanggal": {"tanggal", "tanggalkerja", "date", "workdate"},
+        "kota": {"kota", "city", "kabupatenkota", "kotakabupaten"},
+        "kecamatan": {"kecamatan", "sektor", "sektorkecamatan", "district"},
+        "team": {"team", "namateam"},
+        "spg_1": {"spg1", "namaspg1"},
+        "spg_2": {"spg2", "namaspg2"},
+        "supervisi": {"supervisi", "supervisor", "spv", "namasupervisi"},
+        "vehicle": {
+            "vehicle",
+            "kendaraan",
+            "plat",
+            "platnomor",
+            "kendaraanplatnomor",
+            "platkendaraan",
+            "platmobil",
+        },
+        "brands": {"brand", "brands", "brandrokok", "merek"},
+    }
+
+    normalized = {}
+    for record_index, (original_key, raw_record) in enumerate(records):
+        if not isinstance(raw_record, dict):
+            continue
+        record = dict(raw_record)
+        values_by_name = {
+            re.sub(r"[^a-z0-9]", "", str(name).casefold()): value
+            for name, value in record.items()
+        }
+        for field, aliases in field_aliases.items():
+            current = record.get(field)
+            if _has_schedule_detail_value(current):
+                continue
+            for alias in aliases:
+                candidate = values_by_name.get(alias)
+                if _has_schedule_detail_value(candidate):
+                    record[field] = candidate
+                    break
+
+        key_parts = str(original_key).split("|") if original_key is not None else []
+        work_date = parse_schedule_date(record.get("tanggal"))
+        if work_date is None and key_parts:
+            work_date = parse_schedule_date(key_parts[0])
+        city = clean_str_cell(record.get("kota"))
+        if not city and len(key_parts) > 1:
+            city = clean_str_cell(key_parts[1])
+        district = clean_str_cell(record.get("kecamatan"))
+        if not district and len(key_parts) > 2:
+            district = clean_str_cell(key_parts[2])
+
+        if work_date and city and district:
+            normalized_key = assignment_key(work_date, city, district)
+            if not _has_schedule_detail_value(record.get("tanggal")):
+                record["tanggal"] = work_date.strftime("%Y-%m-%d")
+            if not _has_schedule_detail_value(record.get("kota")):
+                record["kota"] = city
+            if not _has_schedule_detail_value(record.get("kecamatan")):
+                record["kecamatan"] = district
+        else:
+            normalized_key = (
+                str(original_key) if original_key is not None
+                else f"unmapped-record-{record_index}"
+            )
+
+        existing = normalized.get(normalized_key)
+        if not isinstance(existing, dict):
+            normalized[normalized_key] = record
+            continue
+        for field, value in record.items():
+            if (
+                not _has_schedule_detail_value(existing.get(field))
+                and _has_schedule_detail_value(value)
+            ):
+                existing[field] = value
+
+    return normalized
 
 
 def _flat_schedule_as_matrix(frame):
