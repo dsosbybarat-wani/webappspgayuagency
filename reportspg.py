@@ -1258,17 +1258,49 @@ def restore_supabase_backup(snapshot):
         "nama_spg_persisten": MASTER_SPG_PERSISTEN_FILE,
     }
     files_to_remove = []
+    # Field yang WAJIB ada di backup (12 master inti).
+    required_master_keys = {
+        "nama_spg",
+        "nama_supervisi",
+        "nama_team",
+        "team_brand",
+        "brand_rokok",
+        "target_brand",
+        "harga_konsumen",
+        "plat_kendaraan",
+        "jadwal_detail",
+        "akses_user",
+        "status_warkop",
+        "pengaturan_geotag",
+    }
+    # Field persistensi: OPSIONAL (backward compat dengan backup lama).
+    # Jika tidak ada di backup → lewati (jangan hapus file lokal).
+    optional_persistent_keys = {
+        "jadwal_aktif_persisten",
+        "jadwal_detail_persisten",
+        "nama_supervisi_persisten",
+        "nama_spg_persisten",
+    }
+
+    files_to_remove = []
     for master_name, file_path in master_file_paths.items():
-        # `nama_supervisi` boleh tidak ada di backup lama (backward compat)
         if master_name not in master_data:
-            if master_name == "nama_supervisi":
+            if master_name in optional_persistent_keys or master_name == "nama_supervisi":
+                # Backup lama tidak punya field ini → lewati, file lokal dibiarkan
                 continue
-            raise RuntimeError(
-                f"Data master `{master_name}` tidak ditemukan pada backup Supabase."
-            )
+            if master_name in required_master_keys:
+                raise RuntimeError(
+                    f"Data master `{master_name}` tidak ditemukan pada backup Supabase."
+                )
+            continue
+
         master_value = master_data[master_name]
+
+        # Untuk field persistensi: None juga diperlakukan "lewati",
+        # bukan "hapus file", agar backup lama tidak mengosongkan jadwal.
         if master_value is None:
-            # Nilai None = file tidak ada saat backup → hapus file lokal
+            if master_name in optional_persistent_keys:
+                continue
             files_to_remove.append(file_path)
         else:
             file_contents[file_path] = json.dumps(
