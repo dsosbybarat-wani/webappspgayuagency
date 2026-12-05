@@ -29,6 +29,28 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+
+QUEUE_FILE_PATH = "supabase_entry_sync_queue.json"
+
+
+def clear_supabase_entry_queue() -> int:
+    """Mengosongkan antrean entry Supabase dan mengembalikan jumlah item yang dibersihkan."""
+    queue_path = os.path.abspath(QUEUE_FILE_PATH)
+    removed_count = 0
+    if os.path.exists(queue_path):
+        try:
+            with open(queue_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                removed_count = len(data)
+        except Exception:
+            removed_count = 0
+
+    with open(queue_path, "w", encoding="utf-8") as f:
+        json.dump([], f, ensure_ascii=False, indent=2)
+
+    return removed_count
+
 from schedule_entry import (
     SCHEDULE_DETAIL_FILE,
     brands_for_team,
@@ -6308,6 +6330,17 @@ def render_admin_data_backup():
         use_container_width=True,
         key="download_rekap_all_excel_admin",
     )
+
+    st.markdown("#### 🧹 Pembersihan Antrean Entry Supabase")
+    st.caption(
+        "Gunakan tombol ini jika antrean entry tertunda (`supabase_entry_sync_queue.json`) sudah ter-cover oleh backup penuh atau berisi data lama yang gagal disinkronkan."
+    )
+
+    if st.button("🗑️ Kosongkan Antrean Entry Tertunda", key="btn_clear_supabase_queue"):
+        cleared = clear_supabase_entry_queue()
+        st.cache_data.clear()
+        st.success(f"✅ Antrean entry Supabase berhasil dikosongkan ({cleared:,} entry dibersihkan).")
+        st.rerun()
 
 # ====================================================
 # FUNGSI BANTUAN UMUM
