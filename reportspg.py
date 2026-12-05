@@ -10,7 +10,7 @@ import re
 import tempfile
 import threading
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from functools import lru_cache
 from html import escape
@@ -405,6 +405,47 @@ def parse_uploaded_sales_file(uploaded_file) -> pd.DataFrame:
     return df
 
 
+def _sanitize_json_payload(value):
+    if isinstance(value, dict):
+        return {str(k): _sanitize_json_payload(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_payload(v) for v in value]
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        return None
+    if hasattr(value, "item"):
+        try:
+            return _sanitize_json_payload(value.item())
+        except Exception:
+            pass
+    return value
+
+
+def _normalize_waktu_to_wib(series: pd.Series) -> pd.Series:
+    wib_tz = timezone(timedelta(hours=7))
+
+    def _convert(val):
+        if pd.isna(val):
+            return ""
+        text = str(val).strip()
+        if not text:
+            return ""
+        dt = pd.to_datetime(text, errors="coerce")
+        if pd.isna(dt):
+            return text
+        if getattr(dt, "tzinfo", None) is not None:
+            dt = dt.tz_convert(wib_tz).tz_localize(None)
+        return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+    return series.apply(_convert)
+
+
 def render_admin_upload_sales():
     st.markdown("## 📤 Upload Data Penjualan (XLSX & CSV)")
     st.caption("Unggah file rekap penjualan harian format `.xlsx` (sheet `Data_Penjualan`) atau `.csv`.")
@@ -423,6 +464,9 @@ def render_admin_upload_sales():
 
     try:
         df_incoming = parse_uploaded_sales_file(uploaded_file)
+        if "Waktu" in df_incoming.columns:
+            df_incoming = df_incoming.copy()
+            df_incoming["Waktu"] = _normalize_waktu_to_wib(df_incoming["Waktu"])
     except Exception as exc:
         st.error(f"Gagal membaca file: {exc}")
         return
@@ -463,9 +507,17 @@ def render_admin_upload_sales():
             st.cache_data.clear()
 
             if sync_supabase:
-                for row in df_incoming.to_dict(orient="records"):
+                clean_records = _sanitize_json_payload(
+                    df_incoming.astype(object).where(pd.notna(df_incoming), None).to_dict(orient="records")
+                )
+                for row in clean_records:
                     enqueue_supabase_entry("spg_sale", row)
-                flush_supabase_entry_queue()
+                try:
+                    flush_supabase_entry_queue()
+                except Exception as exc:
+                    st.warning(
+                        f"Data tersimpan lokal & masuk antrean, tetapi sinkronisasi langsung ke Supabase tertunda: {exc}"
+                    )
 
             st.success(f"✅ Berhasil menyimpan {len(df_incoming):,} baris. Total data aktif sekarang: {len(df_final):,} baris.")
     with c_back:
