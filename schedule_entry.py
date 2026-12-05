@@ -15,7 +15,7 @@ import streamlit as st
 from team_brand_sync import resolve_team_allowed_brands, sync_masters_from_schedule_upload
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbwPQqbmmcoz_oawWbW4RsIARI6GdgbgiO-st-wU-rrMX9LrNt3qEVt5srtZMsAAESFfbA/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbziJuJA58iNtOKEZ9qb9MmrI05Gpd3j4Y4EYbaiaAXmFvzpBnleI5kPxGf4zvXNhBAsMQ/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -937,7 +937,9 @@ def load_persistent_schedule_once():
         if isinstance(supervisors, list):
             write_json_atomic(MASTER_SUPERVISI_FILE, supervisors)
         details = data.get("jadwal_detail")
-        if isinstance(details, dict):
+        if isinstance(details, dict) and (
+            details or data.get("jadwal_detail_present") is True
+        ):
             write_json_atomic(SCHEDULE_DETAIL_FILE, details)
         rows = data.get("jadwal_spg")
         if not isinstance(rows, list) or not rows:
