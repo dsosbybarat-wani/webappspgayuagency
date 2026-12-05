@@ -982,6 +982,70 @@ def schedule_team_names(frame, date_cols):
                 names.append(name)
     return names
 
+def resolve_team_allowed_brands(
+    team_name: str,
+    all_brands: list[str],
+    team_brands_map: dict | None = None,
+    team_names_map: dict | None = None,
+    prefer_keyword_match: bool = False,
+) -> list[str]:
+    brands_pool = (
+        load_active_brands(fallback=all_brands)
+        if not all_brands
+        else [str(b).strip() for b in all_brands if str(b).strip()]
+    )
+    allocations = team_brands_map if isinstance(team_brands_map, dict) else {}
+    names_dict = team_names_map if isinstance(team_names_map, dict) else {}
+
+    norm_target = _normalize_text(team_name)
+    aliases: list[str] = []
+    if isinstance(names_dict, dict):
+        for slot_key, alias_val in names_dict.items():
+            if _normalize_text(slot_key) == norm_target and str(alias_val or "").strip():
+                aliases.append(str(alias_val).strip())
+            elif _normalize_text(alias_val) == norm_target and str(slot_key or "").strip():
+                aliases.append(str(slot_key).strip())
+
+    manual_brands = _resolve_allocated_brands(
+        team_name=team_name,
+        brands_pool=brands_pool,
+        allocations=allocations,
+        names_dict=names_dict,
+    )
+
+    if _is_event_team(team_name, names_dict):
+        return resolve_event_venue_brands(
+            team_name=team_name,
+            active_brands=brands_pool,
+            manual_brands=manual_brands,
+            aliases=aliases,
+            fallback_to_all=True,
+        )
+
+    matched_by_name = match_brands_by_team_name(team_name, brands_pool)
+    if prefer_keyword_match and matched_by_name:
+        if manual_brands:
+            merged = list(manual_brands)
+            for b in matched_by_name:
+                if b not in merged:
+                    merged.append(b)
+            return merged
+        return matched_by_name
+
+    family_brands = _brands_for_team_family(team_name, brands_pool)
+    if family_brands is not None:
+        if manual_brands:
+            overlap = [b for b in manual_brands if b in family_brands]
+            return overlap if overlap else family_brands
+        return family_brands
+
+    if manual_brands:
+        merged = list(manual_brands)
+        for b in matched_by_name:
+            if b not in merged:
+                merged.append(b)
+        return merged
+    return matched_by_name
 
 def brands_for_team(team):
     all_brands = read_json(BRANDS_FILE, DEFAULT_BRANDS)
