@@ -395,7 +395,7 @@ HARGA_KONSUMEN_FILE = "master_harga_konsumen.json"
 
 DEFAULT_HARGA_KONSUMEN_FALLBACK = {
     "D.Super 12": 25000,
-    "D.Super Kretek 12": 17000,
+    "D.Super Kretek 12": 18000,
     "MLD Fresh Cola 16": 32000,
     "D.76 Apel 12": 16000,
     "D.76 Apel Royal 12": 17000,
