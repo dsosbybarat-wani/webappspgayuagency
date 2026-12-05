@@ -9,13 +9,12 @@ from io import BytesIO
 
 import openpyxl
 import pandas as pd
-import requests
 import streamlit as st
 
 from team_brand_sync import resolve_team_allowed_brands, sync_masters_from_schedule_upload
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxbmdVxzvS-77cRv3MzEwJe-suLWpvP292r5yvM-LePD_n_fROISBAwZfXMmpUoBdSQ8w/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzk6tqiNonaArNjJt7X0IIhja_D7elgGLkNPE90xmDtvdHwNeq4VhZJQfUU2OE_jiA/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -27,7 +26,6 @@ STOK_SUPERVISI_FILE = "stok_rokok_supervisi.json"
 MASTER_AKSES_FILE = "master_akses_user.json"
 MASTER_LOKASI_FILE = "WarkopLKK_Sudah_Validasi_Geotag.xlsx"
 MASTER_SPG_FILE = "master_nama_spg.json"
-MASTER_SUPERVISI_FILE = "master_nama_supervisi.json"
 MASTER_TEAM_BRAND_FILE = "master_team_brand.json"
 MASTER_PLAT_FILE = "master_plat_kendaraan.json"
 MASTER_TEAM_NAME_FILE = "master_nama_team.json"
@@ -790,7 +788,6 @@ def get_scheduled_slots_for_date(target_date: date | None = None) -> list[dict]:
 # Source: schedule_entry.py
 SCHEDULE_FILE = JADWAL_SPG_FILE
 SCHEDULE_DETAIL_FILE = "jadwal_spg_detail.json"
-SCHEDULE_SYNC_PENDING_FILE = "schedule_sync_pending.json"
 TEAM_NAMES_FILE = "master_nama_team.json"
 TEAM_BRANDS_FILE = "master_team_brand.json"
 BRANDS_FILE = "master_brand_rokok.json"
@@ -856,298 +853,7 @@ def _cached_read_json_file(path: str, mtime: int):
         return json.load(file)
 
 
-def _google_sheet_backup_token():
-    try:
-        token = st.secrets.get("GOOGLE_SHEET_BACKUP_TOKEN")
-    except FileNotFoundError:
-        token = None
-    token = token or os.environ.get("GOOGLE_SHEET_BACKUP_TOKEN")
-    return str(token).strip() if token else ""
-
-
-def _schedule_to_sheet_rows(frame):
-    columns = [str(column) for column in frame.columns]
-    rows = [columns]
-    for row in frame.itertuples(index=False, name=None):
-        serialized = []
-        for value in row:
-            if pd.isna(value):
-                serialized.append("")
-            elif isinstance(value, (datetime, pd.Timestamp)):
-                serialized.append(value.strftime("%Y-%m-%d %H:%M:%S"))
-            elif isinstance(value, date):
-                serialized.append(value.isoformat())
-            else:
-                serialized.append(str(value))
-        rows.append(serialized)
-    return rows
-
-
-def _schedule_request(action, **data):
-    token = _google_sheet_backup_token()
-    if not token:
-        raise RuntimeError(
-            "GOOGLE_SHEET_BACKUP_TOKEN belum diatur di Streamlit secrets."
-        )
-    response = requests.post(
-        WEB_APP_URL,
-        json={"action": action, "token": token, **data},
-        timeout=(10, 120),
-    )
-    response.raise_for_status()
-    try:
-        result = response.json()
-    except ValueError as exc:
-        raise RuntimeError("Apps Script tidak mengembalikan JSON yang valid.") from exc
-    if not isinstance(result, dict):
-        raise RuntimeError("Format respons Apps Script tidak valid.")
-    if result.get("status") not in {"success", "empty"}:
-        raise RuntimeError(str(result.get("message", "Sinkronisasi jadwal gagal.")))
-    return result
-
-
-def _supabase_backup_config():
-    try:
-        supabase_url = st.secrets.get(
-            "SUPABASE_URL", os.environ.get("SUPABASE_URL")
-        )
-        supabase_key = st.secrets.get(
-            "SUPABASE_KEY", os.environ.get("SUPABASE_KEY")
-        )
-    except FileNotFoundError:
-        supabase_url = os.environ.get("SUPABASE_URL")
-        supabase_key = os.environ.get("SUPABASE_KEY")
-    if not supabase_url or not supabase_key:
-        raise RuntimeError(
-            "SUPABASE_URL dan SUPABASE_KEY belum dikonfigurasi untuk backup jadwal."
-        )
-    return str(supabase_url).rstrip("/"), str(supabase_key)
-
-
-def _supabase_backup_headers(key):
-    return {
-        "apikey": key,
-        "Authorization": f"Bearer {key}",
-        "Content-Type": "application/json",
-    }
-
-
-def _get_latest_supabase_backup_data():
-    supabase_url, supabase_key = _supabase_backup_config()
-    response = requests.get(
-        f"{supabase_url}/rest/v1/app_backups",
-        params={
-            "select": "id,created_at,data",
-            "order": "created_at.desc,id.desc",
-            "limit": "1",
-        },
-        headers=_supabase_backup_headers(supabase_key),
-        timeout=(10, 120),
-    )
-    try:
-        response.raise_for_status()
-    except requests.HTTPError as exc:
-        raise RuntimeError(
-            f"Supabase mengembalikan HTTP {response.status_code}: "
-            f"{response.text[:500]}"
-        ) from exc
-    try:
-        backups = response.json()
-    except ValueError as exc:
-        raise RuntimeError("Supabase tidak mengembalikan JSON backup yang valid.") from exc
-    if not isinstance(backups, list) or not backups:
-        raise RuntimeError("Backup Supabase belum tersedia.")
-    backup_data = backups[0].get("data") if isinstance(backups[0], dict) else None
-    if not isinstance(backup_data, dict):
-        raise RuntimeError("Format backup terbaru di Supabase tidak valid.")
-    return backup_data
-
-
-def _persist_schedule_snapshot_to_supabase(snapshot):
-    supabase_url, supabase_key = _supabase_backup_config()
-    backup_data = _get_latest_supabase_backup_data()
-    if backup_data.get("backup_version") != 1:
-        raise RuntimeError("Versi backup Supabase tidak mendukung jadwal.")
-    datasets = backup_data.get("datasets")
-    master_data = backup_data.get("master_data")
-    if not isinstance(datasets, dict) or not isinstance(master_data, dict):
-        raise RuntimeError("Struktur backup Supabase tidak lengkap.")
-
-    updated_data = json.loads(json.dumps(backup_data))
-    updated_data["datasets"]["jadwal_spg"] = snapshot["jadwal_spg"]
-    updated_data["master_data"]["jadwal_detail"] = snapshot["jadwal_detail"]
-    updated_data["master_data"]["nama_supervisi"] = snapshot["nama_supervisi"]
-    updated_data["master_data"]["nama_spg"] = snapshot["nama_spg"]
-    response = requests.post(
-        f"{supabase_url}/rest/v1/app_backups",
-        json={"data": updated_data},
-        headers={
-            **_supabase_backup_headers(supabase_key),
-            "Prefer": "return=minimal",
-        },
-        timeout=(10, 120),
-    )
-    try:
-        response.raise_for_status()
-    except requests.HTTPError as exc:
-        raise RuntimeError(
-            f"Supabase mengembalikan HTTP {response.status_code}: "
-            f"{response.text[:500]}"
-        ) from exc
-
-
-def _restore_schedule_from_supabase_backup():
-    backup_data = _get_latest_supabase_backup_data()
-    if backup_data.get("backup_version") != 1:
-        raise RuntimeError("Versi backup Supabase tidak mendukung jadwal.")
-    datasets = backup_data.get("datasets")
-    master_data = backup_data.get("master_data")
-    if not isinstance(datasets, dict) or not isinstance(master_data, dict):
-        raise RuntimeError("Struktur backup Supabase tidak lengkap.")
-
-    rows = datasets.get("jadwal_spg")
-    if not isinstance(rows, list):
-        raise RuntimeError("Backup Supabase tidak berisi dataset jadwal yang valid.")
-    if rows and rows != [[]] and rows != [["__backup_empty__"]]:
-        if not all(isinstance(row, list) for row in rows):
-            raise RuntimeError("Format baris jadwal pada backup Supabase tidak valid.")
-        columns = [str(column) for column in rows[0]]
-        if columns and all(len(row) == len(columns) for row in rows):
-            schedule = pd.DataFrame(rows[1:], columns=columns)
-        else:
-            raise RuntimeError("Jumlah kolom jadwal pada backup Supabase tidak konsisten.")
-    else:
-        schedule = pd.DataFrame(columns=["Kota", "Kecamatan"])
-
-    local_schedule = _read_schedule_workbook()
-    if schedule.empty and not local_schedule.empty:
-        st.warning(
-            "Jadwal pada backup Supabase kosong; jadwal lokal dipertahankan "
-            "agar tidak terhapus."
-        )
-    else:
-        write_dataframe_atomic(schedule, SCHEDULE_FILE)
-
-    details = master_data.get("jadwal_detail")
-    if isinstance(details, (dict, list)):
-        local_details = read_json(SCHEDULE_DETAIL_FILE, None)
-        if not details and isinstance(local_details, (dict, list)) and local_details:
-            st.warning(
-                "Detail jadwal pada backup Supabase kosong; detail lokal "
-                "dipertahankan agar personel dan plat tidak hilang."
-            )
-        else:
-            write_json_atomic(SCHEDULE_DETAIL_FILE, details)
-
-    for key, path in (
-        ("nama_supervisi", MASTER_SUPERVISI_FILE),
-        ("nama_spg", MASTER_SPG_FILE),
-    ):
-        names = master_data.get(key)
-        if isinstance(names, list) and names:
-            write_json_atomic(path, names)
-    st.cache_data.clear()
-
-
-def _sync_schedule_snapshot(snapshot):
-    errors = []
-    for sync in (
-        lambda: _persist_schedule_snapshot_to_supabase(snapshot),
-        lambda: _schedule_request("schedule_save", **snapshot),
-    ):
-        try:
-            sync()
-        except (
-            OSError,
-            requests.RequestException,
-            RuntimeError,
-            TypeError,
-            ValueError,
-        ) as exc:
-            errors.append(str(exc))
-    if errors:
-        raise RuntimeError("Gagal menyinkronkan jadwal: " + "; ".join(errors))
-
-
-def _persist_schedule_snapshot(schedule, details):
-    if os.path.exists(MASTER_SUPERVISI_FILE):
-        supervisor_names = read_json(MASTER_SUPERVISI_FILE, [])
-    else:
-        supervisor_names = supervisi_choices(details)
-    spg_names = read_json(MASTER_SPG_FILE, None)
-    if not isinstance(spg_names, list):
-        spg_names = get_scheduled_spg_names() or DEFAULT_SPGS
-    snapshot = {
-        "jadwal_spg": _schedule_to_sheet_rows(schedule),
-        "jadwal_detail": details if isinstance(details, (dict, list)) else {},
-        "nama_supervisi": supervisor_names if isinstance(supervisor_names, list) else [],
-        "nama_spg": spg_names,
-    }
-    write_json_atomic(SCHEDULE_SYNC_PENDING_FILE, snapshot)
-    _sync_schedule_snapshot(snapshot)
-    try:
-        os.remove(SCHEDULE_SYNC_PENDING_FILE)
-    except FileNotFoundError:
-        pass
-
-
-def persist_current_schedule():
-    schedule = _read_schedule_workbook()
-    details = load_details()
-    _persist_schedule_snapshot(schedule, details)
-
-
-def persist_master_spg_names(names):
-    _schedule_request("spg_master_save", nama_spg=names)
-    if os.path.exists(MASTER_SUPERVISI_FILE):
-        supervisor_names = read_json(MASTER_SUPERVISI_FILE, [])
-    else:
-        supervisor_names = supervisi_choices()
-    snapshot = {
-        "jadwal_spg": _schedule_to_sheet_rows(_read_schedule_workbook()),
-        "jadwal_detail": load_details(),
-        "nama_supervisi": (
-            supervisor_names if isinstance(supervisor_names, list) else []
-        ),
-        "nama_spg": names,
-    }
-    _persist_schedule_snapshot_to_supabase(snapshot)
-
-
-def load_persistent_schedule_once():
-    if st.session_state.get("_persistent_schedule_checked"):
-        return
-    st.session_state["_persistent_schedule_checked"] = True
-    if os.path.exists(SCHEDULE_SYNC_PENDING_FILE):
-        pending_snapshot = read_json(SCHEDULE_SYNC_PENDING_FILE, None)
-        if not isinstance(pending_snapshot, dict):
-            st.warning(
-                "Jadwal lokal belum disinkronkan karena file antrean sinkronisasi "
-                "tidak valid. Backup Supabase tidak dimuat agar data lokal "
-                "tidak tertimpa."
-            )
-            return
-        try:
-            _sync_schedule_snapshot(pending_snapshot)
-        except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
-            st.warning(
-                "Jadwal lokal belum tersimpan permanen. Sinkronisasi akan dicoba "
-                f"lagi; backup Supabase tidak dimuat agar tidak menimpa data: {exc}"
-            )
-            return
-        os.remove(SCHEDULE_SYNC_PENDING_FILE)
-        return
-    try:
-        _restore_schedule_from_supabase_backup()
-    except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
-        st.warning(
-            "Jadwal lokal tetap digunakan karena gagal memuat backup Supabase: "
-            f"{exc}"
-        )
-
-
 def load_schedule():
-    load_persistent_schedule_once()
     frame = _read_schedule_workbook()
     flat_schedule = _flat_schedule_as_matrix(frame)
     return flat_schedule[0] if flat_schedule else frame
@@ -1156,18 +862,10 @@ def load_schedule():
 def save_schedule(frame):
     try:
         write_dataframe_atomic(frame, SCHEDULE_FILE)
+        return True
     except Exception as exc:
         st.error(f"Gagal menyimpan {SCHEDULE_FILE}: {exc}")
         return False
-    try:
-        details = read_json(SCHEDULE_DETAIL_FILE, {})
-        _persist_schedule_snapshot(frame, details)
-    except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
-        st.warning(
-            "Jadwal tersimpan lokal, tetapi belum tersinkron ke Supabase dan/atau "
-            f"Google Sheets: {exc}"
-        )
-    return True
 
 
 def read_json(path, fallback):
@@ -1182,7 +880,15 @@ def read_json(path, fallback):
 
 
 def load_details():
-    details = _normalize_schedule_details(read_json(SCHEDULE_DETAIL_FILE, {}))
+    details = read_json(SCHEDULE_DETAIL_FILE, {})
+    details = (
+        {
+            key: dict(value) if isinstance(value, dict) else value
+            for key, value in details.items()
+        }
+        if isinstance(details, dict)
+        else {}
+    )
     raw_schedule = _read_schedule_workbook()
     flat_schedule = _flat_schedule_as_matrix(raw_schedule)
     if flat_schedule:
@@ -1192,29 +898,17 @@ def load_details():
                 details[key] = record
             else:
                 for field, value in record.items():
-                    if (
-                        not _has_schedule_detail_value(saved.get(field))
-                        and _has_schedule_detail_value(value)
-                    ):
-                        saved[field] = value
+                    saved.setdefault(field, value)
     return details
 
 
 def save_details(details):
     try:
         write_json_atomic(SCHEDULE_DETAIL_FILE, details)
+        return True
     except (OSError, TypeError, ValueError) as exc:
         st.error(f"Gagal menyimpan detail jadwal: {exc}")
         return False
-    try:
-        schedule = _read_schedule_workbook()
-        _persist_schedule_snapshot(schedule, details)
-    except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
-        st.warning(
-            "Detail jadwal tersimpan lokal, tetapi belum tersinkron ke Supabase "
-            f"dan/atau Google Sheets: {exc}"
-        )
-    return True
 
 
 def team_mapping():
@@ -1251,8 +945,7 @@ def spg_choices():
 
 def supervisi_choices(details=None):
     schedule_details = details if isinstance(details, dict) else load_details()
-    master_names = read_json(MASTER_SUPERVISI_FILE, [])
-    names = list(master_names) if isinstance(master_names, list) else []
+    names = []
     for record in schedule_details.values():
         if isinstance(record, dict):
             names.append(record.get("supervisi", ""))
@@ -1367,116 +1060,6 @@ def assignment_key(work_date, city, district):
     normalized_city = str(city).strip().casefold()
     normalized_district = str(district).strip().casefold()
     return f"{date_column(work_date)}|{normalized_city}|{normalized_district}"
-
-
-def _has_schedule_detail_value(value):
-    if isinstance(value, (list, dict, tuple, set)):
-        return bool(value)
-    cleaned = clean_str_cell(value)
-    return bool(cleaned and cleaned != "-")
-
-
-def _normalize_schedule_details(details):
-    if isinstance(details, dict):
-        records = list(details.items())
-    elif isinstance(details, list):
-        if details and all(isinstance(row, (list, tuple)) for row in details):
-            headers = [
-                re.sub(r"[^a-z0-9]", "", str(header).casefold())
-                for header in details[0]
-            ]
-            records = [
-                (
-                    None,
-                    {
-                        headers[index]: value
-                        for index, value in enumerate(row)
-                        if index < len(headers)
-                    },
-                )
-                for row in details[1:]
-            ]
-        else:
-            records = [(None, record) for record in details]
-    else:
-        return {}
-
-    field_aliases = {
-        "tanggal": {"tanggal", "tanggalkerja", "date", "workdate"},
-        "kota": {"kota", "city", "kabupatenkota", "kotakabupaten"},
-        "kecamatan": {"kecamatan", "sektor", "sektorkecamatan", "district"},
-        "team": {"team", "namateam"},
-        "spg_1": {"spg1", "namaspg1"},
-        "spg_2": {"spg2", "namaspg2"},
-        "supervisi": {"supervisi", "supervisor", "spv", "namasupervisi"},
-        "vehicle": {
-            "vehicle",
-            "kendaraan",
-            "plat",
-            "platnomor",
-            "kendaraanplatnomor",
-            "platkendaraan",
-            "platmobil",
-        },
-        "brands": {"brand", "brands", "brandrokok", "merek"},
-    }
-
-    normalized = {}
-    for record_index, (original_key, raw_record) in enumerate(records):
-        if not isinstance(raw_record, dict):
-            continue
-        record = dict(raw_record)
-        values_by_name = {
-            re.sub(r"[^a-z0-9]", "", str(name).casefold()): value
-            for name, value in record.items()
-        }
-        for field, aliases in field_aliases.items():
-            current = record.get(field)
-            if _has_schedule_detail_value(current):
-                continue
-            for alias in aliases:
-                candidate = values_by_name.get(alias)
-                if _has_schedule_detail_value(candidate):
-                    record[field] = candidate
-                    break
-
-        key_parts = str(original_key).split("|") if original_key is not None else []
-        work_date = parse_schedule_date(record.get("tanggal"))
-        if work_date is None and key_parts:
-            work_date = parse_schedule_date(key_parts[0])
-        city = clean_str_cell(record.get("kota"))
-        if not city and len(key_parts) > 1:
-            city = clean_str_cell(key_parts[1])
-        district = clean_str_cell(record.get("kecamatan"))
-        if not district and len(key_parts) > 2:
-            district = clean_str_cell(key_parts[2])
-
-        if work_date and city and district:
-            normalized_key = assignment_key(work_date, city, district)
-            if not _has_schedule_detail_value(record.get("tanggal")):
-                record["tanggal"] = work_date.strftime("%Y-%m-%d")
-            if not _has_schedule_detail_value(record.get("kota")):
-                record["kota"] = city
-            if not _has_schedule_detail_value(record.get("kecamatan")):
-                record["kecamatan"] = district
-        else:
-            normalized_key = (
-                str(original_key) if original_key is not None
-                else f"unmapped-record-{record_index}"
-            )
-
-        existing = normalized.get(normalized_key)
-        if not isinstance(existing, dict):
-            normalized[normalized_key] = record
-            continue
-        for field, value in record.items():
-            if (
-                not _has_schedule_detail_value(existing.get(field))
-                and _has_schedule_detail_value(value)
-            ):
-                existing[field] = value
-
-    return normalized
 
 
 def _flat_schedule_as_matrix(frame):

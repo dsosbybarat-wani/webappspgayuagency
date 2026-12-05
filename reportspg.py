@@ -35,24 +35,16 @@ from schedule_entry import (
     get_scheduled_personnel_for_team,
     get_scheduled_spg_names,
     get_scheduled_vehicles,
-    load_persistent_schedule_once,
     load_details,
     location_master_for_storage,
     normalize_location_master_columns,
-    persist_master_spg_names,
-    persist_current_schedule,
     render_today_schedule_editor,
     render_schedule_entry,
-    supervisi_choices,
 )
-from team_brand_sync import (
-    is_event_team,
-    match_brands_by_team_name,
-    resolve_team_allowed_brands,
-)
+from team_brand_sync import match_brands_by_team_name, resolve_team_allowed_brands
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxbmdVxzvS-77cRv3MzEwJe-suLWpvP292r5yvM-LePD_n_fROISBAwZfXMmpUoBdSQ8w/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzOkar8Ic0z1xDLleg1CjBTFBZUsRw7DWdnDtSC4nXi5CU7dQCGtQPzkmEYG4PaRNvg/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -64,7 +56,6 @@ STOK_SUPERVISI_FILE = "stok_rokok_supervisi.json"
 MASTER_AKSES_FILE = "master_akses_user.json"
 MASTER_LOKASI_FILE = "WarkopLKK_Sudah_Validasi_Geotag.xlsx"
 MASTER_SPG_FILE = "master_nama_spg.json"
-MASTER_SUPERVISI_FILE = "master_nama_supervisi.json"
 MASTER_TEAM_BRAND_FILE = "master_team_brand.json"
 MASTER_PLAT_FILE = "master_plat_kendaraan.json"
 MASTER_TEAM_NAME_FILE = "master_nama_team.json"
@@ -72,33 +63,6 @@ JADWAL_SPG_FILE = "Jadwal SPG AA.xlsx"
 LOCKED_LKK_POINT_FILE = "titik_lkk_aktif_team.json"
 WARKOP_VISIT_STATUS_FILE = "status_warkop_kunjungan.json"
 GEO_TAG_SETTINGS_FILE = "pengaturan_geotag.json"
-# === TAMBAHAN: file persistensi jadwal & nama ===
-SCHEDULE_AKTIF_PERSISTEN_FILE = "jadwal_aktif_persisten.json"
-SCHEDULE_DETAIL_PERSISTEN_FILE = "jadwal_detail_persisten.json"
-MASTER_SUPERVISI_PERSISTEN_FILE = "master_nama_supervisi_persisten.json"
-MASTER_SPG_PERSISTEN_FILE = "master_nama_spg_persisten.json"
-GOOGLE_SHEET_BACKUP_TABS = {
-    "rekap_laporan": "Rekap_Laporan",
-    "rekap_supervisi": "Rekap_Supervisi",
-    "jadwal_spg": "Jadwal_SPG",
-    "master_warkop": "Master_Warkop",
-    "nama_spg": "Master_Nama_SPG",
-    "nama_supervisi": "Master_Nama_Supervisi",
-    "nama_team": "Master_Nama_Team",
-    "team_brand": "Master_Team_Brand",
-    "brand_rokok": "Master_Brand_Rokok",
-    "target_brand": "Master_Target_Brand",
-    "harga_konsumen": "Master_Harga_Konsumen",
-    "plat_kendaraan": "Master_Plat_Kendaraan",
-    "jadwal_detail": "Jadwal_Detail",
-    "akses_user": "Master_Akses_User",
-    "status_warkop": "Status_Warkop",
-    "pengaturan_geotag": "Pengaturan_Geotag",
-    "jadwal_aktif_persisten": "Jadwal_Aktif_Persisten",
-    "jadwal_detail_persisten": "Jadwal_Detail_Persisten",
-    "nama_supervisi_persisten": "Master_Nama_Supervisi_Persisten",
-    "nama_spg_persisten": "Master_Nama_SPG_Persisten",
-}
 GEOJSON_INDEX_FILE = os.path.join("geojson_by_kecamatan", "_index.json")
 GEO_TAG_REQUIRE_POLYGON = "require_polygon"
 GEO_TAG_ALLOW_OUTSIDE = "allow_outside"
@@ -259,22 +223,6 @@ def _write_atomically(path: str, writer) -> None:
         if os.path.exists(temporary_path):
             os.remove(temporary_path)
 
-def invalidate_all_caches() -> None:
-    """Bersihkan semua cache Streamlit + cache modul jadwal.
-
-    Panggil fungsi ini SETELAH setiap operasi tulis file yang memengaruhi
-    data yang di-cache (JSON master, Excel, CSV, jadwal, dsb).
-    """
-    st.cache_data.clear()
-    st.cache_resource.clear()
-    # Cache internal modul schedule_entry (jika ada)
-    try:
-        load_persistent_schedule_once.clear()
-    except AttributeError:
-        pass
-    except Exception:
-        pass
-
 
 def write_json_atomic(path: str, data) -> None:
     def write(temporary_path):
@@ -316,7 +264,7 @@ def _cached_read_excel(path: str, mtime: int) -> pd.DataFrame:
 
 
 @st.cache_data(show_spinner=False)
-def _cached_read_json(path: str, mtime):
+def _cached_read_json(path: str, mtime: int):
     if not os.path.exists(path):
         return None
     try:
@@ -329,19 +277,9 @@ def _cached_read_json(path: str, mtime):
         return None
 
 
-def _file_fingerprint(path: str) -> str:
-    """Fingerprint isi file (MD5) — lebih andal daripada mtime di container."""
-    if not os.path.exists(path):
-        return "missing"
-    try:
-        with open(path, "rb") as file:
-            return hashlib.md5(file.read()).hexdigest()
-    except OSError:
-        return f"error:{_file_mtime(path)}"
-
-
 def _read_json_safe(path: str) -> dict | list | None:
-    return _cached_read_json(path, _file_fingerprint(path))
+    return _cached_read_json(path, _file_mtime(path))
+
 
 def load_geo_tag_mode() -> str:
     settings = _read_json_safe(GEO_TAG_SETTINGS_FILE)
@@ -411,7 +349,6 @@ def save_geo_tag_mode(mode: str) -> None:
     if mode not in {GEO_TAG_REQUIRE_POLYGON, GEO_TAG_ALLOW_OUTSIDE}:
         raise ValueError(f"Mode geotag tidak valid: {mode}")
     write_json_atomic(GEO_TAG_SETTINGS_FILE, {"mode": mode})
-    invalidate_all_caches()
 
 
 def can_submit_spg_sale(mode: str, gps_available: bool, is_inside_geofence: bool) -> bool:
@@ -442,7 +379,6 @@ def load_database():
 
 def save_database(df):
     write_dataframe_atomic(df, DB_FILE)
-    invalidate_all_caches()
 
 def parse_uploaded_sales_file(uploaded_file) -> pd.DataFrame:
     file_name = (getattr(uploaded_file, "name", "") or "").lower()
@@ -523,7 +459,8 @@ def render_admin_upload_sales():
             else:
                 df_final = df_incoming.copy()
 
-            save_database(df_final)  # save_database sudah memanggil invalidate_all_caches()
+            save_database(df_final)
+            st.cache_data.clear()
 
             if sync_supabase:
                 for row in df_incoming.to_dict(orient="records"):
@@ -561,7 +498,6 @@ def load_supervisi_database():
 
 def save_supervisi_database(df):
     write_dataframe_atomic(df, DB_SUPERVISI_KONTAK_FILE)
-    invalidate_all_caches()
 
 
 def load_master_lokasi_excel():
@@ -601,11 +537,11 @@ def save_master_lokasi_excel(df_excel):
             MASTER_LOKASI_FILE,
             sheet_name="Data LKK Rapih",
         )
-        invalidate_all_caches()
         return True
     except Exception as exc:
         st.error(f"Gagal menyimpan file Excel: {exc}")
         return False
+
 
 def append_new_lkk_to_master(
     kota: str,
@@ -811,7 +747,6 @@ def save_master_akses(akses_cfg: dict) -> bool:
         },
     }
     write_json_atomic(MASTER_AKSES_FILE, payload)
-    invalidate_all_caches()
     return True
 
 
@@ -922,27 +857,8 @@ def sheet_rows_to_df(rows, expected_columns=None):
     return dataframe
 
 
-def get_google_sheet_backup_token():
-    try:
-        token = st.secrets.get("GOOGLE_SHEET_BACKUP_TOKEN")
-    except FileNotFoundError:
-        token = None
-    token = token or os.environ.get("GOOGLE_SHEET_BACKUP_TOKEN")
-    if not token:
-        raise RuntimeError(
-            "GOOGLE_SHEET_BACKUP_TOKEN belum diatur di Streamlit secrets atau environment."
-        )
-    return str(token).strip()
-
-
 def post_google_sheet(payload):
-    authenticated_payload = dict(payload)
-    authenticated_payload["token"] = get_google_sheet_backup_token()
-    payload_json = json.dumps(
-        authenticated_payload,
-        ensure_ascii=False,
-        default=google_json_default,
-    )
+    payload_json = json.dumps(payload, ensure_ascii=False, default=google_json_default)
     response = requests.post(
         WEB_APP_URL,
         data=payload_json,
@@ -972,100 +888,6 @@ def post_google_sheet(payload):
     return result
 
 
-# Tab yang WAJIB dikonfirmasi Apps Script (subset kritis).
-# Tab persistensi tetap didaftarkan di GOOGLE_SHEET_BACKUP_TABS, tetapi
-# TIDAK diwajibkan di sini selama Apps Script belum menulisnya.
-REQUIRED_GOOGLE_SHEET_TABS = {
-    "Rekap_Laporan",
-    "Rekap_Supervisi",
-    "Jadwal_SPG",
-    "Master_Warkop",
-    "Master_Nama_SPG",
-    "Master_Nama_Supervisi",
-    "Master_Nama_Team",
-    "Master_Team_Brand",
-    "Master_Brand_Rokok",
-    "Master_Target_Brand",
-    "Master_Harga_Konsumen",
-    "Master_Plat_Kendaraan",
-    "Jadwal_Detail",
-    "Master_Akses_User",
-    "Status_Warkop",
-    "Pengaturan_Geotag",
-}
-
-
-def validate_google_sheet_backup_response(response):
-    if not isinstance(response, dict) or response.get("backup_version") != 1:
-        raise RuntimeError(
-            "Apps Script yang aktif belum mendukung backup master versi terbaru. "
-            "Perbarui dan deploy ulang Apps Script."
-        )
-    updated_tabs = response.get("updated_sheets")
-    if not isinstance(updated_tabs, list):
-        raise RuntimeError(
-            "Apps Script tidak mengonfirmasi tab yang diperbarui. "
-            "Perbarui dan deploy ulang Apps Script."
-        )
-    missing_tabs = REQUIRED_GOOGLE_SHEET_TABS - set(updated_tabs)
-    if missing_tabs:
-        missing_list = ", ".join(sorted(missing_tabs))
-        raise RuntimeError(
-            f"Backup belum mengisi tab wajib. Belum diperbarui: {missing_list}."
-        )
-    # Tab opsional (persistensi) — hanya beri peringatan, jangan gagalkan
-    optional_tabs = set(GOOGLE_SHEET_BACKUP_TABS.values()) - REQUIRED_GOOGLE_SHEET_TABS
-    missing_optional = optional_tabs - set(updated_tabs)
-    if missing_optional:
-        st.warning(
-            "⚠️ Tab opsional belum terisi (backup tetap dianggap sukses): "
-            + ", ".join(sorted(missing_optional))
-        )
-    return response
-
-
-def validate_google_sheet_load_response(snapshot):
-    if not isinstance(snapshot, dict) or snapshot.get("backup_version") != 1:
-        raise RuntimeError(
-            "Apps Script yang aktif belum memuat format backup terbaru. "
-            "Perbarui dan deploy ulang Apps Script."
-        )
-    loaded_tabs = snapshot.get("loaded_sheets")
-    if not isinstance(loaded_tabs, list):
-        raise RuntimeError(
-            "Apps Script tidak melaporkan tab yang berhasil dibaca. "
-            "Perbarui dan deploy ulang Apps Script."
-        )
-    missing_tabs = REQUIRED_GOOGLE_SHEET_TABS - set(loaded_tabs)
-    if missing_tabs:
-        missing_list = ", ".join(sorted(missing_tabs))
-        raise RuntimeError(
-            f"Load belum membaca tab wajib. Tab tidak terbaca: {missing_list}."
-        )
-
-    datasets = snapshot.get("datasets")
-    master_data = snapshot.get("master_data")
-    required_datasets = {"rekap_laporan", "rekap_supervisi", "jadwal_spg", "master_warkop"}
-    required_masters = {
-        "nama_spg",
-        "nama_supervisi",
-        "nama_team",
-        "team_brand",
-        "brand_rokok",
-        "target_brand",
-        "harga_konsumen",
-        "plat_kendaraan",
-        "jadwal_detail",
-        "akses_user",
-        "status_warkop",
-        "pengaturan_geotag",
-    }
-    if not isinstance(datasets, dict) or not required_datasets.issubset(datasets):
-        raise RuntimeError("Data dataset Google Sheet belum lengkap.")
-    if not isinstance(master_data, dict) or not required_masters.issubset(master_data):
-        raise RuntimeError("Data master Google Sheet belum lengkap.")
-    return snapshot
-
 def get_supabase_config():
     try:
         supabase_url = st.secrets.get("SUPABASE_URL", os.environ.get("SUPABASE_URL"))
@@ -1083,7 +905,6 @@ def get_supabase_config():
 
 
 def post_supabase_backup(snapshot):
-    validate_supabase_backup_payload(snapshot)
     supabase_url, supabase_key = get_supabase_config()
     response = requests.post(
         f"{supabase_url}/rest/v1/app_backups",
@@ -1158,8 +979,7 @@ def load_supabase_backup_data():
             "master_warkop": df_to_sheet_rows(df_lokasi),
         },
         "master_data": {
-            "nama_spg": load_master_spgs(),
-            "nama_supervisi": load_master_supervisors(),
+            "nama_spg": read_json_file(MASTER_SPG_FILE),
             "nama_team": read_json_file(MASTER_TEAM_NAME_FILE),
             "team_brand": read_json_file(MASTER_TEAM_BRAND_FILE),
             "brand_rokok": read_json_file(MASTER_BRAND_FILE),
@@ -1170,46 +990,10 @@ def load_supabase_backup_data():
             "akses_user": read_json_file(MASTER_AKSES_FILE),
             "status_warkop": read_json_file(WARKOP_VISIT_STATUS_FILE),
             "pengaturan_geotag": read_json_file(GEO_TAG_SETTINGS_FILE),
-            # === TAMBAHAN: field persistensi yang sebelumnya hilang ===
-            "jadwal_aktif_persisten": read_json_file(SCHEDULE_AKTIF_PERSISTEN_FILE),
-            "jadwal_detail_persisten": read_json_file(SCHEDULE_DETAIL_PERSISTEN_FILE),
-            "nama_supervisi_persisten": read_json_file(MASTER_SUPERVISI_PERSISTEN_FILE),
-            "nama_spg_persisten": read_json_file(MASTER_SPG_PERSISTEN_FILE),
         },
     }
 
-def validate_supabase_backup_payload(snapshot: dict) -> None:
-    """Pastikan payload backup memuat semua field yang akan dibutuhkan restore."""
-    if not isinstance(snapshot, dict):
-        raise RuntimeError("Payload backup bukan dict.")
-    master_data = snapshot.get("master_data")
-    if not isinstance(master_data, dict):
-        raise RuntimeError("Payload backup tidak punya `master_data`.")
 
-    required_masters = {
-        "nama_spg",
-        "nama_supervisi",
-        "nama_team",
-        "team_brand",
-        "brand_rokok",
-        "target_brand",
-        "harga_konsumen",
-        "plat_kendaraan",
-        "jadwal_detail",
-        "akses_user",
-        "status_warkop",
-        "pengaturan_geotag",
-        "jadwal_aktif_persisten",
-        "jadwal_detail_persisten",
-        "nama_supervisi_persisten",
-        "nama_spg_persisten",
-    }
-    missing = required_masters - set(master_data.keys())
-    if missing:
-        raise RuntimeError(
-            f"Payload backup Supabase tidak lengkap. Field hilang: {sorted(missing)}"
-        )
-        
 def restore_supabase_backup(snapshot):
     if not isinstance(snapshot, dict) or snapshot.get("backup_version") != 1:
         raise RuntimeError("Versi atau format backup Supabase tidak didukung.")
@@ -1240,7 +1024,6 @@ def restore_supabase_backup(snapshot):
 
     master_file_paths = {
         "nama_spg": MASTER_SPG_FILE,
-        "nama_supervisi": MASTER_SUPERVISI_FILE,
         "nama_team": MASTER_TEAM_NAME_FILE,
         "team_brand": MASTER_TEAM_BRAND_FILE,
         "brand_rokok": MASTER_BRAND_FILE,
@@ -1248,63 +1031,36 @@ def restore_supabase_backup(snapshot):
         "harga_konsumen": MASTER_HARGA_FILE,
         "plat_kendaraan": MASTER_PLAT_FILE,
         "jadwal_detail": SCHEDULE_DETAIL_FILE,
-        "akses_user": MASTER_AKSES_FILE,
-        "status_warkop": WARKOP_VISIT_STATUS_FILE,
-        "pengaturan_geotag": GEO_TAG_SETTINGS_FILE,
-        # === TAMBAHAN: field persistensi ===
-        "jadwal_aktif_persisten": SCHEDULE_AKTIF_PERSISTEN_FILE,
-        "jadwal_detail_persisten": SCHEDULE_DETAIL_PERSISTEN_FILE,
-        "nama_supervisi_persisten": MASTER_SUPERVISI_PERSISTEN_FILE,
-        "nama_spg_persisten": MASTER_SPG_PERSISTEN_FILE,
     }
-    files_to_remove = []
-    # Field yang WAJIB ada di backup (12 master inti).
-    required_master_keys = {
-        "nama_spg",
-        "nama_supervisi",
-        "nama_team",
-        "team_brand",
-        "brand_rokok",
-        "target_brand",
-        "harga_konsumen",
-        "plat_kendaraan",
-        "jadwal_detail",
-        "akses_user",
-        "status_warkop",
-        "pengaturan_geotag",
-    }
-    # Field persistensi: OPSIONAL (backward compat dengan backup lama).
-    # Jika tidak ada di backup → lewati (jangan hapus file lokal).
-    optional_persistent_keys = {
-        "jadwal_aktif_persisten",
-        "jadwal_detail_persisten",
-        "nama_supervisi_persisten",
-        "nama_spg_persisten",
-    }
-
     files_to_remove = []
     for master_name, file_path in master_file_paths.items():
         if master_name not in master_data:
-            if master_name in optional_persistent_keys or master_name == "nama_supervisi":
-                # Backup lama tidak punya field ini → lewati, file lokal dibiarkan
-                continue
-            if master_name in required_master_keys:
-                raise RuntimeError(
-                    f"Data master `{master_name}` tidak ditemukan pada backup Supabase."
-                )
-            continue
-
+            raise RuntimeError(f"Data master `{master_name}` tidak ditemukan pada backup Supabase.")
         master_value = master_data[master_name]
-
-        # Untuk field persistensi: None juga diperlakukan "lewati",
-        # bukan "hapus file", agar backup lama tidak mengosongkan jadwal.
         if master_value is None:
-            if master_name in optional_persistent_keys:
-                continue
             files_to_remove.append(file_path)
         else:
             file_contents[file_path] = json.dumps(
                 master_value, ensure_ascii=False, indent=2
+            ).encode("utf-8")
+
+    if "akses_user" in master_data and master_data["akses_user"] is not None:
+        file_contents[MASTER_AKSES_FILE] = json.dumps(
+            master_data["akses_user"], ensure_ascii=False, indent=2
+        ).encode("utf-8")
+
+    if "status_warkop" in master_data and master_data["status_warkop"] is not None:
+        file_contents[WARKOP_VISIT_STATUS_FILE] = json.dumps(
+            master_data["status_warkop"], ensure_ascii=False, indent=2
+        ).encode("utf-8")
+
+    if "pengaturan_geotag" in master_data:
+        geotag_settings = master_data["pengaturan_geotag"]
+        if geotag_settings is None:
+            files_to_remove.append(GEO_TAG_SETTINGS_FILE)
+        else:
+            file_contents[GEO_TAG_SETTINGS_FILE] = json.dumps(
+                geotag_settings, ensure_ascii=False, indent=2
             ).encode("utf-8")
 
     staged_files = {}
@@ -1329,8 +1085,6 @@ def restore_supabase_backup(snapshot):
         for staged_path in staged_files.values():
             if os.path.exists(staged_path):
                 os.remove(staged_path)
-
-    invalidate_all_caches()
 
 # Source: core/supabase_sql.py
 def get_supabase_database_url():
@@ -1513,7 +1267,6 @@ def load_jadwal_spg():
 def save_jadwal_spg(df):
     try:
         write_dataframe_atomic(df, JADWAL_SPG_FILE)
-        invalidate_all_caches()
         return True
     except Exception as exc:
         st.error(f"Gagal menyimpan file Jadwal SPG {JADWAL_SPG_FILE}: {exc}")
@@ -1796,7 +1549,6 @@ def save_target_rules(rules):
     cleaned = rules if isinstance(rules, dict) else {}
     write_json_atomic(MASTER_TARGET_FILE, cleaned)
     refresh_target_rules()
-    invalidate_all_caches()
 
 
 def normalize_brand_key(brand):
@@ -2763,7 +2515,6 @@ def render_admin_access():
     spv_list_known = sorted(
         set(
             [s.get("supervisi", "") for s in get_scheduled_slots_for_date(None) if s.get("supervisi")]
-            + load_master_supervisors()
             + list(akses_cfg.get("supervisi_pins", {}).keys())
         )
     )
@@ -3053,72 +2804,13 @@ def _open_admin_view(view: str) -> None:
 def _set_admin_date_range_preset(preset: str, key_prefix: str) -> None:
     today = (datetime.utcnow() + timedelta(hours=7)).date()
     if preset == "7 Hari":
-        mode = "last_7_days"
+        start = today - timedelta(days=6)
     elif preset == "Bulan Ini":
-        mode = "this_month"
+        start = today.replace(day=1)
     else:
-        mode = "today"
-    start, end = _admin_date_range_for_mode(mode, today)
+        start = today
     st.session_state[f"{key_prefix}_start"] = start
-    st.session_state[f"{key_prefix}_end"] = end
-    st.session_state[f"{key_prefix}_range_mode"] = mode
-
-
-def _admin_date_range_for_mode(mode: str, today: date) -> tuple[date, date]:
-    if mode == "last_7_days":
-        return today - timedelta(days=6), today
-    if mode == "this_month":
-        return today.replace(day=1), today
-    return today, today
-
-
-def _mark_admin_date_range_manual(key_prefix: str) -> None:
-    st.session_state[f"{key_prefix}_range_mode"] = "manual"
-
-
-def _advance_admin_date_range_state(state, key_prefix: str, today: date) -> None:
-    today_key = f"{key_prefix}_range_today"
-    mode_key = f"{key_prefix}_range_mode"
-    applied_mode_key = f"{key_prefix}_applied_range_mode"
-    previous_today = state.get(today_key)
-    if previous_today is None:
-        yesterday = today - timedelta(days=1)
-        if (
-            state.get(mode_key, "today") == "today"
-            and state.get(applied_mode_key, "today") == "today"
-            and state.get(f"{key_prefix}_start") == yesterday
-            and state.get(f"{key_prefix}_end") == yesterday
-            and state.get(f"{key_prefix}_applied_start") == yesterday
-            and state.get(f"{key_prefix}_applied_end") == yesterday
-        ):
-            for key in (
-                f"{key_prefix}_start",
-                f"{key_prefix}_end",
-                f"{key_prefix}_applied_start",
-                f"{key_prefix}_applied_end",
-            ):
-                state[key] = today
-        state[today_key] = today
-        return
-    if previous_today == today:
-        return
-
-    mode_keys = (
-        (f"{key_prefix}_range_mode", f"{key_prefix}_start", f"{key_prefix}_end"),
-        (
-            f"{key_prefix}_applied_range_mode",
-            f"{key_prefix}_applied_start",
-            f"{key_prefix}_applied_end",
-        ),
-    )
-    for mode_key, start_key, end_key in mode_keys:
-        mode = state.get(mode_key, "today")
-        if mode == "manual":
-            continue
-        start, end = _admin_date_range_for_mode(mode, today)
-        state[start_key] = start
-        state[end_key] = end
-    state[today_key] = today
+    st.session_state[f"{key_prefix}_end"] = today
 
 
 def _select_all_filter_options(state_key, options):
@@ -3162,12 +2854,6 @@ def _render_admin_date_range_filter(
     st.session_state.setdefault(end_key, default_end or today)
     st.session_state.setdefault(applied_start_key, st.session_state[start_key])
     st.session_state.setdefault(applied_end_key, st.session_state[end_key])
-    st.session_state.setdefault(f"{key_prefix}_range_mode", "today")
-    st.session_state.setdefault(
-        f"{key_prefix}_applied_range_mode",
-        st.session_state[f"{key_prefix}_range_mode"],
-    )
-    _advance_admin_date_range_state(st.session_state, key_prefix, today)
 
     if show_brand_filter:
         st.session_state.setdefault(brand_key, ALL_BRAND_OPTION)
@@ -3175,19 +2861,9 @@ def _render_admin_date_range_filter(
 
     date_columns = st.columns(2)
     with date_columns[0]:
-        st.date_input(
-            "Dari",
-            key=start_key,
-            on_change=_mark_admin_date_range_manual,
-            args=(key_prefix,),
-        )
+        st.date_input("Dari", key=start_key)
     with date_columns[1]:
-        st.date_input(
-            "Sampai",
-            key=end_key,
-            on_change=_mark_admin_date_range_manual,
-            args=(key_prefix,),
-        )
+        st.date_input("Sampai", key=end_key)
 
     if show_brand_filter:
         brand_columns = st.columns([5, 1])
@@ -3228,9 +2904,6 @@ def _render_admin_date_range_filter(
         else:
             st.session_state[applied_start_key] = start
             st.session_state[applied_end_key] = end
-            st.session_state[f"{key_prefix}_applied_range_mode"] = st.session_state[
-                f"{key_prefix}_range_mode"
-            ]
             if show_brand_filter:
                 chosen = st.session_state.get(brand_key, ALL_BRAND_OPTION)
                 if chosen == ALL_BRAND_OPTION or not chosen:
@@ -5561,14 +5234,13 @@ def render_admin_sidebar():
                 ),
                 (
                     "⚙️ Master Data",
-                    {"Master_Akses", "Pengaturan_Geotag", "Master_Nama_Team", "Master_Team", "Master_SPG", "Master_Supervisi", "Master_Brand", "Master_Harga", "Master_Plat", "Master_Lokasi"},
+                    {"Master_Akses", "Pengaturan_Geotag", "Master_Nama_Team", "Master_Team", "Master_SPG", "Master_Brand", "Master_Harga", "Master_Plat", "Master_Lokasi"},
                     [
                         ("🔑 PIN & Hak Akses", "Master_Akses", "admin_nav_access"),
                         ("📍 Pengaturan Geotag", "Pengaturan_Geotag", "admin_nav_geotag"),
                         ("🏷️ Nama Team", "Master_Nama_Team", "admin_nav_team_names"),
                         ("👥 Team & Alokasi Brand", "Master_Team", "admin_nav_teams"),
                         ("👩‍💼 Nama SPG", "Master_SPG", "admin_nav_spgs"),
-                        ("🧑‍💼 Nama Supervisi", "Master_Supervisi", "admin_nav_supervisors"),
                         ("🚬 Merek Rokok & Target", "Master_Brand", "admin_nav_brands"),
                         ("💰 Harga Rokok", "Master_Harga", "admin_nav_prices"),
                         ("🚗 Plat Kendaraan", "Master_Plat", "admin_nav_vehicles"),
@@ -5639,60 +5311,6 @@ def render_admin_spgs():
         st.session_state["admin_view"] = "Dashboard"
         st.rerun()
     st.stop()
-
-
-def render_admin_supervisors():
-    st.markdown("## 🧑‍💼 Master Data: Nama Supervisi")
-    st.caption(
-        "Daftar nama Supervisi ini tersedia sebagai pilihan saat mengatur "
-        "personel pada Jadwal SPG."
-    )
-    supervisors = load_master_supervisors()
-
-    with st.form("form_add_supervisor_master"):
-        new_name = st.text_input(
-            "Nama Supervisi Baru",
-            placeholder="Contoh: Budi",
-        )
-        submitted = st.form_submit_button("➕ Tambah Nama Supervisi")
-        if submitted:
-            clean_name = new_name.strip()
-            existing = {" ".join(name.casefold().split()) for name in supervisors}
-            if not clean_name:
-                st.warning("Mohon masukkan nama Supervisi.")
-            elif " ".join(clean_name.casefold().split()) in existing:
-                st.warning("Nama Supervisi tersebut sudah ada.")
-            else:
-                supervisors.append(clean_name)
-                if save_master_supervisors(supervisors):
-                    st.success(f"Nama Supervisi {clean_name} berhasil ditambahkan.")
-                    st.rerun()
-
-    st.markdown("---")
-    st.markdown("#### 📋 Daftar Nama Supervisi")
-    if not supervisors:
-        st.info("Belum ada nama Supervisi di master data.")
-    for index, name in enumerate(supervisors):
-        col_name, col_action = st.columns([0.8, 0.2])
-        with col_name:
-            st.write(f"**{index + 1}.** {name}")
-        with col_action:
-            if st.button("🗑️ Hapus", key=f"delete_master_supervisor_{index}"):
-                updated = [
-                    item for item in supervisors
-                    if " ".join(item.casefold().split())
-                    != " ".join(name.casefold().split())
-                ]
-                if save_master_supervisors(updated):
-                    st.success(f"Nama Supervisi {name} dihapus dari master.")
-                    st.rerun()
-
-    st.markdown("---")
-    if st.button("⬅️ Kembali ke Dashboard", key="back_master_supervisors"):
-        st.session_state["admin_view"] = "Dashboard"
-        st.rerun()
-    st.stop()
-
 
 # Source: pages/admin/sql_editor.py
 def render_admin_sql_editor():
@@ -5794,12 +5412,22 @@ def render_admin_team_brands():
         key="sb_pilih_team_master",
     )
 
-    current_assigned_brands = team_brands_dict.get(selected_team_config, [])
+    is_event_team = "event" in selected_team_config.casefold()
+    current_assigned_brands = (
+        all_available_brands
+        if is_event_team
+        else team_brands_dict.get(selected_team_config, [])
+    )
     team_brand_options = list(all_available_brands)
     valid_defaults = [b for b in current_assigned_brands if b in team_brand_options]
 
     with st.form(key=f"form_config_{selected_team_config}"):
         st.markdown(f"#### Alokasi Merek untuk `{selected_team_config}`")
+        if is_event_team:
+            st.info(
+                "Team Event dapat membawa semua brand aktif. Brand baru akan "
+                "otomatis tersedia tanpa perlu mengubah alokasi team."
+            )
         selected_brands_input = st.multiselect(
             "Pilih Brand Rokok yang Diizinkan",
             options=team_brand_options,
@@ -6261,16 +5889,14 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
         "jadwal_spg": "Jadwal SPG",
         "master_warkop": "Master Warkop/LKK",
     }
-    if source in {"Supabase", "Google Sheet"} and (
-        source == "Supabase" or payload.get("backup_version") == 1
-    ):
-        if source == "Supabase" and payload.get("backup_version") != 1:
+    if source == "Supabase":
+        if payload.get("backup_version") != 1:
             raise RuntimeError("Versi atau format backup Supabase tidak didukung.")
         datasets = payload.get("datasets")
         master_data = payload.get("master_data")
         if not isinstance(datasets, dict) or not isinstance(master_data, dict):
-            raise RuntimeError(f"Struktur data backup {source} tidak lengkap.")
-        required_datasets = set(dataset_labels) if source == "Supabase" else set()
+            raise RuntimeError("Struktur data backup Supabase tidak lengkap.")
+        required_datasets = set(dataset_labels)
         required_masters = {
             "nama_spg",
             "nama_team",
@@ -6282,7 +5908,7 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
             "jadwal_detail",
         }
         if not required_datasets.issubset(datasets) or not required_masters.issubset(master_data):
-            raise RuntimeError(f"Ada bagian data wajib yang tidak tersedia pada backup {source}.")
+            raise RuntimeError("Ada bagian data wajib yang tidak tersedia pada backup Supabase.")
     elif source == "Google Sheet":
         datasets = payload
         master_data = {}
@@ -6311,9 +5937,7 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
         else:
             raise RuntimeError(f"Format data `{dataset_name}` pada backup tidak valid.")
         dataset_frames[dataset_name] = dataframe
-        if source == "Google Sheet" and (
-            dataset_name not in datasets or rows is None
-        ):
+        if source == "Google Sheet" and not rows:
             action = "Dilewati (tidak ada data)"
         elif row_count == 0:
             action = "Akan dikosongkan"
@@ -6352,12 +5976,9 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
         }
     )
 
-    if source in {"Supabase", "Google Sheet"} and (
-        source == "Supabase" or payload.get("backup_version") == 1
-    ):
+    if source == "Supabase":
         master_labels = {
             "nama_spg": "Master nama SPG",
-            "nama_supervisi": "Master nama Supervisi",
             "nama_team": "Master nama team",
             "team_brand": "Alokasi team & brand",
             "brand_rokok": "Master brand",
@@ -6372,9 +5993,7 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
         for master_name, label in master_labels.items():
             value = master_data.get(master_name)
             count = len(value) if isinstance(value, (dict, list)) else int(value is not None)
-            if source == "Google Sheet" and master_name not in master_data:
-                action = "Dipertahankan (tidak ada di Sheet)"
-            elif master_name in {"akses_user", "status_warkop"} and value is None:
+            if master_name in {"akses_user", "status_warkop"} and value is None:
                 action = "Dipertahankan (tidak ada di backup)"
             elif master_name == "pengaturan_geotag" and master_name not in master_data:
                 action = "Dipertahankan (tidak ada di backup)"
@@ -6389,66 +6008,6 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
 
 
 def _restore_google_sheet_data(data_gs: dict) -> None:
-    if (
-        isinstance(data_gs, dict)
-        and data_gs.get("backup_version") == 1
-        and isinstance(data_gs.get("datasets"), dict)
-        and isinstance(data_gs.get("master_data"), dict)
-    ):
-        datasets = dict(data_gs["datasets"])
-        master_data = dict(data_gs["master_data"])
-
-        local_dataset_files = {
-            "rekap_laporan": (DB_FILE, EXPECTED_COLUMNS),
-            "rekap_supervisi": (
-                DB_SUPERVISI_KONTAK_FILE,
-                EXPECTED_SUPERVISI_COLUMNS,
-            ),
-            "jadwal_spg": (JADWAL_SPG_FILE, None),
-            "master_warkop": (MASTER_LOKASI_FILE, None),
-        }
-        for dataset_name, (file_path, expected_columns) in local_dataset_files.items():
-            if dataset_name in datasets:
-                continue
-            if not os.path.exists(file_path):
-                dataframe = pd.DataFrame(columns=expected_columns)
-            elif file_path.lower().endswith(".csv"):
-                dataframe = pd.read_csv(file_path)
-            else:
-                dataframe = pd.read_excel(file_path)
-            datasets[dataset_name] = df_to_sheet_rows(dataframe)
-
-        local_master_files = {
-            "nama_spg": MASTER_SPG_FILE,
-            "nama_supervisi": MASTER_SUPERVISI_FILE,
-            "nama_team": MASTER_TEAM_NAME_FILE,
-            "team_brand": MASTER_TEAM_BRAND_FILE,
-            "brand_rokok": MASTER_BRAND_FILE,
-            "target_brand": MASTER_TARGET_FILE,
-            "harga_konsumen": MASTER_HARGA_FILE,
-            "plat_kendaraan": MASTER_PLAT_FILE,
-            "jadwal_detail": SCHEDULE_DETAIL_FILE,
-            "akses_user": MASTER_AKSES_FILE,
-            "status_warkop": WARKOP_VISIT_STATUS_FILE,
-            "pengaturan_geotag": GEO_TAG_SETTINGS_FILE,
-        }
-        for master_name, file_path in local_master_files.items():
-            if master_name in master_data:
-                continue
-            if master_name == "nama_supervisi":
-                master_data[master_name] = load_master_supervisors()
-            else:
-                master_data[master_name] = _read_json_safe(file_path)
-
-        restore_supabase_backup(
-            {
-                "backup_version": 1,
-                "datasets": datasets,
-                "master_data": master_data,
-            }
-        )
-        return
-
     if "rekap_laporan" in data_gs and len(data_gs["rekap_laporan"]) > 0:
         save_database(sheet_rows_to_df(data_gs["rekap_laporan"], EXPECTED_COLUMNS))
     if "rekap_supervisi" in data_gs and len(data_gs["rekap_supervisi"]) > 0:
@@ -6461,12 +6020,6 @@ def _restore_google_sheet_data(data_gs: dict) -> None:
     if "master_warkop" in data_gs and len(data_gs["master_warkop"]) > 0:
         if not save_master_lokasi_excel(sheet_rows_to_df(data_gs["master_warkop"])):
             raise RuntimeError("Gagal menyimpan master warkop dari Google Sheet.")
-    jadwal_detail = data_gs.get("jadwal_detail")
-    if isinstance(jadwal_detail, (dict, list)):
-        write_json_atomic(SCHEDULE_DETAIL_FILE, jadwal_detail)
-    nama_supervisi = data_gs.get("nama_supervisi")
-    if isinstance(nama_supervisi, list):
-        save_master_supervisors(nama_supervisi, sync_schedule=False)
 
 
 def render_google_sheet_backup_controls():
@@ -6524,15 +6077,16 @@ def render_google_sheet_backup_controls():
             try:
                 with st.spinner("Mem-backup data ke Google Sheet..."):
                     snapshot = load_supabase_backup_data()
+                    ds = snapshot["datasets"]
                     payload = {
                         "action": "backup",
-                        "backup_version": snapshot["backup_version"],
-                        "datasets": snapshot["datasets"],
-                        "master_data": snapshot["master_data"],
+                        "rekap_laporan": ds["rekap_laporan"],
+                        "rekap_supervisi": ds["rekap_supervisi"],
+                        "jadwal_spg": ds["jadwal_spg"],
+                        "master_warkop": ds["master_warkop"],
                     }
                     res_json = post_google_sheet(payload)
                     if res_json.get("status") == "success":
-                        validate_google_sheet_backup_response(res_json)
                         st.success("✅ " + res_json.get("message", "Backup berhasil!"))
                     else:
                         st.error("❌ " + res_json.get("message", "Gagal backup."))
@@ -6568,11 +6122,6 @@ def render_google_sheet_backup_controls():
                     res_json = post_google_sheet({"action": "load"})
                     if res_json.get("status") == "success":
                         data_gs = res_json.get("data", {})
-                        validate_google_sheet_load_response(data_gs)
-                        st.info(
-                            f"{len(data_gs['loaded_sheets'])} tab berhasil dibaca. "
-                            "Periksa pratinjau, lalu pilih Pulihkan data untuk menerapkannya."
-                        )
                         _backup_restore_preview("Google Sheet", data_gs)
                         st.session_state[pending_restore_key] = {
                             "source": "Google Sheet",
@@ -6604,9 +6153,9 @@ def render_google_sheet_backup_controls():
                     )
                 else:
                     st.warning(
-                        "Dataset dan master yang tersedia di Google Sheet akan "
-                        "menggantikan data lokal. Bagian yang tidak tersedia "
-                        "dipertahankan; dataset header-only akan mengosongkan data lokal."
+                        "Dataset Google Sheet yang berisi data akan mengganti data lokal. "
+                        "Dataset yang tidak tersedia dilewati; dataset header-only akan "
+                        "mengosongkan data lokal."
                     )
                 st.dataframe(preview, hide_index=True, use_container_width=True)
                 warkop_count = int(
@@ -6661,20 +6210,6 @@ def render_google_sheet_backup_controls():
                     except Exception as e:
                         st.error(f"Gagal memulihkan data: {e}")
                     else:
-                        try:
-                            persist_current_schedule()
-                        except (
-                            OSError,
-                            requests.RequestException,
-                            RuntimeError,
-                            TypeError,
-                            ValueError,
-                        ) as exc:
-                            st.warning(
-                                "Data berhasil dimuat ke penyimpanan aplikasi, tetapi "
-                                "gagal memperbarui tab jadwal permanen: "
-                                f"{exc}"
-                            )
                         st.session_state.pop(pending_restore_key, None)
                         st.success(f"✅ Data berhasil dipulihkan dari {source}.")
                         st.rerun()
@@ -7007,11 +6542,7 @@ def load_master_team_brands():
     team_map = load_master_team_names()
     active_team_names = [team_map[f"Team SPG {i}"] for i in range(1, 21) if team_map[f"Team SPG {i}"]]
     default_teams = {
-        team_name: (
-            []
-            if is_event_team(team_name, team_map)
-            else match_brands_by_team_name(team_name, current_brands)
-        )
+        team_name: match_brands_by_team_name(team_name, current_brands)
         for team_name in active_team_names
     }
     data = _read_json_safe(MASTER_TEAM_BRAND_FILE)
@@ -7021,11 +6552,7 @@ def load_master_team_brands():
     for i, t_name in enumerate(active_team_names, start=1):
         t_key = f"Team SPG {i}"
         if t_name not in data and t_key not in data:
-            data[t_name] = (
-                []
-                if is_event_team(t_name, team_map)
-                else match_brands_by_team_name(t_name, current_brands)
-            )
+            data[t_name] = match_brands_by_team_name(t_name, current_brands)
     return data
 
 
@@ -7062,54 +6589,6 @@ def load_master_spgs():
 
 def save_master_spgs(spgs):
     write_json_atomic(MASTER_SPG_FILE, spgs)
-    try:
-        persist_master_spg_names(spgs)
-    except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
-        st.warning(
-            "Master nama SPG tersimpan lokal, tetapi belum tersinkron ke "
-            f"Supabase dan/atau Google Sheets: {exc}"
-        )
-
-
-def load_master_supervisors():
-    data = _read_json_safe(MASTER_SUPERVISI_FILE)
-    if isinstance(data, list):
-        names = []
-        seen = set()
-        for value in data:
-            name = str(value or "").strip()
-            key = " ".join(name.casefold().split())
-            if name and key not in seen and key not in {"-", "nan", "none"}:
-                seen.add(key)
-                names.append(name)
-        return names
-    return supervisi_choices()
-
-
-def save_master_supervisors(supervisors, sync_schedule=True):
-    cleaned = []
-    seen = set()
-    for value in supervisors if isinstance(supervisors, list) else []:
-        name = str(value or "").strip()
-        key = " ".join(name.casefold().split())
-        if name and key not in seen and key not in {"-", "nan", "none"}:
-            seen.add(key)
-            cleaned.append(name)
-    try:
-        write_json_atomic(MASTER_SUPERVISI_FILE, cleaned)
-    except (OSError, TypeError, ValueError) as exc:
-        st.error(f"Gagal menyimpan master nama Supervisi: {exc}")
-        return False
-
-    if sync_schedule:
-        try:
-            persist_current_schedule()
-        except (OSError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
-            st.warning(
-                "Master nama Supervisi tersimpan lokal, tetapi belum tersinkron "
-                f"ke Supabase dan/atau Google Sheets: {exc}"
-            )
-    return True
 
 
 
@@ -7209,7 +6688,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
         team_names_map=team_names_sup_map,
         prefer_keyword_match=True,
     )
-    if not allowed_brands_sup and not is_event_team(team_name, team_names_sup_map):
+    if not allowed_brands_sup:
         allowed_brands_sup = all_brands_sup
 
     sold_brands_today = (
@@ -7678,8 +7157,6 @@ def run_app():
         st.session_state["spg_form_nonce"] = 0
     if "sup_kontak_nonce" not in st.session_state:
         st.session_state["sup_kontak_nonce"] = 0
-
-    load_persistent_schedule_once()
 
     # ====================================================
     # AKSES TERPISAH HALAMAN ADMIN VIA QUERY PARAM (?page=admin)
@@ -8791,10 +8268,7 @@ def run_app():
                 team_names_map=team_names_map,
                 prefer_keyword_match=True,
             )
-            if (
-                not allowed_brands_for_team
-                and not is_event_team(st.session_state["user_spg"], team_names_map)
-            ):
+            if not allowed_brands_for_team:
                 allowed_brands_for_team = all_master_brands
 
             default_brand_idx = (
@@ -8819,7 +8293,7 @@ def run_app():
             with col_f1:
                 brand_entry = st.selectbox(
                     "🚬 Brand Rokok",
-                    options=allowed_brands_for_team or ["— Belum ada brand dialokasikan —"],
+                    options=allowed_brands_for_team,
                     index=default_brand_idx,
                     key=f"spg_brand_{spg_nonce}",
                     help="Daftar merek rokok disesuaikan dengan alokasi Master Team Admin",
@@ -8888,23 +8362,18 @@ def run_app():
                 btn_kirim = st.form_submit_button("🚀 Kirim Laporan", type="primary", use_container_width=True)
 
             if btn_save_draft:
-                if not allowed_brands_for_team:
-                    st.warning("Belum ada brand yang dialokasikan untuk team ini. Atur di Master Data → Team & Alokasi Brand.")
-                else:
-                    st.session_state["draft_brand"] = brand_entry
-                    st.session_state["draft_gender"] = gender_entry
-                    st.session_state["draft_range_umur"] = range_umur_entry
-                    st.session_state["draft_konsumen"] = nama_konsumen
-                    st.session_state["draft_nohp"] = nohp_entry
-                    st.session_state["draft_ig"] = instagram_input
-                    st.session_state["draft_bungkus"] = jumlah_bungkus
-                    st.session_state["draft_bumo"] = rokok_asal_bumo
-                    st.info("💾 Draft laporan berhasil diamankan ke memori sesi sementara!")
+                st.session_state["draft_brand"] = brand_entry
+                st.session_state["draft_gender"] = gender_entry
+                st.session_state["draft_range_umur"] = range_umur_entry
+                st.session_state["draft_konsumen"] = nama_konsumen
+                st.session_state["draft_nohp"] = nohp_entry
+                st.session_state["draft_ig"] = instagram_input
+                st.session_state["draft_bungkus"] = jumlah_bungkus
+                st.session_state["draft_bumo"] = rokok_asal_bumo
+                st.info("💾 Draft laporan berhasil diamankan ke memori sesi sementara!")
 
             if btn_kirim:
-                if not allowed_brands_for_team:
-                    st.warning("Belum ada brand yang dialokasikan untuk team ini. Atur di Master Data → Team & Alokasi Brand.")
-                elif not nama_konsumen.strip():
+                if not nama_konsumen.strip():
                     st.warning("Mohon isi nama konsumen.")
                 elif int(jumlah_bungkus) <= 0:
                     st.warning("Jumlah bungkus harus lebih dari 0.")
@@ -9252,7 +8721,6 @@ ADMIN_PAGES = {
     'Master_Plat': render_admin_vehicles,
     'Master_Team': render_admin_team_brands,
     'Master_SPG': render_admin_spgs,
-    'Master_Supervisi': render_admin_supervisors,
     'Master_Brand': render_admin_brands_targets,
     'Master_Harga': render_admin_prices,
     'Master_Lokasi': render_admin_locations,

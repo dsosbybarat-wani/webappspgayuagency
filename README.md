@@ -101,41 +101,11 @@ Alur SPG dan supervisi, rekap laporan, serta seluruh halaman admin berada di
 
 ### Sinkronisasi Google Sheets
 
-1. Tombol **Backup ke Sheet** mengirim snapshot versi 1: empat dataset (rekap
-   laporan, rekap supervisi, jadwal, dan master warkop) serta 12 master data.
-   Snapshot tersebut menulis 16 tab utama dan menyamakan empat tab persistensi
-   jadwal lama sebagai mirror, sehingga seluruh 20 tab tetap tersinkron.
-   Setiap master disimpan sebagai JSON di tab tersendiri, termasuk
-   `Master_Nama_SPG`, `Master_Nama_Supervisi`, `Master_Nama_Team`,
-   `Master_Team_Brand`, `Master_Brand_Rokok`, `Master_Target_Brand`,
-   `Master_Harga_Konsumen`, `Master_Plat_Kendaraan`, `Jadwal_Detail`,
-   `Master_Akses_User`, `Status_Warkop`, dan `Pengaturan_Geotag`.
-2. **Load dari Sheet** dan **Load dari Supabase** menggunakan format snapshot dan
-   proses pemulihan yang sama. Bagian yang belum ada di Sheet akan dipertahankan
-   dari data lokal; tab dataset yang hanya berisi header akan mengosongkan dataset.
-   Setelah memperbarui Apps Script, deploy ulang lalu lakukan **Backup ke Sheet**
-   satu kali untuk mengisi tab master sebelum memakai **Load dari Sheet**.
-3. Simpan otomatis jadwal aktif dan tombol Backup menulis sumber utama yang sama:
-   `Jadwal_SPG`, `Jadwal_Detail`, `Master_Nama_SPG`, serta
-   `Master_Nama_Supervisi`. Keempat tab persistensi lama
-   (`Jadwal_Aktif_Persisten`, `Jadwal_Detail_Persisten`,
-   `Master_Nama_Supervisi_Persisten`, dan `Master_Nama_SPG_Persisten`) disamakan
-   sebagai mirror. Load membaca sumber utama dan menyelaraskan kembali mirror;
-   jika tab utama belum ada, tab lama dipakai untuk migrasi.
-4. Saat aplikasi mulai, jadwal aktif, detail personel, dan master SPG/Supervisi
-   dimuat dari backup Supabase terbaru, bukan dari Google Sheets. Setiap perubahan
-   jadwal membuat backup Supabase baru dengan data jadwal terbaru dan tetap
-   memperbarui Google Sheets sebagai mirror. Siapkan minimal satu backup lengkap
-   di Supabase terlebih dahulu. Jika sinkronisasi gagal, aplikasi mempertahankan
-   data lokal dan mencoba ulang melalui antrean sinkronisasi.
-5. Tempel `google_apps_script_schedule_persistence.gs` ke Apps Script, isi
-   `SPREADSHEET_ID`, deploy sebagai Web App, dan simpan token yang sama sebagai
-   `BACKUP_TOKEN` pada Script Properties serta `GOOGLE_SHEET_BACKUP_TOKEN` di
-   Streamlit secrets. Deploy ulang Apps Script dan aplikasi Streamlit agar semua
-   jalur mulai memakai tab utama yang sama.
-6. Team Event/Venue memakai pilihan brand yang disimpan di **Master Data → Team &
-   Alokasi Brand**, sama seperti team lainnya; alokasi kosong berarti tidak ada
-   brand yang dapat dipilih.
+1. Tombol backup mengirim rekap laporan, rekap supervisi, jadwal, dan master warkop
+   melalui HTTP POST ke Google Apps Script.
+2. Tombol load menerima data hasil bacaan Sheet, lalu menulisnya kembali ke CSV/Excel
+   lokal.
+3. Operasi sinkronisasi terjadi atas permintaan pengguna melalui kontrol admin.
 
 ### Password Admin
 
@@ -210,7 +180,6 @@ pengiriman ulang; ID unik mencegah duplikasi saat pengiriman dicoba kembali.
 | Jadwal SPG | `Jadwal SPG 1.1.xlsx` |
 | Detail penugasan jadwal | `jadwal_spg_detail.json` |
 | Nama team | `master_nama_team.json` |
-| Nama Supervisi | `master_nama_supervisi.json` |
 | Alokasi team dan merek | `master_team_brand.json` |
 | Master merek | `master_brand_rokok.json` |
 | Master target merek | `master_target_brand.json` |
