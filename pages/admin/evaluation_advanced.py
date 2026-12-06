@@ -785,7 +785,7 @@ def _build_billing_invoice_png_bytes(
             ("TOTAL FEE SPG", f"{_format_idr(total_fee_spg)} ({total_spg_all} SPG)", "#1E293B", "#FFFFFF"),
             ("TOTAL FEE SUPERVISI", f"{_format_idr(total_fee_spv)} ({total_spv_all} SPV)", "#1E293B", "#FFFFFF"),
             ("TOTAL MANAGEMENT FEE", _format_idr(total_mgmt), "#1E293B", "#FFFFFF"),
-            ("GRAND TOTAL TAGIHAN", _format_idr(grand_total), "#B45309", "#FEF3C7"),
+            ("GRAND TOTAL TAGIHAN", _format_idr(grand_total), "#000000", "#FEF3C7"),
         ]
         for idx_c, (c_lbl, c_val, val_col, bg_col) in enumerate(cards_info):
             cx0 = pad_x + idx_c * (card_w + gap)
@@ -900,7 +900,7 @@ def _build_billing_invoice_png_bytes(
                     tx = x + (cw - tw) // 2
                 else:
                     tx = x + 10
-                draw.text((tx, y + 14), val_txt, fill="#78350F", font=f_td_bold)
+                draw.text((tx, y + 14), val_txt, fill="#000000", font=f_td_bold)
             x += cw
 
         y += grand_h
