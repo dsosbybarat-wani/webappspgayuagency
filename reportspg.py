@@ -7917,7 +7917,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
     else:
         st.info("Belum ada penjualan SPG tercatat pada tanggal ini.")
 
-    st.markdown("---")
+st.markdown("---")
     # --- 3. REKAP STOK DIBAWA, TERJUAL 2 SPG & SISA STOK PER MERK ---
     st.markdown("### 3️⃣ Rekap Stok Dibawa, Terjual 2 SPG & Sisa Stok Per Merk")
     rows_stok_rekap = []
@@ -7952,8 +7952,9 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
         r_detail["Uang_Merk_Rp"] = uang_b
         rows_stok_rekap.append(r_detail)
 
-    if rows_stok_rekap:
-        df_stok_rekap = pd.DataFrame(rows_stok_rekap)
+    df_stok_rekap = pd.DataFrame(rows_stok_rekap) if rows_stok_rekap else pd.DataFrame()
+
+    if not df_stok_rekap.empty:
         render_toggleable_dataframe(
             format_sales_table(df_stok_rekap),
             state_key="view_tbl_rep_stok_rekap",
@@ -7973,28 +7974,33 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
     else:
         st.info("Belum ada data stok atau merk untuk direkap.")
 
-# --- TOMBOL REVIEW VERTIKAL (MOBILE-FRIENDLY) + TOTAL UANG ---
-        review_vert_key = f"review_vert_stok_{team_name}_{target_date_str}"
-        is_vert_open = bool(st.session_state.get(review_vert_key, False))
-        btn_vert_label = (
-            "🙈 Tutup Review Vertikal"
-            if is_vert_open
-            else "📱 Review Hasil Vertikal & Total Uang"
-        )
-        if st.button(
-            btn_vert_label,
-            key=f"btn_{review_vert_key}",
-            use_container_width=True,
-        ):
-            st.session_state[review_vert_key] = not is_vert_open
-            st.rerun()
+    # --- TOMBOL REVIEW VERTIKAL (MOBILE-FRIENDLY) + TOTAL UANG ---
+    review_vert_key = f"review_vert_stok_{team_name}_{target_date_str}"
+    is_vert_open = bool(st.session_state.get(review_vert_key, False))
+    btn_vert_label = (
+        "🙈 Tutup Review Vertikal"
+        if is_vert_open
+        else "📱 Review Hasil Vertikal & Total Uang"
+    )
+    if st.button(
+        btn_vert_label,
+        key=f"btn_{review_vert_key}",
+        use_container_width=True,
+    ):
+        st.session_state[review_vert_key] = not is_vert_open
+        st.rerun()
 
-        if st.session_state.get(review_vert_key, False):
-            total_uang_semua_merk = int(df_stok_rekap["Uang_Merk_Rp"].sum())
-            st.markdown(
-                f"💵 **Total Uang ({target_date_str}):** "
-                f"**Rp {format_indonesian_number(total_uang_semua_merk)}**"
-            )
+    if st.session_state.get(review_vert_key, False):
+        total_uang_semua_merk = (
+            int(df_stok_rekap["Uang_Merk_Rp"].sum())
+            if not df_stok_rekap.empty and "Uang_Merk_Rp" in df_stok_rekap.columns
+            else 0
+        )
+        st.markdown(
+            f"💵 **Total Uang ({target_date_str}):** "
+            f"**Rp {format_indonesian_number(total_uang_semua_merk)}**"
+        )
+        if rows_stok_rekap:
             for r_item in rows_stok_rekap:
                 rincian_spg_lines = []
                 for spg_nm in spg_2_list[:2]:
@@ -8016,7 +8022,10 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
                         f"• Total Uang Merk: <b>Rp {format_indonesian_number(uang_merk)}</b>",
                         unsafe_allow_html=True,
                     )
-    
+        else:
+            st.caption("Belum ada rincian merk untuk ditampilkan.")
+
+    st.markdown("---")    
     st.markdown("---")
     # --- 4. REKAP KUNJUNGAN WARKOP / LKK HARI INI ---
     st.markdown(f"### 4️⃣ Rekap Kunjungan Warkop / LKK ({target_date_str})")
