@@ -1,11 +1,12 @@
 """
 Menu Evaluasi Lanjutan — Productivity, Target per SPG, Target Harian per Team,
-Heatmap, Tren, Cross-tab Demografi, Brand Performance, Export Excel.
+Heatmap, Tren, Cross-tab Demografi, Brand Performance, Export Excel & Tagihan.
 """
 
 from datetime import datetime, timedelta
 from io import BytesIO
 import json
+import math
 import os
 from pathlib import Path
 
@@ -14,6 +15,9 @@ import streamlit as st
 
 WIB_OFFSET = timedelta(hours=7)
 MAX_MAP_POINTS = 2000
+
+FEE_SPG_PER_ORANG = 350_000
+FEE_SUPERVISI_PER_UNIT = 200_000  # 1 supervisi membawahi 2 SPG
 
 EMBEDDED_MASTER_TARGET_BRAND: dict = {
   "D.Super 12": {
@@ -463,7 +467,7 @@ def render_target_per_spg(df_sales, start_date, end_date) -> None:
 
 
 # ---------------------------------------------------------------------------
-# POIN 5 — TARGET HARIAN PER TEAM
+# POIN 5 — TARGET HARIAN PER TEAM & EXPORT EXCEL TAGIHAN
 # ---------------------------------------------------------------------------
 def _add_week_columns(df: pd.DataFrame, date_col: str = "Tanggal_Date", mode: str = "calendar") -> pd.DataFrame:
     """Menambahkan kolom `Minggu_Ke` dan `_minggu_sort` berdasarkan tanggal."""
@@ -562,17 +566,6 @@ def build_daily_team_target_report(
         selisih_tim = int(realisasi_tim - target_tim)
         capaian_pct = round((realisasi_tim / target_tim) * 100, 1) if target_tim else 0.0
 
-        capai_spg = [
-            f"{r['Nama_SPG']} ({int(r['Realisasi_Bks'])}/{int(r['Target_Harian_SPG'])})"
-            for _, r in grp.sort_values("Realisasi_Bks", ascending=False).iterrows()
-            if r["Realisasi_Bks"] >= r["Target_Harian_SPG"]
-        ]
-        tidak_capai_spg = [
-            f"{r['Nama_SPG']} ({int(r['Realisasi_Bks'])}/{int(r['Target_Harian_SPG'])}, {r['Pencapaian_%']}%)"
-            for _, r in grp.sort_values("Realisasi_Bks", ascending=False).iterrows()
-            if r["Realisasi_Bks"] < r["Target_Harian_SPG"]
-        ]
-
         team_rows.append(
             {
                 "_minggu_sort": m_sort,
@@ -586,8 +579,6 @@ def build_daily_team_target_report(
                 "Selisih_Tim": selisih_tim,
                 "Capaian_Tim_%": capaian_pct,
                 "Status_Tim": "✅ Capai Target" if realisasi_tim >= target_tim else "❌ Tidak Capai",
-                "SPG_Capai_Target": ", ".join(capai_spg) if capai_spg else "-",
-                "SPG_Tidak_Capai_Target": ", ".join(tidak_capai_spg) if tidak_capai_spg else "-",
             }
         )
 
@@ -603,6 +594,132 @@ def build_daily_team_target_report(
     ).reset_index(drop=True)
 
     return rekap_tim, detail_spg
+
+
+def build_daily_team_billing_df(harian_df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Membangun DataFrame tagihan harian per team:
+    - Kolom dasar sama seperti tabel Rekap Pencapaian Target Harian per Team
+    - Fee_SPG = Jumlah_SPG * 350.000
+    - Fee_Supervisi = ceil(Jumlah_SPG / 2) * 200.000 (1 supervisi membawahi 2 SPG)
+    - Management_Fee = 15% (capai target) atau 10% (tidak capai target) dari (Fee_SPG + Fee_Supervisi)
+    - Total_Tagihan_Harian = Fee_SPG + Fee_Supervisi + Management_Fee
+    - Baris terakhir = GRAND TOTAL TAGIHAN
+    """
+    base_cols = [
+        "Minggu_Ke",
+        "Tanggal",
+        "Nama_Team",
+        "Jumlah_SPG",
+        "Target_SPG",
+        "Realisasi_Tim",
+        "Target_Tim",
+        "Capaian_Tim_%",
+        "Status_Tim",
+    ]
+    available_cols = [c for c in base_cols if c in harian_df.columns]
+    df_bill = harian_df[available_cols].copy()
+
+    jml_spg_series = pd.to_numeric(df_bill["Jumlah_SPG"], errors="coerce").fillna(0).astype(int)
+    df_bill["Fee_SPG"] = jml_spg_series * FEE_SPG_PER_ORANG
+
+    # 1 supervisi membawahi 2 SPG -> ceil(Jumlah_SPG / 2) * 200.000
+    jml_spv_series = jml_spg_series.map(lambda n: math.ceil(n / 2) if n > 0 else 0)
+    df_bill["Fee_Supervisi"] = jml_spv_series * FEE_SUPERVISI_PER_UNIT
+
+    is_capai = (
+        pd.to_numeric(df_bill["Realisasi_Tim"], errors="coerce").fillna(0)
+        >= pd.to_numeric(df_bill["Target_Tim"], errors="coerce").fillna(0)
+    )
+    mgmt_rate = is_capai.map(lambda ok: 0.15 if ok else 0.10)
+    df_bill["Management_Fee"] = (
+        (df_bill["Fee_SPG"] + df_bill["Fee_Supervisi"]) * mgmt_rate
+    ).round(0).astype(int)
+    df_bill["Total_Tagihan_Harian"] = (
+        df_bill["Fee_SPG"] + df_bill["Fee_Supervisi"] + df_bill["Management_Fee"]
+    ).astype(int)
+
+    grand_row = {col: "" for col in df_bill.columns}
+    grand_row["Minggu_Ke"] = "GRAND TOTAL TAGIHAN"
+    if "Jumlah_SPG" in grand_row:
+        grand_row["Jumlah_SPG"] = int(df_bill["Jumlah_SPG"].sum())
+    if "Realisasi_Tim" in grand_row:
+        grand_row["Realisasi_Tim"] = int(df_bill["Realisasi_Tim"].sum())
+    if "Target_Tim" in grand_row:
+        grand_row["Target_Tim"] = int(df_bill["Target_Tim"].sum())
+    grand_row["Fee_SPG"] = int(df_bill["Fee_SPG"].sum())
+    grand_row["Fee_Supervisi"] = int(df_bill["Fee_Supervisi"].sum())
+    grand_row["Management_Fee"] = int(df_bill["Management_Fee"].sum())
+    grand_row["Total_Tagihan_Harian"] = int(df_bill["Total_Tagihan_Harian"].sum())
+
+    return pd.concat([df_bill, pd.DataFrame([grand_row])], ignore_index=True)
+
+
+def _build_billing_excel_bytes(harian_filt: pd.DataFrame) -> bytes:
+    """Membangun file Excel tagihan harian per team lengkap dengan Grand Total."""
+    df_out = build_daily_team_billing_df(harian_filt)
+
+    buffer = BytesIO()
+    with pd.ExcelWriter(buffer, engine="xlsxwriter") as writer:
+        sheet_name = "Tagihan_Harian_Team"
+        df_out.to_excel(writer, sheet_name=sheet_name, index=False)
+
+        wb = writer.book
+        ws = writer.sheets[sheet_name]
+
+        fmt_header = wb.add_format({
+            "bold": True,
+            "bg_color": "#1F2937",
+            "font_color": "#FFFFFF",
+            "border": 1,
+            "align": "center",
+            "valign": "vcenter",
+        })
+        fmt_currency = wb.add_format({"num_format": "#,##0", "border": 1})
+        fmt_text = wb.add_format({"border": 1})
+        fmt_total_lbl = wb.add_format({
+            "bold": True,
+            "bg_color": "#FEF3C7",
+            "border": 1,
+        })
+        fmt_total_num = wb.add_format({
+            "bold": True,
+            "bg_color": "#FEF3C7",
+            "num_format": "#,##0",
+            "border": 1,
+        })
+
+        for col_idx, col_name in enumerate(df_out.columns):
+            ws.write(0, col_idx, col_name, fmt_header)
+
+        currency_cols = {"Fee_SPG", "Fee_Supervisi", "Management_Fee", "Total_Tagihan_Harian"}
+        int_cols = {"Jumlah_SPG", "Target_SPG", "Realisasi_Tim", "Target_Tim"}
+
+        for r_idx in range(len(df_out)):
+            is_grand = r_idx == len(df_out) - 1
+            for c_idx, col_name in enumerate(df_out.columns):
+                val = df_out.iloc[r_idx, c_idx]
+                if is_grand:
+                    if col_name in currency_cols or col_name in int_cols:
+                        ws.write(r_idx + 1, c_idx, val if val != "" else "", fmt_total_num)
+                    else:
+                        ws.write(r_idx + 1, c_idx, val, fmt_total_lbl)
+                else:
+                    if col_name in currency_cols or col_name in int_cols:
+                        ws.write(r_idx + 1, c_idx, val, fmt_currency)
+                    else:
+                        ws.write(r_idx + 1, c_idx, str(val) if pd.notna(val) else "", fmt_text)
+
+        for c_idx, col_name in enumerate(df_out.columns):
+            max_len = max(
+                len(str(col_name)),
+                df_out[col_name].astype(str).map(len).max() if not df_out.empty else 0,
+            )
+            ws.set_column(c_idx, c_idx, min(max(max_len + 4, 13), 36))
+
+        ws.freeze_panes(1, 0)
+
+    return buffer.getvalue()
 
 
 def render_daily_team_target_report(
@@ -671,7 +788,7 @@ def render_daily_team_target_report(
     if selected_team != "Semua Team":
         harian_filt = harian_filt[harian_filt["Nama_Team"] == selected_team]
 
-    harian_filt = harian_filt.drop(columns=["_minggu_sort"], errors="ignore").reset_index(drop=True)
+    harian_filt = harian_filt.drop(columns=["_minggu_sort", "Selisih_Tim"], errors="ignore").reset_index(drop=True)
 
     if harian_filt.empty:
         st.info("Tidak ada data yang cocok dengan filter yang dipilih.")
@@ -696,6 +813,27 @@ def render_daily_team_target_report(
         "Tabel Pencapaian Target Harian per Team",
         use_container_width=True,
         hide_index=True,
+    )
+
+    billing_bytes = _build_billing_excel_bytes(harian_filt)
+    safe_team_tag = (
+        "semua_team"
+        if selected_team == "Semua Team"
+        else "".join(ch if ch.isalnum() else "_" for ch in str(selected_team).lower()).strip("_")
+    )
+    safe_week_tag = (
+        "semua_minggu"
+        if selected_week == "Semua Minggu"
+        else "".join(ch if ch.isalnum() else "_" for ch in str(selected_week).lower()).strip("_")
+    )
+
+    st.download_button(
+        label="⬇️ Download Excel Tagihan Harian per Team (.xlsx)",
+        data=billing_bytes,
+        file_name=f"tagihan_harian_{safe_team_tag}_{safe_week_tag}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+        key="eval_adv_btn_download_tagihan_harian_team",
     )
 
 
@@ -1077,7 +1215,7 @@ def _build_excel_bytes(
     end_date_str: str,
     week_mode: str = "calendar",
 ) -> bytes:
-    """Build Excel multi-sheet dari data termasuk Target_Harian_Team."""
+    """Build Excel multi-sheet dari data termasuk Target_Harian_Team & Tagihan_Harian_Team."""
     from reportspg import load_database
 
     df_raw = load_database()
@@ -1097,9 +1235,11 @@ def _build_excel_bytes(
         df_sales, start_date=start, end_date=end, week_mode=week_mode
     )
     if not rekap_harian_team.empty:
-        sheets["Target_Harian_Team"] = rekap_harian_team.drop(
-            columns=["_minggu_sort"], errors="ignore"
+        rekap_clean = rekap_harian_team.drop(
+            columns=["_minggu_sort", "Selisih_Tim"], errors="ignore"
         )
+        sheets["Target_Harian_Team"] = rekap_clean
+        sheets["Tagihan_Harian_Team"] = build_daily_team_billing_df(rekap_clean)
 
     df_prod = build_productivity_report(df_sales)
     if not df_prod.empty:
@@ -1140,7 +1280,7 @@ def render_export_excel(df_sales: pd.DataFrame, start_date, end_date) -> None:
     st.markdown("### 📥 Export Excel Multi-Sheet")
     st.caption(
         "Unduh seluruh laporan evaluasi dalam satu file Excel dengan beberapa sheet: "
-        "Raw, Target_Harian_Team, Productivity, Target, Trend, Brand, BUMO, dan Cross-tab demografi."
+        "Raw, Target_Harian_Team, Tagihan_Harian_Team, Productivity, Target, Trend, Brand, BUMO, dan Cross-tab demografi."
     )
 
     if df_sales is None or df_sales.empty:
