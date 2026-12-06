@@ -1,23 +1,120 @@
-# Source: pages/admin/evaluation_advanced.py
 """
-Menu Evaluasi Lanjutan — Productivity, Target per SPG, Heatmap, Tren,
-Cross-tab Demografi, Brand Performance, Export Excel.
+Menu Evaluasi Lanjutan — Productivity, Target per SPG, Target Harian per Team,
+Heatmap, Tren, Cross-tab Demografi, Brand Performance, Export Excel.
 """
 
 from datetime import datetime, timedelta
 from io import BytesIO
+import json
+import os
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
-import json
-from pathlib import Path
 
 WIB_OFFSET = timedelta(hours=7)
 MAX_MAP_POINTS = 2000
 
+EMBEDDED_MASTER_TARGET_BRAND: dict = {
+  "D.Super 12": {
+    "target_spg": 40,
+    "target_team": 80,
+    "group": "D_Super"
+  },
+  "D.Super Kretek 12": {
+    "target_spg": 40,
+    "target_team": 80,
+    "group": "D_Super"
+  },
+  "MLD Fresh Cola 16": {
+    "target_spg": 40,
+    "target_team": 80,
+    "group": "D_Super"
+  },
+  "D.76 Apel Royal 12": {
+    "target_spg": 50,
+    "target_team": 100,
+    "group": "D_76_Apel"
+  },
+  "D.76 Apel 12": {
+    "target_spg": 50,
+    "target_team": 100,
+    "group": "D_76_Apel"
+  },
+  "Djarum 76 Aksara 12": {
+    "target_spg": 50,
+    "target_team": 100
+  },
+  "Black Matcha K12": {
+    "target_spg": 40,
+    "target_team": 80,
+    "group": "Black_Matcha"
+  },
+  "Black Matcha Siro 16": {
+    "target_spg": 40,
+    "target_team": 80,
+    "group": "Black_Matcha"
+  },
+  "Black Matcha Kuro 16": {
+    "target_spg": 40,
+    "target_team": 80,
+    "group": "Black_Matcha"
+  },
+  "Forte Fuji Apple 20": {
+    "target_spg": 30,
+    "target_team": 60,
+    "group": "Forte"
+  },
+  "Forte Hokkaido Melon 20": {
+    "target_spg": 30,
+    "target_team": 60,
+    "group": "Forte"
+  },
+  "LA Lights 16": {
+    "target_spg": 40,
+    "target_team": 80,
+    "group": "LA_Family"
+  },
+  "LA Ice 16": {
+    "target_spg": 40,
+    "target_team": 80,
+    "group": "LA_Family"
+  },
+  "LA Ice Purple Boost 16": {
+    "target_spg": 40,
+    "target_team": 80,
+    "group": "LA_Family"
+  },
+  "LA Ice Mangoboost 16": {
+    "target_spg": 40,
+    "target_team": 80,
+    "group": "LA_Family"
+  },
+  "LA Bold 16": {
+    "target_spg": 40,
+    "target_team": 80,
+    "group": "Bold_Family"
+  },
+  "LA Bold 20": {
+    "target_spg": 40,
+    "target_team": 80,
+    "group": "Bold_Family"
+  },
+  "LA Bold 16 - Venue Shamrock": {
+    "target_spg": 25,
+    "target_team": 50,
+    "group": "Venue_Shamrock"
+  },
+  "LA Bold 20 - Venue Shamrock": {
+    "target_spg": 25,
+    "target_team": 50,
+    "group": "Venue_Shamrock"
+  }
+}
+
 
 # ---------------------------------------------------------------------------
-# Helper umum
+# Helper umum & Master Target JSON
 # ---------------------------------------------------------------------------
 def _normalize_name(value) -> str:
     return " ".join(str(value or "").strip().casefold().split())
@@ -77,8 +174,9 @@ def _try_import_reportspg():
     except Exception:
         return {}
 
+
 def _load_master_target_brand() -> dict:
-    """Membaca isi master_target_brand.json jika tersedia."""
+    """Membaca master_target_brand.json jika ada, dengan fallback ke data master bawaan."""
     candidate_paths = [
         Path("master_target_brand.json"),
         Path("data/master_target_brand.json"),
@@ -91,111 +189,104 @@ def _load_master_target_brand() -> dict:
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                if isinstance(data, dict):
+                if isinstance(data, dict) and data:
                     return data
             except Exception:
                 pass
-    return {}
+    return dict(EMBEDDED_MASTER_TARGET_BRAND)
 
 
-def _extract_spg_target_from_json(master_data: dict, key_name: str) -> int | None:
-    """Mencari nilai target SPG berdasarkan nama brand atau tim di master_target_brand.json."""
-    if not master_data or not key_name:
+def _get_brand_target_entry(master_data: dict, name_or_brand: str) -> dict | None:
+    """Mencari entri dict brand/group/tim di master_target_brand."""
+    if not master_data or not name_or_brand:
         return None
 
-    target_key_norm = str(key_name).strip().lower()
-    candidate_fields = ("target_spg", "target_harian_spg", "target_per_spg", "daily_target_spg", "target")
+    target_norm = " ".join(str(name_or_brand).strip().lower().split())
+    target_alnum = "".join(ch for ch in target_norm if ch.isalnum())
 
-    def _parse_int(val) -> int | None:
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
-            return int(val)
-        if isinstance(val, dict):
-            for field in candidate_fields:
-                if field in val and val[field] is not None:
-                    parsed = _parse_int(val[field])
-                    if parsed is not None:
-                        return parsed
-        return None
-
-    # Pencocokan langsung (case-insensitive)
+    # 1. Cocok langsung nama brand
     for k, v in master_data.items():
-        if str(k).strip().lower() == target_key_norm:
-            parsed = _parse_int(v)
-            if parsed is not None:
-                return parsed
+        if not isinstance(v, dict):
+            continue
+        k_norm = " ".join(str(k).strip().lower().split())
+        if k_norm == target_norm:
+            return v
 
-    # Pencocokan substring jika nama tim/brand mengandung kata kunci di JSON
+    # 2. Cocok nama group (misal D_Super, D_76_Apel, Black_Matcha, Forte, LA_Family, Bold_Family, Venue_Shamrock)
     for k, v in master_data.items():
-        k_norm = str(k).strip().lower()
-        if k_norm and (k_norm in target_key_norm or target_key_norm in k_norm):
-            parsed = _parse_int(v)
-            if parsed is not None:
-                return parsed
+        if not isinstance(v, dict):
+            continue
+        grp_raw = str(v.get("group") or "").strip().lower()
+        grp_alnum = "".join(ch for ch in grp_raw if ch.isalnum())
+        if grp_alnum and (grp_alnum == target_alnum or grp_alnum in target_alnum):
+            return v
+
+    # 3. Cocok alfanumerik / substring nama brand
+    for k, v in master_data.items():
+        if not isinstance(v, dict):
+            continue
+        k_norm = " ".join(str(k).strip().lower().split())
+        k_alnum = "".join(ch for ch in k_norm if ch.isalnum())
+        if (k_norm and (k_norm in target_norm or target_norm in k_norm)) or (
+            k_alnum and (k_alnum in target_alnum or target_alnum in k_alnum)
+        ):
+            return v
 
     return None
 
-def _resolve_spg_target_for_team(
+
+def _resolve_targets_for_team(
     team_name: str,
     team_rows: pd.DataFrame | None = None,
-    fallback_spg_target: int = 40,
-) -> int:
-    """Menentukan target harian per SPG dari master_target_brand.json."""
+    jumlah_spg: int | None = None,
+    fallback_spg: int = 40,
+) -> tuple[int, int]:
+    """
+    Mengembalikan (target_spg, target_team) untuk sebuah tim berdasarkan master_target_brand.json.
+    """
     master_data = _load_master_target_brand()
-
-    # 1. Cek target per brand dari master_target_brand.json
-    if master_data and team_rows is not None and not team_rows.empty and "Brand_Rokok" in team_rows.columns:
-        brands = (
-            team_rows["Brand_Rokok"]
-            .dropna()
-            .astype(str)
-            .map(lambda b: b.strip())
-        )
-        brand_targets = []
-        for b in dict.fromkeys(brands):
-            if not b or b == "-":
-                continue
-            val = _extract_spg_target_from_json(master_data, b)
-            if val is not None:
-                brand_targets.append(val)
-        if brand_targets:
-            return int(round(sum(brand_targets) / len(brand_targets)))
-
-    # 2. Cek kecocokan nama tim di master_target_brand.json
-    if master_data and team_name:
-        team_val = _extract_spg_target_from_json(master_data, team_name)
-        if team_val is not None:
-            return int(team_val)
-
-    # 3. Fallback ke aturan nama tim bawaan
-    t_lower = str(team_name or "").strip().lower()
-    for key_word, tgt in TEAM_SPG_TARGET_RULES.items():
-        if key_word in t_lower:
-            return int(tgt)
-
-    # 4. Fallback ke reportspg bila tersedia
     helpers = _try_import_reportspg()
-    get_target = helpers.get("get_target_for_brand")
     clean_brand = helpers.get("clean_brand_target_name")
-    if (
-        callable(get_target)
-        and callable(clean_brand)
-        and team_rows is not None
-        and not team_rows.empty
-        and "Brand_Rokok" in team_rows.columns
-    ):
-        brands = (
-            team_rows["Brand_Rokok"]
-            .dropna()
-            .astype(str)
-            .map(lambda b: str(clean_brand(b)).strip())
-        )
-        brands = [b for b in brands if b and b != "-"]
-        if brands:
-            targets = [int(get_target(b, "target_spg", fallback_spg_target)) for b in dict.fromkeys(brands)]
-            if targets:
-                return int(round(sum(targets) / len(targets)))
 
-    return int(fallback_spg_target)
+    spg_targets: list[int] = []
+    team_targets: list[int] = []
+
+    if master_data and team_rows is not None and not team_rows.empty and "Brand_Rokok" in team_rows.columns:
+        brands = [
+            str(b).strip()
+            for b in team_rows["Brand_Rokok"].dropna().astype(str).unique()
+            if str(b).strip() and str(b).strip() != "-"
+        ]
+        for b in brands:
+            entry = _get_brand_target_entry(master_data, b)
+            if entry is None and callable(clean_brand):
+                cleaned = str(clean_brand(b)).strip()
+                if cleaned and cleaned != "-":
+                    entry = _get_brand_target_entry(master_data, cleaned)
+            if entry is not None:
+                if entry.get("target_spg") is not None:
+                    spg_targets.append(int(entry["target_spg"]))
+                if entry.get("target_team") is not None:
+                    team_targets.append(int(entry["target_team"]))
+
+    if not spg_targets and not team_targets and master_data and team_name:
+        entry = _get_brand_target_entry(master_data, team_name)
+        if entry is not None:
+            if entry.get("target_spg") is not None:
+                spg_targets.append(int(entry["target_spg"]))
+            if entry.get("target_team") is not None:
+                team_targets.append(int(entry["target_team"]))
+
+    resolved_spg = int(round(sum(spg_targets) / len(spg_targets))) if spg_targets else int(fallback_spg)
+    if team_targets:
+        resolved_team = int(round(sum(team_targets) / len(team_targets)))
+    elif jumlah_spg is not None and jumlah_spg > 0:
+        resolved_team = int(jumlah_spg * resolved_spg)
+    else:
+        resolved_team = int(resolved_spg * 2)
+
+    return resolved_spg, resolved_team
+
 
 # ---------------------------------------------------------------------------
 # POIN 3 — PRODUCTIVITY / EFFICIENCY REPORT
@@ -228,7 +319,6 @@ def build_productivity_report(df_sales: pd.DataFrame) -> pd.DataFrame:
         grouped["Total_Bungkus"] / grouped["Hari_Aktif"].replace(0, pd.NA)
     ).round(2)
 
-    # Efisiensi: bungkus per hari kerja (bukan total)
     grouped["Skor_Efisiensi"] = (
         grouped["Rata2_Bungkus_per_Hari"].fillna(0)
         * grouped["Rata2_Bungkus_per_Konsumen"].fillna(1)
@@ -249,7 +339,6 @@ def render_productivity_report(df_sales: pd.DataFrame) -> None:
         st.info("Tidak ada data untuk menghitung produktivitas.")
         return
 
-    # KPI ringkas
     total_bks = int(df_prod["Total_Bungkus"].sum())
     total_spg = len(df_prod)
     rata_bks_spg = round(total_bks / total_spg, 1) if total_spg else 0
@@ -258,7 +347,6 @@ def render_productivity_report(df_sales: pd.DataFrame) -> None:
     c2.metric("SPG Aktif", total_spg)
     c3.metric("Rata2 Bungkus/SPG", rata_bks_spg)
 
-    # Top 5 & bottom 5
     st.markdown("#### 🏆 Top 5 SPG Paling Efisien")
     _render_toggle_table(
         df_prod.head(5)[[
@@ -291,19 +379,25 @@ def render_productivity_report(df_sales: pd.DataFrame) -> None:
 # POIN 4 — TARGET VS REALISASI PER SPG
 # ---------------------------------------------------------------------------
 def build_target_per_spg(df_sales: pd.DataFrame, start_date, end_date) -> pd.DataFrame:
-    """Target vs realisasi per SPG per brand (termasuk grup gabungan)."""
+    """Target vs realisasi per SPG per brand berdasarkan master_target_brand.json."""
     if df_sales is None or df_sales.empty:
         return pd.DataFrame()
 
+    master_data = _load_master_target_brand()
     helpers = _try_import_reportspg()
-    get_target = helpers.get("get_target_for_brand")
     clean_brand = helpers.get("clean_brand_target_name")
 
-    if not get_target or not clean_brand:
-        return pd.DataFrame()
-
     work = df_sales.copy()
-    work["Brand_Target"] = work["Brand_Rokok"].apply(clean_brand)
+    if callable(clean_brand):
+        work["Brand_Target"] = work["Brand_Rokok"].apply(clean_brand)
+    else:
+        work["Brand_Target"] = work["Brand_Rokok"].astype(str)
+
+    def _lookup_spg_target(b_val: str) -> int:
+        entry = _get_brand_target_entry(master_data, str(b_val))
+        if entry and entry.get("target_spg") is not None:
+            return int(entry["target_spg"])
+        return 40
 
     grouped = (
         work.groupby(["Nama_SPG", "Promotor", "Brand_Target"], dropna=False)
@@ -313,10 +407,7 @@ def build_target_per_spg(df_sales: pd.DataFrame, start_date, end_date) -> pd.Dat
         )
         .reset_index()
     )
-    # Target harian × jumlah hari aktif = target periode
-    grouped["Target_Harian"] = grouped["Brand_Target"].apply(
-        lambda b: int(get_target(b, "target_spg", 25))
-    )
+    grouped["Target_Harian"] = grouped["Brand_Target"].apply(_lookup_spg_target)
     grouped["Target_Periode"] = grouped["Target_Harian"] * grouped["Hari_Aktif"]
     grouped["Pencapaian_%"] = (
         grouped["Realisasi_Bungkus"]
@@ -337,7 +428,7 @@ def render_target_per_spg(df_sales, start_date, end_date) -> None:
     st.markdown("### 🎯 Target vs Realisasi per SPG")
     st.caption(
         "Breakdown target per individu SPG, bukan hanya tim. Memakai aturan target "
-        "dari `master_target_brand.json` (termasuk grup gabungan)."
+        "dari `master_target_brand.json`."
     )
 
     df_target = build_target_per_spg(df_sales, start_date, end_date)
@@ -370,8 +461,9 @@ def render_target_per_spg(df_sales, start_date, end_date) -> None:
             use_container_width=True, hide_index=True,
         )
 
+
 # ---------------------------------------------------------------------------
-# POIN 5 — TARGET TEAM MINGGUAN (REKAP MINGGUAN & HARIAN PER TEAM)
+# POIN 5 — TARGET HARIAN PER TEAM
 # ---------------------------------------------------------------------------
 def _add_week_columns(df: pd.DataFrame, date_col: str = "Tanggal_Date", mode: str = "calendar") -> pd.DataFrame:
     """Menambahkan kolom `Minggu_Ke` dan `_minggu_sort` berdasarkan tanggal."""
@@ -397,36 +489,6 @@ def _add_week_columns(df: pd.DataFrame, date_col: str = "Tanggal_Date", mode: st
     return work.drop(columns=["_dt_tmp"], errors="ignore")
 
 
-def _get_daily_target_map(work: pd.DataFrame, start_date=None, end_date=None) -> dict[str, int]:
-    """Menghasilkan peta target harian per SPG berdasarkan tim/promotor."""
-    helpers = _try_import_reportspg()
-    get_target = helpers.get("get_target_for_brand")
-    clean_brand = helpers.get("clean_brand_target_name")
-
-    default_target_spg = 40
-    if callable(get_target) and callable(clean_brand) and "Brand_Rokok" in work.columns:
-        brands = (
-            work["Brand_Rokok"]
-            .dropna()
-            .astype(str)
-            .map(lambda b: str(clean_brand(b)).strip())
-        )
-        brands = [b for b in brands if b and b != "-"]
-        if brands:
-            brand_targets = [int(get_target(b, "target_spg", 40)) for b in dict.fromkeys(brands)]
-            if brand_targets:
-                default_target_spg = int(round(sum(brand_targets) / len(brand_targets)))
-
-    teams = (
-        work["Promotor"].dropna().astype(str).unique().tolist()
-        if "Promotor" in work.columns
-        else []
-    )
-    return {str(team): int(default_target_spg) for team in teams}
-    
-
-
-
 def build_daily_team_target_report(
     df_sales: pd.DataFrame,
     start_date=None,
@@ -434,12 +496,7 @@ def build_daily_team_target_report(
     week_mode: str = "calendar",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
-    Kembalikan (rekap_tim_harian, detail_spg_harian) dengan informasi:
-    - Minggu_Ke
-    - Tanggal
-    - Nama_Team
-    - Realisasi_Tim vs Target_Tim & Capaian_Tim_%
-    - SPG_Capai_Target & SPG_Tidak_Capai_Target
+    Kembalikan (rekap_tim_harian, detail_spg_harian) berdasarkan master_target_brand.json.
     """
     if df_sales is None or df_sales.empty:
         return pd.DataFrame(), pd.DataFrame()
@@ -449,7 +506,6 @@ def build_daily_team_target_report(
         return pd.DataFrame(), pd.DataFrame()
 
     work = _add_week_columns(work, date_col="Tanggal_Date", mode=week_mode)
-    target_map = _get_daily_target_map(work, start_date, end_date)
 
     daily_spg = (
         work.groupby(
@@ -462,8 +518,27 @@ def build_daily_team_target_report(
         )
         .reset_index()
     )
-    daily_spg["Target_Harian_SPG"] = daily_spg["Promotor"].map(
-        lambda p: int(target_map.get(str(p), 40))
+
+    team_target_lookup: dict[tuple, tuple[int, int]] = {}
+    for (m_ke, m_sort, tgl, prom), grp in daily_spg.groupby(
+        ["Minggu_Ke", "_minggu_sort", "Tanggal_Date", "Promotor"],
+        dropna=False,
+    ):
+        team_rows_sub = work[
+            (work["Minggu_Ke"] == m_ke)
+            & (work["Tanggal_Date"] == tgl)
+            & (work["Promotor"] == prom)
+        ]
+        spg_t, team_t = _resolve_targets_for_team(
+            team_name=str(prom),
+            team_rows=team_rows_sub,
+            jumlah_spg=len(grp),
+        )
+        team_target_lookup[(m_ke, tgl, prom)] = (spg_t, team_t)
+
+    daily_spg["Target_Harian_SPG"] = daily_spg.apply(
+        lambda r: team_target_lookup.get((r["Minggu_Ke"], r["Tanggal_Date"], r["Promotor"]), (40, 80))[0],
+        axis=1,
     )
     daily_spg["Selisih_Bks"] = daily_spg["Realisasi_Bks"] - daily_spg["Target_Harian_SPG"]
     daily_spg["Pencapaian_%"] = (
@@ -482,8 +557,7 @@ def build_daily_team_target_report(
         dropna=False,
     ):
         jml_spg = len(grp)
-        target_unit = int(grp["Target_Harian_SPG"].iloc[0])
-        target_tim = int(jml_spg * target_unit)
+        target_spg_unit, target_tim = team_target_lookup.get((m_ke, tgl, prom), (40, jml_spg * 40))
         realisasi_tim = int(grp["Realisasi_Bks"].sum())
         selisih_tim = int(realisasi_tim - target_tim)
         capaian_pct = round((realisasi_tim / target_tim) * 100, 1) if target_tim else 0.0
@@ -506,8 +580,9 @@ def build_daily_team_target_report(
                 "Tanggal": tgl,
                 "Nama_Team": prom,
                 "Jumlah_SPG": jml_spg,
+                "Target_SPG": int(target_spg_unit),
                 "Realisasi_Tim": realisasi_tim,
-                "Target_Tim": target_tim,
+                "Target_Tim": int(target_tim),
                 "Selisih_Tim": selisih_tim,
                 "Capaian_Tim_%": capaian_pct,
                 "Status_Tim": "✅ Capai Target" if realisasi_tim >= target_tim else "❌ Tidak Capai",
@@ -529,6 +604,7 @@ def build_daily_team_target_report(
 
     return rekap_tim, detail_spg
 
+
 def render_daily_team_target_report(
     df_sales: pd.DataFrame,
     start_date=None,
@@ -536,8 +612,8 @@ def render_daily_team_target_report(
 ) -> None:
     st.markdown("### 📅 Laporan Harian per Team — Pencapaian Target")
     st.caption(
-        "Menampilkan pencapaian target harian per team (siapa yang **Capai Target** dan "
-        "**Tidak Capai Target**), lengkap dengan rincian SPG dan filter **Minggu Ke-** serta **Nama Team**."
+        "Menampilkan pencapaian target harian per team sesuai `master_target_brand.json` "
+        "dengan filter dropdown **Minggu Ke-** dan **Nama Team**."
     )
 
     if df_sales is None or df_sales.empty:
@@ -555,58 +631,51 @@ def render_daily_team_target_report(
     )
     week_mode = "block7" if "7 Hari" in mode_label else "calendar"
 
-    rekap_harian, detail_spg_harian = build_daily_team_target_report(
+    rekap_harian, _ = build_daily_team_target_report(
         df_sales, start_date=start_date, end_date=end_date, week_mode=week_mode
     )
     if rekap_harian.empty:
         st.info("Data tanggal/tim/SPG tidak lengkap untuk laporan harian per team.")
         return
 
-    minggu_opts = (
+    minggu_list = (
         rekap_harian[["Minggu_Ke", "_minggu_sort"]]
         .drop_duplicates()
         .sort_values("_minggu_sort")["Minggu_Ke"]
         .tolist()
     )
-    team_opts = sorted(rekap_harian["Nama_Team"].astype(str).unique().tolist())
+    team_list = sorted(rekap_harian["Nama_Team"].astype(str).unique().tolist())
+
+    minggu_opts = ["Semua Minggu"] + minggu_list
+    team_opts = ["Semua Team"] + team_list
 
     f1, f2 = st.columns(2)
     with f1:
-        selected_weeks = st.multiselect(
+        selected_week = st.selectbox(
             "Filter Minggu Ke-",
             options=minggu_opts,
-            default=minggu_opts,
+            index=0,
             key="eval_adv_daily_team_filter_minggu",
         )
     with f2:
-        selected_teams = st.multiselect(
+        selected_team = st.selectbox(
             "Filter Nama Team",
             options=team_opts,
-            default=team_opts,
+            index=0,
             key="eval_adv_daily_team_filter_team",
         )
 
-    if not selected_weeks or not selected_teams:
-        st.warning("Pilih minimal satu **Minggu Ke-** dan satu **Nama Team**.")
+    harian_filt = rekap_harian.copy()
+    if selected_week != "Semua Minggu":
+        harian_filt = harian_filt[harian_filt["Minggu_Ke"] == selected_week]
+    if selected_team != "Semua Team":
+        harian_filt = harian_filt[harian_filt["Nama_Team"] == selected_team]
+
+    harian_filt = harian_filt.drop(columns=["_minggu_sort"], errors="ignore").reset_index(drop=True)
+
+    if harian_filt.empty:
+        st.info("Tidak ada data yang cocok dengan filter yang dipilih.")
         return
-
-    harian_filt = (
-        rekap_harian[
-            rekap_harian["Minggu_Ke"].isin(selected_weeks)
-            & rekap_harian["Nama_Team"].isin(selected_teams)
-        ]
-        .drop(columns=["_minggu_sort"], errors="ignore")
-        .reset_index(drop=True)
-    )
-
-    spg_filt = (
-        detail_spg_harian[
-            detail_spg_harian["Minggu_Ke"].isin(selected_weeks)
-            & detail_spg_harian["Promotor"].isin(selected_teams)
-        ]
-        .drop(columns=["_minggu_sort"], errors="ignore")
-        .reset_index(drop=True)
-    )
 
     n_capai = int((harian_filt["Realisasi_Tim"] >= harian_filt["Target_Tim"]).sum())
     n_tidak_capai = len(harian_filt) - n_capai
@@ -629,213 +698,6 @@ def render_daily_team_target_report(
         hide_index=True,
     )
 
-    c_ok, c_no = st.columns(2)
-    with c_ok:
-        st.markdown("#### ✅ Hari-Team Capai Target")
-        df_capai = harian_filt[harian_filt["Realisasi_Tim"] >= harian_filt["Target_Tim"]]
-        if df_capai.empty:
-            st.info("Belum ada hari-team yang mencapai target pada filter ini.")
-        else:
-            _render_toggle_table(
-                df_capai[[
-                    "Minggu_Ke", "Tanggal", "Nama_Team",
-                    "Realisasi_Tim", "Target_Tim", "Capaian_Tim_%", "SPG_Capai_Target",
-                ]],
-                "eval_adv_tbl_team_capai",
-                "Tabel Team Capai Target",
-                use_container_width=True,
-                hide_index=True,
-            )
-
-    with c_no:
-        st.markdown("#### ❌ Hari-Team Tidak Capai Target")
-        df_tidak = harian_filt[harian_filt["Realisasi_Tim"] < harian_filt["Target_Tim"]]
-        if df_tidak.empty:
-            st.success("✅ Semua hari-team pada filter ini mencapai target.")
-        else:
-            _render_toggle_table(
-                df_tidak[[
-                    "Minggu_Ke", "Tanggal", "Nama_Team",
-                    "Realisasi_Tim", "Target_Tim", "Selisih_Tim", "Capaian_Tim_%", "SPG_Tidak_Capai_Target",
-                ]],
-                "eval_adv_tbl_team_tidak_capai",
-                "Tabel Team Tidak Capai Target",
-                use_container_width=True,
-                hide_index=True,
-            )
-
-    if not spg_filt.empty:
-        st.markdown("#### 👩‍💼 Rincian Capaian Harian per SPG")
-        _render_toggle_table(
-            spg_filt,
-            "eval_adv_tbl_detail_spg_harian_team",
-            "Tabel Rincian SPG Harian",
-            use_container_width=True,
-            hide_index=True,
-        )
-
-def build_weekly_team_target_report(
-    rekap_harian: pd.DataFrame,
-    detail_spg_harian: pd.DataFrame,
-) -> pd.DataFrame:
-    """Agregasi pencapaian target per minggu per tim dari data harian tim & SPG."""
-    if rekap_harian is None or rekap_harian.empty:
-        return pd.DataFrame()
-
-    weekly_rows = []
-    for (m_ke, m_sort, prom), grp in rekap_harian.groupby(
-        ["Minggu_Ke", "_minggu_sort", "Nama_Team"],
-        dropna=False,
-    ):
-        hari_aktif = grp["Tanggal"].nunique()
-        realisasi_minggu = int(grp["Realisasi_Tim"].sum())
-        target_minggu = int(grp["Target_Tim"].sum())
-        selisih_minggu = int(realisasi_minggu - target_minggu)
-        capaian_pct = round((realisasi_minggu / target_minggu) * 100, 1) if target_minggu else 0.0
-
-        sub_spg = detail_spg_harian[
-            (detail_spg_harian["Minggu_Ke"] == m_ke)
-            & (detail_spg_harian["Promotor"] == prom)
-        ]
-
-        spg_capai_summary = []
-        spg_tidak_capai_summary = []
-        if not sub_spg.empty:
-            spg_grp = (
-                sub_spg.groupby("Nama_SPG", dropna=False)
-                .agg(
-                    Realisasi_SPG=("Realisasi_Bks", "sum"),
-                    Target_SPG=("Target_Harian_SPG", "sum"),
-                    Hari_SPG=("Tanggal_Date", "nunique"),
-                )
-                .reset_index()
-                .sort_values("Realisasi_SPG", ascending=False)
-            )
-            for _, sr in spg_grp.iterrows():
-                pct_spg = round((sr["Realisasi_SPG"] / sr["Target_SPG"]) * 100, 1) if sr["Target_SPG"] else 0.0
-                label_spg = f"{sr['Nama_SPG']} ({int(sr['Realisasi_SPG'])}/{int(sr['Target_SPG'])}, {pct_spg}%)"
-                if sr["Realisasi_SPG"] >= sr["Target_SPG"]:
-                    spg_capai_summary.append(label_spg)
-                else:
-                    spg_tidak_capai_summary.append(label_spg)
-
-        weekly_rows.append(
-            {
-                "_minggu_sort": m_sort,
-                "Minggu_Ke": m_ke,
-                "Nama_Team": prom,
-                "Hari_Aktif_Tim": int(hari_aktif),
-                "Realisasi_Mingguan": realisasi_minggu,
-                "Target_Mingguan": target_minggu,
-                "Selisih_Mingguan": selisih_minggu,
-                "Capaian_Mingguan_%": capaian_pct,
-                "Status_Mingguan": "✅ Capai Target" if realisasi_minggu >= target_minggu else "❌ Tidak Capai",
-                "SPG_Capai_Target": ", ".join(spg_capai_summary) if spg_capai_summary else "-",
-                "SPG_Tidak_Capai_Target": ", ".join(spg_tidak_capai_summary) if spg_tidak_capai_summary else "-",
-            }
-        )
-
-    out = pd.DataFrame(weekly_rows)
-    if not out.empty:
-        out = out.sort_values(["_minggu_sort", "Nama_Team"]).reset_index(drop=True)
-    return out
-
-
-def render_weekly_team_target_report(df_sales: pd.DataFrame, start_date=None, end_date=None) -> None:
-    st.markdown("### 📅 Target Team Mingguan")
-    st.caption(
-        "Rekap pencapaian target per minggu per tim beserta daftar SPG yang **Capai Target** "
-        "dan **Tidak Capai Target**, lengkap dengan filter **Minggu Ke-** dan **Nama Team**."
-    )
-
-    if df_sales is None or df_sales.empty:
-        st.info("Tidak ada data penjualan untuk menghitung target mingguan tim.")
-        return
-
-    mode_label = st.selectbox(
-        "Aturan Pengelompokan Minggu",
-        options=[
-            "Minggu Kalender (Senin–Minggu)",
-            "Blok 7 Hari Sejak Tanggal Awal",
-        ],
-        index=0,
-        key="eval_adv_week_mode",
-    )
-    week_mode = "block7" if "7 Hari" in mode_label else "calendar"
-
-    rekap_harian, detail_spg_harian = build_daily_team_target_report(
-        df_sales, start_date=start_date, end_date=end_date, week_mode=week_mode
-    )
-    weekly_all = build_weekly_team_target_report(rekap_harian, detail_spg_harian)
-    if weekly_all.empty:
-        st.info("Data tanggal/tim/SPG tidak lengkap untuk rekap target mingguan tim.")
-        return
-
-    minggu_opts = (
-        weekly_all[["Minggu_Ke", "_minggu_sort"]]
-        .drop_duplicates()
-        .sort_values("_minggu_sort")["Minggu_Ke"]
-        .tolist()
-    )
-    team_opts = sorted(weekly_all["Nama_Team"].astype(str).unique().tolist())
-
-    f1, f2 = st.columns(2)
-    with f1:
-        selected_weeks = st.multiselect(
-            "Filter Minggu Ke-",
-            options=minggu_opts,
-            default=minggu_opts,
-            key="eval_adv_filter_minggu",
-        )
-    with f2:
-        selected_teams = st.multiselect(
-            "Filter Nama Team",
-            options=team_opts,
-            default=team_opts,
-            key="eval_adv_filter_team",
-        )
-
-    if not selected_weeks or not selected_teams:
-        st.warning("Pilih minimal satu **Minggu Ke-** dan satu **Nama Team**.")
-        return
-
-    weekly_filt = weekly_all[
-        weekly_all["Minggu_Ke"].isin(selected_weeks)
-        & weekly_all["Nama_Team"].isin(selected_teams)
-    ].drop(columns=["_minggu_sort"], errors="ignore").reset_index(drop=True)
-
-    harian_filt = rekap_harian[
-        rekap_harian["Minggu_Ke"].isin(selected_weeks)
-        & rekap_harian["Nama_Team"].isin(selected_teams)
-    ].drop(columns=["_minggu_sort"], errors="ignore").reset_index(drop=True)
-
-    n_week_team_capai = int((weekly_filt["Realisasi_Mingguan"] >= weekly_filt["Target_Mingguan"]).sum())
-    total_real_wk = int(weekly_filt["Realisasi_Mingguan"].sum())
-    total_tgt_wk = int(weekly_filt["Target_Mingguan"].sum())
-    pct_tot_wk = round((total_real_wk / total_tgt_wk) * 100, 1) if total_tgt_wk else 0.0
-
-    k1, k2, k3 = st.columns(3)
-    k1.metric("Baris Minggu-Team", len(weekly_filt))
-    k2.metric("Minggu-Team Capai", f"{n_week_team_capai} / {len(weekly_filt)}")
-    k3.metric("Total Capaian Filter", f"{total_real_wk:,} / {total_tgt_wk:,} ({pct_tot_wk}%)")
-
-    st.markdown("#### 📊 Rekap Target Team Mingguan")
-    _render_toggle_table(
-        weekly_filt,
-        "eval_adv_tbl_target_mingguan_tim",
-        "Tabel Target Team Mingguan",
-        use_container_width=True,
-        hide_index=True,
-    )
-
-    st.markdown("#### 🗓️ Rincian Harian per Team dalam Minggu Terpilih")
-    _render_toggle_table(
-        harian_filt,
-        "eval_adv_tbl_target_harian_tim",
-        "Tabel Rincian Harian per Team",
-        use_container_width=True,
-        hide_index=True,
-    )
 
 # ---------------------------------------------------------------------------
 # POIN 6 — HEATMAP DENSITAS PENJUALAN
@@ -872,7 +734,6 @@ def render_heatmap(df_sales: pd.DataFrame) -> None:
     else:
         st.caption(f"Menampilkan seluruh {n_total:,} titik.")
 
-    # Agregasi per titik (agar warna = intensitas)
     df_agg = (
         work.groupby(["Latitude", "Longitude"], dropna=False)
         .agg(
@@ -943,7 +804,6 @@ def build_period_comparison(df_sales: pd.DataFrame) -> pd.DataFrame:
     if len(dates) < 2:
         return pd.DataFrame()
 
-    # Bagi dua rentang
     mid = dates[len(dates) // 2]
     first = df_sales[df_sales["Tanggal_Date"] < mid]
     second = df_sales[df_sales["Tanggal_Date"] >= mid]
@@ -983,7 +843,6 @@ def render_trend_comparison(df_sales: pd.DataFrame) -> None:
         st.info("Tidak ada data tren.")
         return
 
-    # Grafik garis
     st.markdown("#### 📊 Tren Harian per Tim")
     pivot = df_trend.pivot_table(
         index="Tanggal_Date", columns="Promotor",
@@ -991,12 +850,10 @@ def render_trend_comparison(df_sales: pd.DataFrame) -> None:
     )
     st.line_chart(pivot, use_container_width=True)
 
-    # Moving average (3 hari)
     st.markdown("#### 〰️ Moving Average 3 Hari (semua tim)")
     ma = df_trend.groupby("Tanggal_Date")["Total_Bungkus"].sum().rolling(3).mean()
     st.line_chart(ma, use_container_width=True)
 
-    # Perbandingan periode
     st.markdown("#### ⚖️ Perbandingan Periode Awal vs Akhir")
     df_cmp = build_period_comparison(df_sales)
     if df_cmp.empty:
@@ -1183,12 +1040,10 @@ def render_brand_performance(df_sales: pd.DataFrame) -> None:
         use_container_width=True, hide_index=True,
     )
 
-    # Bar chart market share
     st.markdown("#### 📊 Market Share Internal (%)")
     chart_data = df_brand.set_index("Brand_Rokok")["Market_Share_%"]
     st.bar_chart(chart_data, use_container_width=True)
 
-    # Dead stock
     st.markdown("#### 💀 Brand Tidak Pernah Terjual / Sangat Rendah")
     df_dead = df_brand[df_brand["Total_Bungkus"] <= 5]
     if df_dead.empty:
@@ -1200,7 +1055,6 @@ def render_brand_performance(df_sales: pd.DataFrame) -> None:
             use_container_width=True, hide_index=True,
         )
 
-    # BUMO analysis
     st.markdown("#### 🔄 Analisis Rokok Asal BUMO")
     df_bumo = build_bumo_analysis(df_sales)
     if df_bumo.empty:
@@ -1221,8 +1075,9 @@ def _build_excel_bytes(
     df_sales_signature: str,
     start_date_str: str,
     end_date_str: str,
+    week_mode: str = "calendar",
 ) -> bytes:
-    """Build Excel multi-sheet dari data. Cache by signature agar tidak rebuild tiap klik."""
+    """Build Excel multi-sheet dari data termasuk Target_Harian_Team."""
     from reportspg import load_database
 
     df_raw = load_database()
@@ -1233,32 +1088,39 @@ def _build_excel_bytes(
     if df_sales.empty:
         return b""
 
-    sheets = {}
-    # Sheet 1: Raw data
+    sheets: dict[str, pd.DataFrame] = {}
     sheets["Raw_Penjualan"] = df_sales.drop(
         columns=["Waktu_Dt", "Tanggal_Date"], errors="ignore",
     )
-    # Sheet 2: Productivity
+
+    rekap_harian_team, _ = build_daily_team_target_report(
+        df_sales, start_date=start, end_date=end, week_mode=week_mode
+    )
+    if not rekap_harian_team.empty:
+        sheets["Target_Harian_Team"] = rekap_harian_team.drop(
+            columns=["_minggu_sort"], errors="ignore"
+        )
+
     df_prod = build_productivity_report(df_sales)
     if not df_prod.empty:
         sheets["Productivity"] = df_prod
-    # Sheet 3: Target per SPG
+
     df_target = build_target_per_spg(df_sales, start, end)
     if not df_target.empty:
         sheets["Target_per_SPG"] = df_target
-    # Sheet 4: Trend
+
     df_trend = build_trend_daily(df_sales)
     if not df_trend.empty:
         sheets["Trend_Harian"] = df_trend
-    # Sheet 5: Brand performance
+
     df_brand = build_brand_performance(df_sales)
     if not df_brand.empty:
         sheets["Brand_Performance"] = df_brand
-    # Sheet 6: BUMO
+
     df_bumo = build_bumo_analysis(df_sales)
     if not df_bumo.empty:
         sheets["Analisis_BUMO"] = df_bumo
-    # Sheet 7-9: Cross-tab
+
     gb, ub, kb = build_demografi_crosstab(df_sales)
     if not gb.empty:
         sheets["Gender_x_Brand"] = gb.reset_index()
@@ -1278,25 +1140,29 @@ def render_export_excel(df_sales: pd.DataFrame, start_date, end_date) -> None:
     st.markdown("### 📥 Export Excel Multi-Sheet")
     st.caption(
         "Unduh seluruh laporan evaluasi dalam satu file Excel dengan beberapa sheet: "
-        "Raw, Productivity, Target, Trend, Brand, BUMO, dan Cross-tab demografi."
+        "Raw, Target_Harian_Team, Productivity, Target, Trend, Brand, BUMO, dan Cross-tab demografi."
     )
 
     if df_sales is None or df_sales.empty:
         st.info("Tidak ada data untuk diexport pada rentang tanggal ini.")
         return
 
-    # Signature untuk cache key (mtime + row count + range)
+    mode_label = st.session_state.get(
+        "eval_adv_daily_team_week_mode",
+        "Minggu Kalender (Senin–Minggu)",
+    )
+    week_mode = "block7" if "7 Hari" in str(mode_label) else "calendar"
+
     try:
         from reportspg import DB_FILE
-        import os
         mtime = os.stat(DB_FILE).st_mtime_ns if os.path.exists(DB_FILE) else 0
     except Exception:
         mtime = 0
-    signature = f"{mtime}_{len(df_sales)}_{start_date}_{end_date}"
+    signature = f"{mtime}_{len(df_sales)}_{start_date}_{end_date}_{week_mode}"
 
     if st.button("🛠️ Siapkan File Excel", key="btn_prepare_excel_adv"):
         with st.spinner("Membangun file Excel..."):
-            excel_bytes = _build_excel_bytes(signature, str(start_date), str(end_date))
+            excel_bytes = _build_excel_bytes(signature, str(start_date), str(end_date), week_mode)
         if not excel_bytes:
             st.error("Gagal membangun Excel — data kosong.")
             return
@@ -1320,8 +1186,8 @@ def render_export_excel(df_sales: pd.DataFrame, start_date, end_date) -> None:
 def render_evaluation_advanced():
     st.markdown("## 📊 Evaluasi Lanjutan")
     st.caption(
-        "Report lanjutan: Productivity, Target per SPG, Heatmap, Tren, "
-        "Cross-tab Demografi, Brand Performance, dan Export Excel."
+        "Report lanjutan: Productivity, Target per SPG, Target Harian per Team, "
+        "Heatmap, Tren, Cross-tab Demografi, Brand Performance, dan Export Excel."
     )
 
     today = (datetime.utcnow() + WIB_OFFSET).date()
