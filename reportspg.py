@@ -7917,7 +7917,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
     else:
         st.info("Belum ada penjualan SPG tercatat pada tanggal ini.")
 
-st.markdown("---")
+    st.markdown("---")
     # --- 3. REKAP STOK DIBAWA, TERJUAL 2 SPG & SISA STOK PER MERK ---
     st.markdown("### 3️⃣ Rekap Stok Dibawa, Terjual 2 SPG & Sisa Stok Per Merk")
     rows_stok_rekap = []
