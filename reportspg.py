@@ -9943,4 +9943,21 @@ def render_admin_page(admin_view: str):
 
 
 if __name__ == "__main__":
-    run_app()
+    page = st.navigation(
+        [
+            st.Page(
+                "pages/SPG_Reguler.py",
+                title="SPG Reguler",
+                icon="📝",
+                default=True,
+            ),
+            st.Page(
+                "pages/Penjualan_Event.py",
+                title="Penjualan Event",
+                icon="🎪",
+            ),
+        ],
+        position="sidebar",
+    )
+    page.run()
+
