@@ -250,6 +250,274 @@ def render_target_per_spg(df_sales, start_date, end_date) -> None:
             use_container_width=True, hide_index=True,
         )
 
+# ---------------------------------------------------------------------------
+# POIN 5 — TARGET TEAM MINGGUAN (REKAP MINGGUAN & HARIAN PER TEAM)
+# ---------------------------------------------------------------------------
+def build_daily_team_target_report(
+    df_sales: pd.DataFrame,
+    start_date=None,
+    end_date=None,
+    week_mode: str = "calendar",
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Kembalikan (rekap_tim_harian, detail_spg_harian) dengan informasi:
+    - Minggu_Ke
+    - Tanggal
+    - Nama_Team
+    - Realisasi_Tim vs Target_Tim & Capaian_Tim_%
+    - SPG_Capai_Target & SPG_Tidak_Capai_Target
+    """
+    if df_sales is None or df_sales.empty:
+        return pd.DataFrame(), pd.DataFrame()
+
+    work = df_sales.dropna(subset=["Tanggal_Date", "Promotor", "Nama_SPG"]).copy()
+    if work.empty:
+        return pd.DataFrame(), pd.DataFrame()
+
+    work = _add_week_columns(work, date_col="Tanggal_Date", mode=week_mode)
+    target_map = _get_daily_target_map(work, start_date, end_date)
+
+    daily_spg = (
+        work.groupby(
+            ["Minggu_Ke", "_minggu_sort", "Tanggal_Date", "Promotor", "Nama_SPG"],
+            dropna=False,
+        )
+        .agg(
+            Realisasi_Bks=("Jumlah_Bungkus", "sum"),
+            Total_Transaksi=("Nama_Konsumen", "count"),
+        )
+        .reset_index()
+    )
+    daily_spg["Target_Harian_SPG"] = daily_spg["Promotor"].map(
+        lambda p: int(target_map.get(str(p), 40))
+    )
+    daily_spg["Selisih_Bks"] = daily_spg["Realisasi_Bks"] - daily_spg["Target_Harian_SPG"]
+    daily_spg["Pencapaian_%"] = (
+        (daily_spg["Realisasi_Bks"] / daily_spg["Target_Harian_SPG"].replace(0, pd.NA)) * 100
+    ).round(1)
+    daily_spg["Status_Target"] = daily_spg.apply(
+        lambda r: "✅ Capai Target"
+        if r["Realisasi_Bks"] >= r["Target_Harian_SPG"]
+        else "❌ Tidak Capai",
+        axis=1,
+    )
+
+    team_rows = []
+    for (m_ke, m_sort, tgl, prom), grp in daily_spg.groupby(
+        ["Minggu_Ke", "_minggu_sort", "Tanggal_Date", "Promotor"],
+        dropna=False,
+    ):
+        jml_spg = len(grp)
+        target_unit = int(grp["Target_Harian_SPG"].iloc[0])
+        target_tim = int(jml_spg * target_unit)
+        realisasi_tim = int(grp["Realisasi_Bks"].sum())
+        selisih_tim = int(realisasi_tim - target_tim)
+        capaian_pct = round((realisasi_tim / target_tim) * 100, 1) if target_tim else 0.0
+
+        capai_spg = [
+            f"{r['Nama_SPG']} ({int(r['Realisasi_Bks'])}/{int(r['Target_Harian_SPG'])})"
+            for _, r in grp.sort_values("Realisasi_Bks", ascending=False).iterrows()
+            if r["Realisasi_Bks"] >= r["Target_Harian_SPG"]
+        ]
+        tidak_capai_spg = [
+            f"{r['Nama_SPG']} ({int(r['Realisasi_Bks'])}/{int(r['Target_Harian_SPG'])}, {r['Pencapaian_%']}%)"
+            for _, r in grp.sort_values("Realisasi_Bks", ascending=False).iterrows()
+            if r["Realisasi_Bks"] < r["Target_Harian_SPG"]
+        ]
+
+        team_rows.append(
+            {
+                "_minggu_sort": m_sort,
+                "Minggu_Ke": m_ke,
+                "Tanggal": tgl,
+                "Nama_Team": prom,
+                "Jumlah_SPG": jml_spg,
+                "Realisasi_Tim": realisasi_tim,
+                "Target_Tim": target_tim,
+                "Selisih_Tim": selisih_tim,
+                "Capaian_Tim_%": capaian_pct,
+                "Status_Tim": "✅ Capai Target" if realisasi_tim >= target_tim else "❌ Tidak Capai",
+                "SPG_Capai_Target": ", ".join(capai_spg) if capai_spg else "-",
+                "SPG_Tidak_Capai_Target": ", ".join(tidak_capai_spg) if tidak_capai_spg else "-",
+            }
+        )
+
+    rekap_tim = pd.DataFrame(team_rows)
+    if not rekap_tim.empty:
+        rekap_tim = rekap_tim.sort_values(
+            ["_minggu_sort", "Tanggal", "Nama_Team"]
+        ).reset_index(drop=True)
+
+    detail_spg = daily_spg.sort_values(
+        ["_minggu_sort", "Tanggal_Date", "Promotor", "Realisasi_Bks"],
+        ascending=[True, True, True, False],
+    ).reset_index(drop=True)
+
+    return rekap_tim, detail_spg
+
+
+def build_weekly_team_target_report(
+    rekap_harian: pd.DataFrame,
+    detail_spg_harian: pd.DataFrame,
+) -> pd.DataFrame:
+    """Agregasi pencapaian target per minggu per tim dari data harian tim & SPG."""
+    if rekap_harian is None or rekap_harian.empty:
+        return pd.DataFrame()
+
+    weekly_rows = []
+    for (m_ke, m_sort, prom), grp in rekap_harian.groupby(
+        ["Minggu_Ke", "_minggu_sort", "Nama_Team"],
+        dropna=False,
+    ):
+        hari_aktif = grp["Tanggal"].nunique()
+        realisasi_minggu = int(grp["Realisasi_Tim"].sum())
+        target_minggu = int(grp["Target_Tim"].sum())
+        selisih_minggu = int(realisasi_minggu - target_minggu)
+        capaian_pct = round((realisasi_minggu / target_minggu) * 100, 1) if target_minggu else 0.0
+
+        sub_spg = detail_spg_harian[
+            (detail_spg_harian["Minggu_Ke"] == m_ke)
+            & (detail_spg_harian["Promotor"] == prom)
+        ]
+
+        spg_capai_summary = []
+        spg_tidak_capai_summary = []
+        if not sub_spg.empty:
+            spg_grp = (
+                sub_spg.groupby("Nama_SPG", dropna=False)
+                .agg(
+                    Realisasi_SPG=("Realisasi_Bks", "sum"),
+                    Target_SPG=("Target_Harian_SPG", "sum"),
+                    Hari_SPG=("Tanggal_Date", "nunique"),
+                )
+                .reset_index()
+                .sort_values("Realisasi_SPG", ascending=False)
+            )
+            for _, sr in spg_grp.iterrows():
+                pct_spg = round((sr["Realisasi_SPG"] / sr["Target_SPG"]) * 100, 1) if sr["Target_SPG"] else 0.0
+                label_spg = f"{sr['Nama_SPG']} ({int(sr['Realisasi_SPG'])}/{int(sr['Target_SPG'])}, {pct_spg}%)"
+                if sr["Realisasi_SPG"] >= sr["Target_SPG"]:
+                    spg_capai_summary.append(label_spg)
+                else:
+                    spg_tidak_capai_summary.append(label_spg)
+
+        weekly_rows.append(
+            {
+                "_minggu_sort": m_sort,
+                "Minggu_Ke": m_ke,
+                "Nama_Team": prom,
+                "Hari_Aktif_Tim": int(hari_aktif),
+                "Realisasi_Mingguan": realisasi_minggu,
+                "Target_Mingguan": target_minggu,
+                "Selisih_Mingguan": selisih_minggu,
+                "Capaian_Mingguan_%": capaian_pct,
+                "Status_Mingguan": "✅ Capai Target" if realisasi_minggu >= target_minggu else "❌ Tidak Capai",
+                "SPG_Capai_Target": ", ".join(spg_capai_summary) if spg_capai_summary else "-",
+                "SPG_Tidak_Capai_Target": ", ".join(spg_tidak_capai_summary) if spg_tidak_capai_summary else "-",
+            }
+        )
+
+    out = pd.DataFrame(weekly_rows)
+    if not out.empty:
+        out = out.sort_values(["_minggu_sort", "Nama_Team"]).reset_index(drop=True)
+    return out
+
+
+def render_weekly_team_target_report(df_sales: pd.DataFrame, start_date=None, end_date=None) -> None:
+    st.markdown("### 📅 Target Team Mingguan")
+    st.caption(
+        "Rekap pencapaian target per minggu per tim beserta daftar SPG yang **Capai Target** "
+        "dan **Tidak Capai Target**, lengkap dengan filter **Minggu Ke-** dan **Nama Team**."
+    )
+
+    if df_sales is None or df_sales.empty:
+        st.info("Tidak ada data penjualan untuk menghitung target mingguan tim.")
+        return
+
+    mode_label = st.selectbox(
+        "Aturan Pengelompokan Minggu",
+        options=[
+            "Minggu Kalender (Senin–Minggu)",
+            "Blok 7 Hari Sejak Tanggal Awal",
+        ],
+        index=0,
+        key="eval_adv_week_mode",
+    )
+    week_mode = "block7" if "7 Hari" in mode_label else "calendar"
+
+    rekap_harian, detail_spg_harian = build_daily_team_target_report(
+        df_sales, start_date=start_date, end_date=end_date, week_mode=week_mode
+    )
+    weekly_all = build_weekly_team_target_report(rekap_harian, detail_spg_harian)
+    if weekly_all.empty:
+        st.info("Data tanggal/tim/SPG tidak lengkap untuk rekap target mingguan tim.")
+        return
+
+    minggu_opts = (
+        weekly_all[["Minggu_Ke", "_minggu_sort"]]
+        .drop_duplicates()
+        .sort_values("_minggu_sort")["Minggu_Ke"]
+        .tolist()
+    )
+    team_opts = sorted(weekly_all["Nama_Team"].astype(str).unique().tolist())
+
+    f1, f2 = st.columns(2)
+    with f1:
+        selected_weeks = st.multiselect(
+            "Filter Minggu Ke-",
+            options=minggu_opts,
+            default=minggu_opts,
+            key="eval_adv_filter_minggu",
+        )
+    with f2:
+        selected_teams = st.multiselect(
+            "Filter Nama Team",
+            options=team_opts,
+            default=team_opts,
+            key="eval_adv_filter_team",
+        )
+
+    if not selected_weeks or not selected_teams:
+        st.warning("Pilih minimal satu **Minggu Ke-** dan satu **Nama Team**.")
+        return
+
+    weekly_filt = weekly_all[
+        weekly_all["Minggu_Ke"].isin(selected_weeks)
+        & weekly_all["Nama_Team"].isin(selected_teams)
+    ].drop(columns=["_minggu_sort"], errors="ignore").reset_index(drop=True)
+
+    harian_filt = rekap_harian[
+        rekap_harian["Minggu_Ke"].isin(selected_weeks)
+        & rekap_harian["Nama_Team"].isin(selected_teams)
+    ].drop(columns=["_minggu_sort"], errors="ignore").reset_index(drop=True)
+
+    n_week_team_capai = int((weekly_filt["Realisasi_Mingguan"] >= weekly_filt["Target_Mingguan"]).sum())
+    total_real_wk = int(weekly_filt["Realisasi_Mingguan"].sum())
+    total_tgt_wk = int(weekly_filt["Target_Mingguan"].sum())
+    pct_tot_wk = round((total_real_wk / total_tgt_wk) * 100, 1) if total_tgt_wk else 0.0
+
+    k1, k2, k3 = st.columns(3)
+    k1.metric("Baris Minggu-Team", len(weekly_filt))
+    k2.metric("Minggu-Team Capai", f"{n_week_team_capai} / {len(weekly_filt)}")
+    k3.metric("Total Capaian Filter", f"{total_real_wk:,} / {total_tgt_wk:,} ({pct_tot_wk}%)")
+
+    st.markdown("#### 📊 Rekap Target Team Mingguan")
+    _render_toggle_table(
+        weekly_filt,
+        "eval_adv_tbl_target_mingguan_tim",
+        "Tabel Target Team Mingguan",
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    st.markdown("#### 🗓️ Rincian Harian per Team dalam Minggu Terpilih")
+    _render_toggle_table(
+        harian_filt,
+        "eval_adv_tbl_target_harian_tim",
+        "Tabel Rincian Harian per Team",
+        use_container_width=True,
+        hide_index=True,
+    )
 
 # ---------------------------------------------------------------------------
 # POIN 6 — HEATMAP DENSITAS PENJUALAN
