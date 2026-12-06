@@ -102,6 +102,9 @@ GEO_TAG_SETTINGS_FILE = "pengaturan_geotag.json"
 GEOJSON_INDEX_FILE = os.path.join("geojson_by_kecamatan", "_index.json")
 GEO_TAG_REQUIRE_POLYGON = "require_polygon"
 GEO_TAG_ALLOW_OUTSIDE = "allow_outside"
+MASTER_BUMO_FILE = "Master_Bumo.xlsx"
+BUMO_MANUAL_SENTINEL = "➕ Lainnya (Ketik Manual)"
+
 WARKOP_GEOJSON_FILE = MASTER_LOKASI_FILE
 
 DEFAULT_SUPERVISI_PIN = "1122"
@@ -7500,6 +7503,37 @@ def save_master_supervisors(names):
             cleaned.append(name)
             seen.add(name.casefold())
     write_json_atomic(MASTER_SUPERVISI_FILE, cleaned)
+
+def load_master_bumo() -> list[str]:
+    """Membaca daftar Merk / Brand dari Master_Bumo.xlsx untuk quick search BUMO."""
+    if not os.path.exists(MASTER_BUMO_FILE):
+        return []
+    try:
+        df_bumo = _cached_read_excel(MASTER_BUMO_FILE, _file_mtime(MASTER_BUMO_FILE))
+        if df_bumo is None or df_bumo.empty:
+            return []
+
+        # Cari kolom yang mengandung kata 'merk' atau 'brand'
+        col_merk = next(
+            (
+                c
+                for c in df_bumo.columns
+                if "merk" in str(c).casefold() or "brand" in str(c).casefold()
+            ),
+            df_bumo.columns[1] if len(df_bumo.columns) > 1 else df_bumo.columns[0],
+        )
+
+        items = []
+        seen = set()
+        for val in df_bumo[col_merk].dropna().astype(str):
+            clean_val = val.strip()
+            if clean_val and clean_val.casefold() not in {"nan", "none", "-"}:
+                if clean_val.casefold() not in seen:
+                    seen.add(clean_val.casefold())
+                    items.append(clean_val)
+        return items
+    except Exception:
+        return []
 
 
 
