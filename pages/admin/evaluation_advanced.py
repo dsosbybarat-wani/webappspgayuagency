@@ -1228,7 +1228,7 @@ def render_evaluation_advanced():
 
     df_sales = _prepare_period(df_raw, start_date, end_date)
 
-tab_prod, tab_target, tab_daily_team, tab_heatmap, tab_trend, tab_demo, tab_brand, tab_export = st.tabs([
+    tab_prod, tab_target, tab_daily_team, tab_heatmap, tab_trend, tab_demo, tab_brand, tab_export = st.tabs([
         "⚡ Productivity",
         "🎯 Target per SPG",
         "📅 Target Harian per Team",
