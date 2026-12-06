@@ -466,31 +466,29 @@ def build_demografi_crosstab(df_sales: pd.DataFrame) -> tuple[pd.DataFrame, pd.D
             work[target_col] = "(Tidak Diisi)"
 
     def _safe_crosstab(index_col: str, columns_col: str, values_col: str) -> pd.DataFrame:
-    try:
-        sub = work[[index_col, columns_col, values_col]].copy()
-        sub[index_col] = sub[index_col].astype(str)
-        sub[columns_col] = sub[columns_col].astype(str)
-        sub[values_col] = pd.to_numeric(sub[values_col], errors="coerce").fillna(0)
-        if sub.empty:
+        try:
+            sub = work[[index_col, columns_col, values_col]].copy()
+            sub[index_col] = sub[index_col].astype(str)
+            sub[columns_col] = sub[columns_col].astype(str)
+            sub[values_col] = pd.to_numeric(sub[values_col], errors="coerce").fillna(0)
+            if sub.empty:
+                return pd.DataFrame()
+            return pd.pivot_table(
+                sub,
+                index=index_col,
+                columns=columns_col,
+                values=values_col,
+                aggfunc="sum",
+                fill_value=0,
+            )
+        except Exception:
             return pd.DataFrame()
-        piv = pd.pivot_table(
-            sub,
-            index=index_col,
-            columns=columns_col,
-            values=values_col,
-            aggfunc="sum",
-            fill_value=0,
-        )
-        return piv
-    except Exception:
-        return pd.DataFrame()
 
-gender_brand, umur_brand, kota_brand = build_demografi_crosstab(df_sales)
-    if gender_brand.empty and umur_brand.empty and kota_brand.empty:
-        st.info("Tidak ada data demografi yang bisa di-cross-tab.")
-        if df_sales is not None and not df_sales.empty:
-            st.caption(f"Debug baris: {len(df_sales)} | Kolom tersedia: {', '.join(map(str, df_sales.columns))}")
-        return
+    gender_brand = _safe_crosstab("Gender", "Brand_Rokok", "Jumlah_Bungkus")
+    umur_brand = _safe_crosstab("Range_Umur", "Brand_Rokok", "Jumlah_Bungkus")
+    kota_brand = _safe_crosstab("Kota_Kab", "Brand_Rokok", "Jumlah_Bungkus")
+
+    return gender_brand, umur_brand, kota_brand
 
 
 def render_demografi_crosstab(df_sales: pd.DataFrame) -> None:
@@ -503,6 +501,10 @@ def render_demografi_crosstab(df_sales: pd.DataFrame) -> None:
     gender_brand, umur_brand, kota_brand = build_demografi_crosstab(df_sales)
     if gender_brand.empty and umur_brand.empty and kota_brand.empty:
         st.info("Tidak ada data demografi yang bisa di-cross-tab.")
+        if df_sales is not None and not df_sales.empty:
+            st.caption(
+                f"Debug baris: {len(df_sales)} | Kolom: {', '.join(map(str, df_sales.columns))}"
+            )
         return
 
     st.markdown("#### 👫 Gender × Brand (Jumlah Bungkus)")
