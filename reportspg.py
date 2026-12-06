@@ -8006,7 +8006,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
                     st.markdown(
                         f"• **Merk Rokok:** {escape(str(r_item['Merk_Rokok']))}<br/>"
                         f"• **Stok Dibawa:** {format_indonesian_number(r_item['Stok_Dibawa'])}<br/>"
-                        f"• **total Terjual:** {format_indonesian_number(r_item['Total_Terjual_SPG'])}<br/>"
+                        f"• **Total Terjual:** {format_indonesian_number(r_item['Total_Terjual_SPG'])}<br/>"
                         f"• **Sisa Stok:** {format_indonesian_number(r_item['Sisa_Stok'])}",
                         unsafe_allow_html=True,
                     )
