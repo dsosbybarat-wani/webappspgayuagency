@@ -1035,6 +1035,7 @@ def render_evaluation_advanced():
     tab_prod, tab_target, tab_heatmap, tab_trend, tab_demo, tab_brand, tab_export = st.tabs([
         "⚡ Productivity",
         "🎯 Target per SPG",
+        "🚀 Pencapaian Team Mingguan",
         "🗺️ Heatmap",
         "📈 Tren",
         "👥 Demografi × Brand",
