@@ -1157,7 +1157,7 @@ def render_daily_team_target_report(
     col_prev, col_dl = st.columns(2)
     with col_prev:
         clicked_preview = st.button(
-            "🧾 Preview Tagihan (Pop-Up Gambar)",
+            "🧾 Preview Tagihan",
             key="eval_adv_btn_preview_tagihan",
             use_container_width=True,
         )
