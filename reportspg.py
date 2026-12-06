@@ -7974,13 +7974,13 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
     else:
         st.info("Belum ada data stok atau merk untuk direkap.")
 
-    # --- TOMBOL REVIEW VERTIKAL (MOBILE-FRIENDLY) + TOTAL UANG ---
+# --- TOMBOL REVIEW VERTIKAL (MOBILE-FRIENDLY) + GRAND TOTAL UANG ---
     review_vert_key = f"review_vert_stok_{team_name}_{target_date_str}"
     is_vert_open = bool(st.session_state.get(review_vert_key, False))
     btn_vert_label = (
         "🙈 Tutup Review Vertikal"
         if is_vert_open
-        else "📱 Review Hasil Vertikal & Total Uang"
+        else "📱 Review Hasil Vertikal & Grand Total Uang"
     )
     if st.button(
         btn_vert_label,
@@ -7991,41 +7991,28 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
         st.rerun()
 
     if st.session_state.get(review_vert_key, False):
-        total_uang_semua_merk = (
+        grand_total_uang = (
             int(df_stok_rekap["Uang_Merk_Rp"].sum())
             if not df_stok_rekap.empty and "Uang_Merk_Rp" in df_stok_rekap.columns
             else 0
         )
-        st.markdown(
-            f"💵 **Total Uang ({target_date_str}):** "
-            f"**Rp {format_indonesian_number(total_uang_semua_merk)}**"
+        st.success(
+            f"💵 **GRAND TOTAL UANG ({target_date_str}):** "
+            f"**Rp {format_indonesian_number(grand_total_uang)}**"
         )
         if rows_stok_rekap:
             for r_item in rows_stok_rekap:
-                rincian_spg_lines = []
-                for spg_nm in spg_2_list[:2]:
-                    col_k = f"Terjual_{spg_nm}"
-                    val_k = int(r_item.get(col_k, 0))
-                    rincian_spg_lines.append(
-                        f"• Terjual ({escape(str(spg_nm))}): "
-                        f"<b>{format_indonesian_number(val_k)} bks</b>"
-                    )
-                spg_html = "<br/>".join(rincian_spg_lines)
-                uang_merk = int(r_item.get("Uang_Merk_Rp", 0))
                 with st.container(border=True):
                     st.markdown(
-                        f"**🚬 {escape(str(r_item['Merk_Rokok']))}**<br/>"
-                        f"• Stok Dibawa: <b>{format_indonesian_number(r_item['Stok_Dibawa'])} bks</b><br/>"
-                        f"{spg_html}<br/>"
-                        f"• Total Terjual 2 SPG: <b>{format_indonesian_number(r_item['Total_Terjual_SPG'])} bks</b><br/>"
-                        f"• Sisa Stok: <b>{format_indonesian_number(r_item['Sisa_Stok'])} bks</b><br/>"
-                        f"• Total Uang Merk: <b>Rp {format_indonesian_number(uang_merk)}</b>",
+                        f"• **Merk Rokok:** {escape(str(r_item['Merk_Rokok']))}<br/>"
+                        f"• **Stok Dibawa:** {format_indonesian_number(r_item['Stok_Dibawa'])}<br/>"
+                        f"• **total Terjual:** {format_indonesian_number(r_item['Total_Terjual_SPG'])}<br/>"
+                        f"• **Sisa Stok:** {format_indonesian_number(r_item['Sisa_Stok'])}",
                         unsafe_allow_html=True,
                     )
         else:
-            st.caption("Belum ada rincian merk untuk ditampilkan.")
-
-    st.markdown("---")    
+            st.caption("Belum ada data rekap untuk ditampilkan.")
+ 
     st.markdown("---")
     # --- 4. REKAP KUNJUNGAN WARKOP / LKK HARI INI ---
     st.markdown(f"### 4️⃣ Rekap Kunjungan Warkop / LKK ({target_date_str})")
