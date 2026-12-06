@@ -9384,11 +9384,44 @@ def run_app():
                     key=f"spg_ig_{spg_nonce}",
                 )
 
-            rokok_asal_bumo = st.text_input(
-                "🔄 Rokok Asal (BUMO)",
-                value=st.session_state["draft_bumo"],
-                placeholder="Merk rokok yang biasa dikonsumsi sebelumnya",
-                key=f"spg_bumo_{spg_nonce}",
+            master_bumo_list = load_master_bumo()
+            opsi_bumo = [""] + master_bumo_list + [BUMO_MANUAL_SENTINEL]
+
+            draft_bumo_val = str(st.session_state.get("draft_bumo", "") or "").strip()
+            if draft_bumo_val in opsi_bumo:
+                default_bumo_idx = opsi_bumo.index(draft_bumo_val)
+                default_bumo_manual = ""
+            elif draft_bumo_val:
+                default_bumo_idx = opsi_bumo.index(BUMO_MANUAL_SENTINEL)
+                default_bumo_manual = draft_bumo_val
+            else:
+                default_bumo_idx = 0
+                default_bumo_manual = ""
+
+            bumo_selected = st.selectbox(
+                "🔄 Rokok Asal (BUMO) — Ketik untuk mencari",
+                options=opsi_bumo,
+                index=default_bumo_idx,
+                format_func=lambda x: (
+                    "-- Ketik atau pilih rokok asal konsumen --" if x == "" else x
+                ),
+                key=f"spg_bumo_select_{spg_nonce}",
+                help="Klik kotak ini lalu langsung ketik kata kunci merek rokok (misal: Surya, 76, Mild, Vape).",
+            )
+
+            rokok_asal_bumo_manual = ""
+            if bumo_selected == BUMO_MANUAL_SENTINEL:
+                rokok_asal_bumo_manual = st.text_input(
+                    "✍️ Ketik Nama Rokok Asal (Jika tidak ada di daftar)",
+                    value=default_bumo_manual,
+                    placeholder="Contoh: Rokok Lokal / Merek Baru",
+                    key=f"spg_bumo_manual_{spg_nonce}",
+                )
+
+            rokok_asal_bumo = (
+                rokok_asal_bumo_manual.strip()
+                if bumo_selected == BUMO_MANUAL_SENTINEL
+                else str(bumo_selected or "").strip()
             )
 
             col_btn1, col_btn2 = st.columns(2)
