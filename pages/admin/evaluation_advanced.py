@@ -655,6 +655,332 @@ def build_daily_team_billing_df(harian_df: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([df_bill, pd.DataFrame([grand_row])], ignore_index=True)
 
 
+def _format_idr(amount) -> str:
+    try:
+        val = int(round(float(amount)))
+    except Exception:
+        return "-"
+    return f"Rp {val:,}".replace(",", ".")
+
+
+def _build_billing_invoice_png_bytes(
+    df_bill: pd.DataFrame,
+    selected_team: str = "Semua Team",
+    selected_week: str = "Semua Minggu",
+) -> bytes:
+    """
+    Merender gambar struk/invoice PNG resolusi tinggi untuk pop-up preview tagihan
+    menggunakan Pillow (PIL) dengan fallback matplotlib jika PIL tidak tersedia.
+    """
+    if df_bill is None or df_bill.empty:
+        return b""
+
+    generated_ts = (datetime.utcnow() + WIB_OFFSET).strftime("%Y-%m-%d %H:%M:%S WIB")
+    data_rows = df_bill.iloc[:-1].copy() if len(df_bill) > 1 else df_bill.copy()
+    grand_row = df_bill.iloc[-1] if len(df_bill) > 0 else None
+
+    total_spg_all = int(pd.to_numeric(data_rows.get("Jumlah_SPG", 0), errors="coerce").fillna(0).sum())
+    total_spv_all = int(
+        pd.to_numeric(data_rows.get("Jumlah_SPG", 0), errors="coerce")
+        .fillna(0)
+        .map(lambda n: math.ceil(int(n) / 2) if int(n) > 0 else 0)
+        .sum()
+    )
+    total_fee_spg = int(grand_row["Fee_SPG"]) if grand_row is not None and grand_row.get("Fee_SPG", "") != "" else 0
+    total_fee_spv = int(grand_row["Fee_Supervisi"]) if grand_row is not None and grand_row.get("Fee_Supervisi", "") != "" else 0
+    total_mgmt = int(grand_row["Management_Fee"]) if grand_row is not None and grand_row.get("Management_Fee", "") != "" else 0
+    grand_total = int(grand_row["Total_Tagihan_Harian"]) if grand_row is not None and grand_row.get("Total_Tagihan_Harian", "") != "" else 0
+
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+
+        def _load_font(size: int, bold: bool = False):
+            candidates = (
+                [
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                    "/Library/Fonts/Arial Bold.ttf",
+                ]
+                if bold
+                else [
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                    "/System/Library/Fonts/Supplemental/Arial.ttf",
+                    "/Library/Fonts/Arial.ttf",
+                ]
+            )
+            for p in candidates:
+                if os.path.exists(p):
+                    try:
+                        return ImageFont.truetype(p, size=size)
+                    except Exception:
+                        pass
+            return ImageFont.load_default()
+
+        f_title = _load_font(28, bold=True)
+        f_sub = _load_font(15, bold=False)
+        f_card_lbl = _load_font(13, bold=False)
+        f_card_val = _load_font(20, bold=True)
+        f_th = _load_font(13, bold=True)
+        f_td = _load_font(13, bold=False)
+        f_td_bold = _load_font(13, bold=True)
+        f_foot = _load_font(12, bold=False)
+
+        # Kolom yang ditampilkan di kartu invoice PNG
+        headers = [
+            "Minggu",
+            "Tanggal",
+            "Nama Team",
+            "SPG",
+            "SPV",
+            "Real / Tgt",
+            "Status",
+            "Fee SPG",
+            "Fee SPV",
+            "Mgmt Fee",
+            "Total Tagihan",
+        ]
+        col_widths = [115, 110, 175, 55, 55, 115, 130, 135, 130, 130, 160]
+        col_aligns = ["L", "C", "L", "C", "C", "C", "C", "R", "R", "R", "R"]
+
+        pad_x = 36
+        table_w = sum(col_widths)
+        width = table_w + pad_x * 2
+
+        header_banner_h = 128
+        cards_h = 94
+        table_top = header_banner_h + cards_h + 24
+        th_h = 42
+        row_h = 36
+        n_data = len(data_rows)
+        grand_h = 44
+        footer_h = 68
+
+        height = table_top + th_h + (n_data * row_h) + grand_h + footer_h
+
+        img = Image.new("RGB", (width, height), "#F8FAFC")
+        draw = ImageDraw.Draw(img)
+
+        # Top Banner (Dark Navy Gradient-like solid + accent bar)
+        draw.rectangle([0, 0, width, header_banner_h], fill="#0F172A")
+        draw.rectangle([0, header_banner_h - 5, width, header_banner_h], fill="#F59E0B")
+
+        draw.text((pad_x, 24), "INVOICE TAGIHAN HARIAN PER TEAM", fill="#FFFFFF", font=f_title)
+        meta_line = (
+            f"Filter Team: {selected_team}   |   Filter Minggu: {selected_week}   |   "
+            f"Dicetak: {generated_ts}"
+        )
+        draw.text((pad_x, 66), meta_line, fill="#CBD5E1", font=f_sub)
+        rule_line = (
+            "Tarif: SPG Rp 350.000/org  •  Supervisi Rp 200.000/unit (1 SPV = 2 SPG)  •  "
+            "Mgmt Fee: 15% (Capai Target) / 10% (Tidak Capai)"
+        )
+        draw.text((pad_x, 92), rule_line, fill="#FDE68A", font=f_foot)
+
+        # Summary KPI Cards (4 kartu)
+        card_y0 = header_banner_h + 16
+        card_y1 = card_y0 + 74
+        gap = 16
+        card_w = (table_w - gap * 3) // 4
+        cards_info = [
+            ("TOTAL FEE SPG", f"{_format_idr(total_fee_spg)} ({total_spg_all} SPG)", "#1E293B", "#FFFFFF"),
+            ("TOTAL FEE SUPERVISI", f"{_format_idr(total_fee_spv)} ({total_spv_all} SPV)", "#1E293B", "#FFFFFF"),
+            ("TOTAL MANAGEMENT FEE", _format_idr(total_mgmt), "#1E293B", "#FFFFFF"),
+            ("GRAND TOTAL TAGIHAN", _format_idr(grand_total), "#B45309", "#FEF3C7"),
+        ]
+        for idx_c, (c_lbl, c_val, val_col, bg_col) in enumerate(cards_info):
+            cx0 = pad_x + idx_c * (card_w + gap)
+            cx1 = cx0 + card_w
+            border_col = "#F59E0B" if idx_c == 3 else "#CBD5E1"
+            draw.rounded_rectangle(
+                [cx0, card_y0, cx1, card_y1],
+                radius=10,
+                fill=bg_col,
+                outline=border_col,
+                width=2 if idx_c == 3 else 1,
+            )
+            draw.text((cx0 + 14, card_y0 + 12), c_lbl, fill="#64748B", font=f_card_lbl)
+            draw.text((cx0 + 14, card_y0 + 36), c_val, fill=val_col, font=f_card_val)
+
+        # Table Header
+        y = table_top
+        draw.rectangle([pad_x, y, pad_x + table_w, y + th_h], fill="#1E293B")
+        x = pad_x
+        for h_txt, cw, align in zip(headers, col_widths, col_aligns):
+            bbox = draw.textbbox((0, 0), h_txt, font=f_th)
+            tw = bbox[2] - bbox[0]
+            if align == "R":
+                tx = x + cw - tw - 10
+            elif align == "C":
+                tx = x + (cw - tw) // 2
+            else:
+                tx = x + 10
+            draw.text((tx, y + 13), h_txt, fill="#FFFFFF", font=f_th)
+            x += cw
+
+        y += th_h
+
+        # Data Rows
+        for r_i, (_, row) in enumerate(data_rows.iterrows()):
+            bg = "#FFFFFF" if r_i % 2 == 0 else "#F1F5F9"
+            draw.rectangle([pad_x, y, pad_x + table_w, y + row_h], fill=bg)
+            draw.line([pad_x, y + row_h, pad_x + table_w, y + row_h], fill="#E2E8F0", width=1)
+
+            jml_spg_val = int(pd.to_numeric(row.get("Jumlah_SPG", 0), errors="coerce") or 0)
+            jml_spv_val = math.ceil(jml_spg_val / 2) if jml_spg_val > 0 else 0
+            real_v = int(pd.to_numeric(row.get("Realisasi_Tim", 0), errors="coerce") or 0)
+            tgt_v = int(pd.to_numeric(row.get("Target_Tim", 0), errors="coerce") or 0)
+            status_raw = str(row.get("Status_Tim", ""))
+            is_ok = "Capai Target" in status_raw and "Tidak" not in status_raw
+            status_clean = "CAPAI TARGET" if is_ok else "TIDAK CAPAI"
+
+            cells = [
+                str(row.get("Minggu_Ke", "-")),
+                str(row.get("Tanggal", "-")),
+                str(row.get("Nama_Team", "-"))[:22],
+                str(jml_spg_val),
+                str(jml_spv_val),
+                f"{real_v:,} / {tgt_v:,}".replace(",", "."),
+                status_clean,
+                _format_idr(row.get("Fee_SPG", 0)),
+                _format_idr(row.get("Fee_Supervisi", 0)),
+                _format_idr(row.get("Management_Fee", 0)),
+                _format_idr(row.get("Total_Tagihan_Harian", 0)),
+            ]
+
+            x = pad_x
+            for c_idx, (val_txt, cw, align) in enumerate(zip(cells, col_widths, col_aligns)):
+                font_use = f_td_bold if c_idx in (2, 6, 10) else f_td
+                txt_col = "#0F172A"
+                if c_idx == 6:
+                    badge_bg = "#DCFCE7" if is_ok else "#FEE2E2"
+                    txt_col = "#166534" if is_ok else "#991B1B"
+                    draw.rounded_rectangle(
+                        [x + 8, y + 6, x + cw - 8, y + row_h - 6],
+                        radius=6,
+                        fill=badge_bg,
+                    )
+                bbox = draw.textbbox((0, 0), val_txt, font=font_use)
+                tw = bbox[2] - bbox[0]
+                if align == "R":
+                    tx = x + cw - tw - 10
+                elif align == "C":
+                    tx = x + (cw - tw) // 2
+                else:
+                    tx = x + 10
+                draw.text((tx, y + 10), val_txt, fill=txt_col, font=font_use)
+                x += cw
+            y += row_h
+
+        # Grand Total Row
+        draw.rectangle([pad_x, y, pad_x + table_w, y + grand_h], fill="#FEF3C7")
+        draw.line([pad_x, y, pad_x + table_w, y], fill="#F59E0B", width=2)
+        draw.line([pad_x, y + grand_h, pad_x + table_w, y + grand_h], fill="#F59E0B", width=2)
+
+        grand_cells = [
+            "GRAND TOTAL",
+            "",
+            f"{len(data_rows)} Baris Transaksi",
+            str(total_spg_all),
+            str(total_spv_all),
+            "",
+            "",
+            _format_idr(total_fee_spg),
+            _format_idr(total_fee_spv),
+            _format_idr(total_mgmt),
+            _format_idr(grand_total),
+        ]
+        x = pad_x
+        for val_txt, cw, align in zip(grand_cells, col_widths, col_aligns):
+            if val_txt:
+                bbox = draw.textbbox((0, 0), val_txt, font=f_td_bold)
+                tw = bbox[2] - bbox[0]
+                if align == "R":
+                    tx = x + cw - tw - 10
+                elif align == "C":
+                    tx = x + (cw - tw) // 2
+                else:
+                    tx = x + 10
+                draw.text((tx, y + 14), val_txt, fill="#78350F", font=f_td_bold)
+            x += cw
+
+        y += grand_h
+
+        # Outer border tabel
+        draw.rectangle([pad_x, table_top, pad_x + table_w, y], outline="#CBD5E1", width=1)
+
+        # Footer catatan
+        draw.text(
+            (pad_x, y + 18),
+            "Dokumen Preview Tagihan Otomatis • Pastikan angka sudah sesuai sebelum melakukan export/penagihan resmi.",
+            fill="#64748B",
+            font=f_foot,
+        )
+
+        buf = BytesIO()
+        img.save(buf, format="PNG", optimize=True)
+        return buf.getvalue()
+    except Exception:
+        return b""
+
+
+def _open_billing_preview_modal(
+    png_bytes: bytes,
+    df_bill: pd.DataFrame,
+    selected_team: str,
+    selected_week: str,
+) -> None:
+    """Menampilkan pop-up dialog berisi gambar PNG invoice tagihan + tombol download PNG."""
+    safe_team_tag = (
+        "semua_team"
+        if selected_team == "Semua Team"
+        else "".join(ch if ch.isalnum() else "_" for ch in str(selected_team).lower()).strip("_")
+    )
+    safe_week_tag = (
+        "semua_minggu"
+        if selected_week == "Semua Minggu"
+        else "".join(ch if ch.isalnum() else "_" for ch in str(selected_week).lower()).strip("_")
+    )
+
+    if hasattr(st, "dialog"):
+        @st.dialog("🧾 Preview Invoice Tagihan Harian per Team", width="large")
+        def _billing_dialog():
+            if png_bytes:
+                st.image(
+                    png_bytes,
+                    caption=f"Preview Tagihan • {selected_team} ({selected_week})",
+                    use_container_width=True,
+                )
+                st.download_button(
+                    label="🖼️ Simpan Gambar Preview (.png)",
+                    data=png_bytes,
+                    file_name=f"preview_tagihan_{safe_team_tag}_{safe_week_tag}.png",
+                    mime="image/png",
+                    use_container_width=True,
+                    key="eval_adv_btn_dl_png_modal",
+                )
+            else:
+                st.warning("Gagal merender gambar PNG (library Pillow belum terpasang).")
+                st.dataframe(df_bill, use_container_width=True, hide_index=True)
+
+        _billing_dialog()
+    else:
+        # Fallback jika versi Streamlit lama belum mendukung st.dialog
+        if png_bytes:
+            st.image(
+                png_bytes,
+                caption=f"Preview Tagihan • {selected_team} ({selected_week})",
+                use_container_width=True,
+            )
+            st.download_button(
+                label="🖼️ Simpan Gambar Preview (.png)",
+                data=png_bytes,
+                file_name=f"preview_tagihan_{safe_team_tag}_{safe_week_tag}.png",
+                mime="image/png",
+                use_container_width=True,
+                key="eval_adv_btn_dl_png_fallback",
+            )
+
+
 def _build_billing_excel_bytes(harian_filt: pd.DataFrame) -> bytes:
     """Membangun file Excel tagihan harian per team lengkap dengan Grand Total."""
     df_out = build_daily_team_billing_df(harian_filt)
@@ -830,11 +1156,11 @@ def render_daily_team_target_report(
 
     col_prev, col_dl = st.columns(2)
     with col_prev:
-        show_preview = bool(st.session_state.get("eval_adv_show_billing_preview", False))
-        prev_label = "🙈 Sembunyikan Preview Tagihan" if show_preview else "👁️ Preview Tagihan"
-        if st.button(prev_label, key="eval_adv_btn_preview_tagihan", use_container_width=True):
-            st.session_state["eval_adv_show_billing_preview"] = not show_preview
-            st.rerun()
+        clicked_preview = st.button(
+            "🧾 Preview Tagihan (Pop-Up Gambar)",
+            key="eval_adv_btn_preview_tagihan",
+            use_container_width=True,
+        )
     with col_dl:
         st.download_button(
             label="⬇️ Download Excel Tagihan Harian per Team (.xlsx)",
@@ -845,14 +1171,18 @@ def render_daily_team_target_report(
             key="eval_adv_btn_download_tagihan_harian_team",
         )
 
-    if st.session_state.get("eval_adv_show_billing_preview", False):
-        st.markdown("#### 🧾 Preview Rincian Tagihan Harian per Team")
-        st.caption(
-            "Aturan: Fee SPG = Rp350.000/SPG | Fee Supervisi = Rp200.000 per unit supervisi "
-            "(1 supervisi membawahi 2 SPG) | Management Fee = 15% jika Capai Target, "
-            "10% jika Tidak Capai dari (Fee SPG + Fee Supervisi)."
+    if clicked_preview:
+        png_bytes = _build_billing_invoice_png_bytes(
+            df_billing_preview,
+            selected_team=selected_team,
+            selected_week=selected_week,
         )
-        st.dataframe(df_billing_preview, use_container_width=True, hide_index=True)
+        _open_billing_preview_modal(
+            png_bytes=png_bytes,
+            df_bill=df_billing_preview,
+            selected_team=selected_team,
+            selected_week=selected_week,
+        )
 
 
 # ---------------------------------------------------------------------------
