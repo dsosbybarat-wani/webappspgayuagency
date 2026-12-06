@@ -8126,14 +8126,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
 
 def run_app():
     render_global_styles()
-
-    boot_restore = auto_restore_from_supabase_on_startup()
-    if boot_restore.get("status") == "restored":
-        st.toast(
-            f"☁️ Data & pengaturan dipulihkan otomatis dari Supabase "
-            f"({boot_restore.get('created_at', 'terbaru')}).",
-            icon="🔄",
-        )
+    auto_restore_from_supabase_on_startup()
         
     
     # SESSION STATE
