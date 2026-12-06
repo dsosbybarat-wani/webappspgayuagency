@@ -7997,7 +7997,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
             else 0
         )
         st.success(
-            f"💵 **GRAND TOTAL UANG ({target_date_str}):** "
+            f"({team_name})💵 **GRAND TOTAL UANG ({target_date_str}):** "
             f"**Rp {format_indonesian_number(grand_total_uang)}**"
         )
         if rows_stok_rekap:
