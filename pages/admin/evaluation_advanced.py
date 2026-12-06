@@ -9,7 +9,8 @@ from io import BytesIO
 
 import pandas as pd
 import streamlit as st
-
+import json
+from pathlib import Path
 
 WIB_OFFSET = timedelta(hours=7)
 MAX_MAP_POINTS = 2000
@@ -76,6 +77,125 @@ def _try_import_reportspg():
     except Exception:
         return {}
 
+def _load_master_target_brand() -> dict:
+    """Membaca isi master_target_brand.json jika tersedia."""
+    candidate_paths = [
+        Path("master_target_brand.json"),
+        Path("data/master_target_brand.json"),
+        Path(__file__).resolve().parent / "master_target_brand.json",
+        Path(__file__).resolve().parent.parent / "master_target_brand.json",
+        Path(__file__).resolve().parent.parent.parent / "master_target_brand.json",
+    ]
+    for path in candidate_paths:
+        if path.exists():
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+    return {}
+
+
+def _extract_spg_target_from_json(master_data: dict, key_name: str) -> int | None:
+    """Mencari nilai target SPG berdasarkan nama brand atau tim di master_target_brand.json."""
+    if not master_data or not key_name:
+        return None
+
+    target_key_norm = str(key_name).strip().lower()
+    candidate_fields = ("target_spg", "target_harian_spg", "target_per_spg", "daily_target_spg", "target")
+
+    def _parse_int(val) -> int | None:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return int(val)
+        if isinstance(val, dict):
+            for field in candidate_fields:
+                if field in val and val[field] is not None:
+                    parsed = _parse_int(val[field])
+                    if parsed is not None:
+                        return parsed
+        return None
+
+    # Pencocokan langsung (case-insensitive)
+    for k, v in master_data.items():
+        if str(k).strip().lower() == target_key_norm:
+            parsed = _parse_int(v)
+            if parsed is not None:
+                return parsed
+
+    # Pencocokan substring jika nama tim/brand mengandung kata kunci di JSON
+    for k, v in master_data.items():
+        k_norm = str(k).strip().lower()
+        if k_norm and (k_norm in target_key_norm or target_key_norm in k_norm):
+            parsed = _parse_int(v)
+            if parsed is not None:
+                return parsed
+
+    return None
+
+def _resolve_spg_target_for_team(
+    team_name: str,
+    team_rows: pd.DataFrame | None = None,
+    fallback_spg_target: int = 40,
+) -> int:
+    """Menentukan target harian per SPG dari master_target_brand.json."""
+    master_data = _load_master_target_brand()
+
+    # 1. Cek target per brand dari master_target_brand.json
+    if master_data and team_rows is not None and not team_rows.empty and "Brand_Rokok" in team_rows.columns:
+        brands = (
+            team_rows["Brand_Rokok"]
+            .dropna()
+            .astype(str)
+            .map(lambda b: b.strip())
+        )
+        brand_targets = []
+        for b in dict.fromkeys(brands):
+            if not b or b == "-":
+                continue
+            val = _extract_spg_target_from_json(master_data, b)
+            if val is not None:
+                brand_targets.append(val)
+        if brand_targets:
+            return int(round(sum(brand_targets) / len(brand_targets)))
+
+    # 2. Cek kecocokan nama tim di master_target_brand.json
+    if master_data and team_name:
+        team_val = _extract_spg_target_from_json(master_data, team_name)
+        if team_val is not None:
+            return int(team_val)
+
+    # 3. Fallback ke aturan nama tim bawaan
+    t_lower = str(team_name or "").strip().lower()
+    for key_word, tgt in TEAM_SPG_TARGET_RULES.items():
+        if key_word in t_lower:
+            return int(tgt)
+
+    # 4. Fallback ke reportspg bila tersedia
+    helpers = _try_import_reportspg()
+    get_target = helpers.get("get_target_for_brand")
+    clean_brand = helpers.get("clean_brand_target_name")
+    if (
+        callable(get_target)
+        and callable(clean_brand)
+        and team_rows is not None
+        and not team_rows.empty
+        and "Brand_Rokok" in team_rows.columns
+    ):
+        brands = (
+            team_rows["Brand_Rokok"]
+            .dropna()
+            .astype(str)
+            .map(lambda b: str(clean_brand(b)).strip())
+        )
+        brands = [b for b in brands if b and b != "-"]
+        if brands:
+            targets = [int(get_target(b, "target_spg", fallback_spg_target)) for b in dict.fromkeys(brands)]
+            if targets:
+                return int(round(sum(targets) / len(targets)))
+
+    return int(fallback_spg_target)
 
 # ---------------------------------------------------------------------------
 # POIN 3 — PRODUCTIVITY / EFFICIENCY REPORT
@@ -304,6 +424,8 @@ def _get_daily_target_map(work: pd.DataFrame, start_date=None, end_date=None) ->
     )
     return {str(team): int(default_target_spg) for team in teams}
     
+
+
 
 def build_daily_team_target_report(
     df_sales: pd.DataFrame,
