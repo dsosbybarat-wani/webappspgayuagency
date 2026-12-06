@@ -426,49 +426,59 @@ def render_trend_comparison(df_sales: pd.DataFrame) -> None:
 # ---------------------------------------------------------------------------
 # POIN 8 — CROSS-TAB DEMOGRAFI × BRAND
 # ---------------------------------------------------------------------------
+def _find_col(df: pd.DataFrame, candidates: list[str]) -> str | None:
+    cols_map = {str(c).strip().casefold(): c for c in df.columns}
+    for cand in candidates:
+        found = cols_map.get(cand.strip().casefold())
+        if found is not None:
+            return found
+    return None
+
+
 def build_demografi_crosstab(df_sales: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Kembalikan 3 cross-tab: Gender × Brand, Umur × Brand, Kota × Brand."""
     if df_sales is None or df_sales.empty:
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
 
     work = df_sales.copy()
+    qty_col = _find_col(work, ["Jumlah_Bungkus", "Qty", "Jumlah"])
+    if qty_col:
+        work["Jumlah_Bungkus"] = pd.to_numeric(work[qty_col], errors="coerce").fillna(0)
+    else:
+        work["Jumlah_Bungkus"] = 1
 
-    # --- Bersihkan kolom yang dipakai ---
-    # 1. Pastikan Jumlah_Bungkus numerik
-    work["Jumlah_Bungkus"] = pd.to_numeric(
-        work["Jumlah_Bungkus"], errors="coerce"
-    ).fillna(0)
-
-    # 2. Bersihkan string: strip, ganti kosong/nan/- jadi "(Tidak Diisi)"
     def _clean_col(series, fallback="(Tidak Diisi)"):
         s = series.astype(str).str.strip()
-        mask = s.str.casefold().isin({"", "nan", "none", "-", "null"})
-        s = s.mask(mask, fallback)
-        return s
+        mask = s.str.casefold().isin({"", "nan", "none", "-", "null", "<na>"})
+        return s.mask(mask, fallback)
 
-    work["Gender"] = _clean_col(work["Gender"]) if "Gender" in work.columns else "(Tidak Diisi)"
-    work["Brand_Rokok"] = _clean_col(work["Brand_Rokok"]) if "Brand_Rokok" in work.columns else "(Tidak Diisi)"
-    work["Range_Umur"] = _clean_col(work["Range_Umur"]) if "Range_Umur" in work.columns else "(Tidak Diisi)"
-    work["Kota_Kab"] = _clean_col(work["Kota_Kab"]) if "Kota_Kab" in work.columns else "(Tidak Diisi)"
+    col_map = {
+        "Gender": _find_col(work, ["Gender", "Jenis_Kelamin", "JK"]),
+        "Brand_Rokok": _find_col(work, ["Brand_Rokok", "Brand", "Merek"]),
+        "Range_Umur": _find_col(work, ["Range_Umur", "Umur", "Kelompok_Umur", "Usia"]),
+        "Kota_Kab": _find_col(work, ["Kota_Kab", "Kota", "Kabupaten", "Kab_Kota"]),
+    }
 
-    # 3. Helper crosstab yang aman
-    def _safe_crosstab(index_col, columns_col, values_col):
+    for target_col, src_col in col_map.items():
+        if src_col:
+            work[target_col] = _clean_col(work[src_col])
+        else:
+            work[target_col] = "(Tidak Diisi)"
+
+    def _safe_crosstab(index_col: str, columns_col: str, values_col: str) -> pd.DataFrame:
         try:
-            # Buang baris yang index/column-nya kosong (setelah cleaning harusnya tidak ada)
-            sub = work[[index_col, columns_col, values_col]].dropna()
-            if sub.empty:
-                return pd.DataFrame()
-            # Cek minimal ada 1 nilai unik di index & columns
-            if sub[index_col].nunique() == 0 or sub[columns_col].nunique() == 0:
+            sub = work[[index_col, columns_col, values_col]].copy()
+            sub[values_col] = pd.to_numeric(sub[values_col], errors="coerce").fillna(0)
+            if sub.empty or sub[index_col].nunique() == 0 or sub[columns_col].nunique() == 0:
                 return pd.DataFrame()
             return pd.crosstab(
-                sub[index_col],
-                sub[columns_col],
+                sub[index_col].astype(str),
+                sub[columns_col].astype(str),
                 values=sub[values_col],
                 aggfunc="sum",
                 fill_value=0,
             )
-        except (TypeError, ValueError, KeyError):
+        except Exception:
             return pd.DataFrame()
 
     gender_brand = _safe_crosstab("Gender", "Brand_Rokok", "Jumlah_Bungkus")
