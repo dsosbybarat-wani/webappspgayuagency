@@ -815,6 +815,7 @@ def render_daily_team_target_report(
         hide_index=True,
     )
 
+    df_billing_preview = build_daily_team_billing_df(harian_filt)
     billing_bytes = _build_billing_excel_bytes(harian_filt)
     safe_team_tag = (
         "semua_team"
@@ -827,14 +828,31 @@ def render_daily_team_target_report(
         else "".join(ch if ch.isalnum() else "_" for ch in str(selected_week).lower()).strip("_")
     )
 
-    st.download_button(
-        label="⬇️ Download Excel Tagihan Harian per Team (.xlsx)",
-        data=billing_bytes,
-        file_name=f"tagihan_harian_{safe_team_tag}_{safe_week_tag}.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        use_container_width=True,
-        key="eval_adv_btn_download_tagihan_harian_team",
-    )
+    col_prev, col_dl = st.columns(2)
+    with col_prev:
+        show_preview = bool(st.session_state.get("eval_adv_show_billing_preview", False))
+        prev_label = "🙈 Sembunyikan Preview Tagihan" if show_preview else "👁️ Preview Tagihan"
+        if st.button(prev_label, key="eval_adv_btn_preview_tagihan", use_container_width=True):
+            st.session_state["eval_adv_show_billing_preview"] = not show_preview
+            st.rerun()
+    with col_dl:
+        st.download_button(
+            label="⬇️ Download Excel Tagihan Harian per Team (.xlsx)",
+            data=billing_bytes,
+            file_name=f"tagihan_harian_{safe_team_tag}_{safe_week_tag}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+            key="eval_adv_btn_download_tagihan_harian_team",
+        )
+
+    if st.session_state.get("eval_adv_show_billing_preview", False):
+        st.markdown("#### 🧾 Preview Rincian Tagihan Harian per Team")
+        st.caption(
+            "Aturan: Fee SPG = Rp350.000/SPG | Fee Supervisi = Rp200.000 per unit supervisi "
+            "(1 supervisi membawahi 2 SPG) | Management Fee = 15% jika Capai Target, "
+            "10% jika Tidak Capai dari (Fee SPG + Fee Supervisi)."
+        )
+        st.dataframe(df_billing_preview, use_container_width=True, hide_index=True)
 
 
 # ---------------------------------------------------------------------------
