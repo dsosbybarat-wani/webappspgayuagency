@@ -104,6 +104,7 @@ GEO_TAG_REQUIRE_POLYGON = "require_polygon"
 GEO_TAG_ALLOW_OUTSIDE = "allow_outside"
 MASTER_BUMO_FILE = "Master_BUMO.xlsx"
 BUMO_MANUAL_SENTINEL = "➕ Lainnya (Ketik Manual)"
+RESTORE_BOOT_FLAG_FILE = ".supabase_boot_restored.flag"
 
 WARKOP_GEOJSON_FILE = MASTER_LOKASI_FILE
 
@@ -332,6 +333,7 @@ def save_geo_tag_mode(mode: str) -> None:
     if mode not in {GEO_TAG_REQUIRE_POLYGON, GEO_TAG_ALLOW_OUTSIDE}:
         raise ValueError(f"Mode geotag tidak valid: {mode}")
     write_json_atomic(GEO_TAG_SETTINGS_FILE, {"mode": mode})
+    trigger_auto_supabase_backup("Pengaturan Geotag")
 
 
 def can_submit_spg_sale(mode: str, gps_available: bool, is_inside_geofence: bool) -> bool:
@@ -1186,6 +1188,7 @@ def save_master_akses(akses_cfg: dict) -> bool:
         },
     }
     write_json_atomic(MASTER_AKSES_FILE, payload)
+    trigger_auto_supabase_backup("PIN & Hak Akses")
     return True
 
 
@@ -1366,6 +1369,34 @@ def post_supabase_backup(snapshot):
             f"Supabase mengembalikan HTTP {response.status_code}: {response.text[:500]}"
         ) from exc
 
+def trigger_auto_supabase_backup(context_label: str = "Pengaturan") -> None:
+    """Menjalankan backup otomatis ke Supabase setelah Admin menyimpan perubahan."""
+    try:
+        snapshot = load_supabase_backup_data()
+        post_supabase_backup(snapshot)
+        st.toast(f"☁️ Auto-backup ke Supabase berhasil ({context_label}).", icon="✅")
+    except Exception as exc:
+        st.warning(
+            f"⚠️ Perubahan tersimpan secara lokal, namun auto-backup ke Supabase tertunda ({exc}). "
+            "Silakan coba klik 'Backup ke Supabase' secara manual jika koneksi sudah stabil."
+        )
+
+
+def watch_schedule_files_for_auto_backup() -> None:
+    """Mendeteksi jika file Jadwal SPG atau Detail Jadwal baru saja disimpan, lalu auto-backup ke Supabase."""
+    current_sig = (
+        _file_mtime(JADWAL_SPG_FILE),
+        _file_mtime(SCHEDULE_DETAIL_FILE),
+    )
+    sig_key = "_last_backed_up_schedule_sig"
+    if sig_key not in st.session_state:
+        st.session_state[sig_key] = current_sig
+        return
+
+    if current_sig != st.session_state[sig_key]:
+        st.session_state[sig_key] = current_sig
+        trigger_auto_supabase_backup("Perubahan / Tambahan Jadwal SPG")
+
 
 def get_latest_supabase_backup():
     supabase_url, supabase_key = get_supabase_config()
@@ -1433,6 +1464,7 @@ def load_supabase_backup_data():
             "akses_user": read_json_file(MASTER_AKSES_FILE),
             "status_warkop": read_json_file(WARKOP_VISIT_STATUS_FILE),
             "pengaturan_geotag": read_json_file(GEO_TAG_SETTINGS_FILE),
+            "stok_supervisi": read_json_file(STOK_SUPERVISI_FILE),
         },
     }
 
@@ -1514,7 +1546,11 @@ def restore_supabase_backup(snapshot):
             file_contents[GEO_TAG_SETTINGS_FILE] = json.dumps(
                 geotag_settings, ensure_ascii=False, indent=2
             ).encode("utf-8")
-
+    if "stok_supervisi" in master_data and master_data["stok_supervisi"] is not None:
+        file_contents[STOK_SUPERVISI_FILE] = json.dumps(
+            master_data["stok_supervisi"], ensure_ascii=False, indent=2
+        ).encode("utf-8")
+        
     staged_files = {}
     try:
         for file_path, content in file_contents.items():
@@ -1537,6 +1573,34 @@ def restore_supabase_backup(snapshot):
         for staged_path in staged_files.values():
             if os.path.exists(staged_path):
                 os.remove(staged_path)
+
+@st.cache_resource(show_spinner=False)
+def auto_restore_from_supabase_on_startup() -> dict:
+    """Memulihkan backup terbaru dari Supabase secara otomatis 1x saat server baru menyala/restart."""
+    if os.path.exists(RESTORE_BOOT_FLAG_FILE):
+        return {"status": "skipped", "message": "Sudah dipulihkan pada sesi server ini."}
+
+    try:
+        backup = get_latest_supabase_backup()
+        snapshot = backup.get("data")
+        if not isinstance(snapshot, dict) or snapshot.get("backup_version") != 1:
+            return {"status": "skipped", "message": "Format backup Supabase tidak valid."}
+
+        restore_supabase_backup(snapshot)
+        st.cache_data.clear()
+
+        with open(RESTORE_BOOT_FLAG_FILE, "w", encoding="utf-8") as flag_file:
+            flag_file.write(
+                f"restored_at={datetime.utcnow().isoformat()}Z\n"
+                f"backup_created_at={backup.get('created_at', '')}\n"
+            )
+
+        return {
+            "status": "restored",
+            "created_at": backup.get("created_at", ""),
+        }
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
 
 # Source: core/supabase_sql.py
 def get_supabase_database_url():
@@ -1712,6 +1776,7 @@ def load_jadwal_spg():
 def save_jadwal_spg(df):
     try:
         write_dataframe_atomic(df, JADWAL_SPG_FILE)
+        trigger_auto_supabase_backup("Jadwal SPG")
         return True
     except Exception as exc:
         st.error(f"Gagal menyimpan file Jadwal SPG {JADWAL_SPG_FILE}: {exc}")
@@ -1954,6 +2019,7 @@ def save_target_rules(rules):
     cleaned = rules if isinstance(rules, dict) else {}
     write_json_atomic(MASTER_TARGET_FILE, cleaned)
     refresh_target_rules()
+    trigger_auto_supabase_backup("Merek & Target")
 
 
 def normalize_brand_key(brand):
@@ -5234,7 +5300,9 @@ def render_admin_records():
 # Source: pages/admin/schedule.py
 def render_admin_schedule():
     st.markdown("## 📅 Entry & Monitoring Jadwal SPG (Kecamatan, Team & Tanggal)")
+    watch_schedule_files_for_auto_backup()
     render_schedule_entry()
+    watch_schedule_files_for_auto_backup()
     st.stop()
 
 
@@ -5969,14 +6037,16 @@ def render_admin_today_schedule():
     today = (datetime.utcnow() + timedelta(hours=7)).date()
     st.markdown("## 📅 Jadwal Hari Ini")
     st.caption(f"Jadwal team dan detail penugasan untuk {today.strftime('%d-%m-%Y')}.")
+    watch_schedule_files_for_auto_backup()
     render_today_schedule_editor(today)
+    watch_schedule_files_for_auto_backup()
     _render_today_team_sales(today)
 
     if st.button("⬅️ Kembali ke Dashboard", key="btn_back_admin_today"):
         st.session_state["admin_view"] = "Dashboard"
         st.rerun()
     st.stop()
-
+    
 # Source: pages/admin/sidebar.py
 def _render_admin_sidebar_button(label: str, view: str, key: str) -> None:
     if st.button(
@@ -6504,6 +6574,7 @@ def save_harga_konsumen(harga_map: dict) -> bool:
             except (ValueError, TypeError):
                 cleaned[label] = 0
     write_json_atomic(MASTER_HARGA_FILE, cleaned)
+    trigger_auto_supabase_backup("Harga Konsumen")
     return True
 
 
@@ -6552,6 +6623,7 @@ def save_warkop_visit_status_map(status_map: dict) -> bool:
             else:
                 cleaned[str(k)] = VISIT_STATUS_WAJIB
         write_json_atomic(WARKOP_VISIT_STATUS_FILE, cleaned)
+        trigger_auto_supabase_backup("Status Kunjungan Warkop")
         return True
     except Exception as e:
         st.error(f"Gagal menyimpan status warkop wajib/tidak wajib: {e}")
@@ -7413,6 +7485,7 @@ def save_master_team_names(team_names_dict):
                 for i in range(1, 21)
             },
         )
+        trigger_auto_supabase_backup("Nama Team")
         return True
     except Exception as e:
         st.error(f"Gagal menyimpan master nama team: {e}")
@@ -7445,6 +7518,7 @@ def save_master_team_brands(team_brands):
             for team, brands in team_brands.items()
         }
         write_json_atomic(MASTER_TEAM_BRAND_FILE, cleaned_data)
+        trigger_auto_supabase_backup("Alokasi Brand Team")
         return True
     except Exception as e:
         st.error(f"❌ Gagal menyimpan ke `{MASTER_TEAM_BRAND_FILE}`: {e}")
@@ -7462,6 +7536,7 @@ def load_master_plat_kendaraan():
 
 def save_master_plat_kendaraan(plat_list):
     write_json_atomic(MASTER_PLAT_FILE, plat_list)
+    trigger_auto_supabase_backup("Plat Kendaraan")
 
 
 def load_master_spgs():
@@ -7471,7 +7546,7 @@ def load_master_spgs():
 
 def save_master_spgs(spgs):
     write_json_atomic(MASTER_SPG_FILE, spgs)
-
+    trigger_auto_supabase_backup("Master Nama SPG")
 
 def load_master_supervisors():
     data = _read_json_safe(MASTER_SUPERVISI_FILE)
@@ -7503,9 +7578,11 @@ def save_master_supervisors(names):
             cleaned.append(name)
             seen.add(name.casefold())
     write_json_atomic(MASTER_SUPERVISI_FILE, cleaned)
+    trigger_auto_supabase_backup("Master Supervisi")
+
 
 def load_master_bumo() -> list[str]:
-    """Membaca daftar Merk / Brand dari Master_BUMO.xlsx untuk quick search BUMO."""
+    """Membaca daftar Merk / Brand dari Master_Bumo.xlsx untuk quick search BUMO."""
     if not os.path.exists(MASTER_BUMO_FILE):
         return []
     try:
@@ -7513,7 +7590,6 @@ def load_master_bumo() -> list[str]:
         if df_bumo is None or df_bumo.empty:
             return []
 
-        # Cari kolom yang mengandung kata 'merk' atau 'brand'
         col_merk = next(
             (
                 c
@@ -7534,8 +7610,6 @@ def load_master_bumo() -> list[str]:
         return items
     except Exception:
         return []
-
-
 
 
 
@@ -8051,9 +8125,17 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
 
 
 def run_app():
-
-
     render_global_styles()
+
+    boot_restore = auto_restore_from_supabase_on_startup()
+    if boot_restore.get("status") == "restored":
+        st.toast(
+            f"☁️ Data & pengaturan dipulihkan otomatis dari Supabase "
+            f"({boot_restore.get('created_at', 'terbaru')}).",
+            icon="🔄",
+        )
+        
+    
     # SESSION STATE
     # ====================================================
 
