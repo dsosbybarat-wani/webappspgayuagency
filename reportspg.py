@@ -2324,50 +2324,6 @@ def _build_team_route_records(
     return route_records
 
 
-@st.cache_data(show_spinner=False)
-def _load_warkop_titik_cached(filepath: str, mtime: float) -> pd.DataFrame:
-    df_w = load_warkop_titik(filepath, mtime)
-    if df_w is None or df_w.empty:
-        return pd.DataFrame()
-
-    df_w = df_w.copy()
-    nama_s = df_w.get("Nama", pd.Series("-", index=df_w.index)).fillna("-").astype(str)
-    alamat_s = df_w.get("Alamat", pd.Series("-", index=df_w.index)).fillna("-").astype(str)
-    sektor_s = df_w.get("Sektor", pd.Series("-", index=df_w.index)).fillna("-").astype(str)
-
-    df_w["Tooltip_Text"] = (
-        "Nama Warkop/LKK: " + nama_s
-        + "\nAlamat: " + alamat_s
-        + "\nKecamatan/Sektor: " + sektor_s
-    )
-    return df_w
-
-
-def _build_filtered_sales_tooltip(df: pd.DataFrame) -> pd.Series:
-    urutan_s = "#" + df["Urutan"].astype(str) + " (Jam: " + df["Jam_Label"].astype(str) + ")"
-    warkop_s = df.get("Warkop_LKK", pd.Series("-", index=df.index)).fillna("-").astype(str)
-    kota_s = df.get("Kota_Kab", pd.Series("-", index=df.index)).fillna("-").astype(str)
-    kec_s = df.get("Kecamatan", pd.Series("-", index=df.index)).fillna("-").astype(str)
-    team_s = df.get("Promotor", pd.Series("-", index=df.index)).fillna("-").astype(str)
-    spg_s = df.get("Nama_SPG", pd.Series("-", index=df.index)).fillna("-").astype(str)
-    plat_s = df.get("Plat_Mobil", pd.Series("-", index=df.index)).fillna("-").astype(str)
-    brand_s = df.get("Brand_Rokok", pd.Series("-", index=df.index)).fillna("-").astype(str)
-    bks_s = df.get("Jumlah_Bungkus", pd.Series("-", index=df.index)).fillna("-").astype(str)
-    coord_s = df["Koordinat_Str"].fillna("-").astype(str)
-    waktu_s = df.get("Waktu", pd.Series("-", index=df.index)).fillna("-").astype(str)
-
-    return (
-        "Kunjungan Ke: " + urutan_s
-        + "\nWarkop/LKK: " + warkop_s
-        + "\nWilayah: " + kota_s + " / " + kec_s
-        + "\nTeam: " + team_s
-        + "\nSPG: " + spg_s
-        + "\nPlat: " + plat_s
-        + "\nBrand & Penjualan: " + brand_s + " (" + bks_s + " bks)"
-        + "\nKoordinat: " + coord_s
-        + "\nWaktu: " + waktu_s
-    )
-
 MAP_POLYGON_SIMPLIFY_TOLERANCE_DEGREES = 0.00002
 
 
@@ -4466,26 +4422,7 @@ def render_admin_map():
             df_filtered_map = df_filtered_map[df_filtered_map["Nama_SPG"].astype(str) == pilih_spg]
         if pilih_tgl != "Semua Tanggal":
             df_filtered_map = df_filtered_map[df_filtered_map["Tanggal"].astype(str) == pilih_tgl]
-        
-        default_tampilkan_label = len(df_filtered_map) <= 100
-        if "peta_toggle_label" not in st.session_state:
-            st.session_state["peta_toggle_label"] = default_tampilkan_label
 
-        col_opt1, col_opt2 = st.columns([0.65, 0.35])
-        with col_opt1:
-            mode_warna_titik = st.selectbox(
-                "Warna Titik Kunjungan",
-                options=["Per Tanggal", "Per Nama SPG", "Seragam (Oranye)"],
-                key="peta_warna_titik",
-            )
-        with col_opt2:
-            st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-            tampilkan_label = st.checkbox(
-                "Tampilkan label urutan & jam",
-                value=True,
-                key="peta_toggle_label",
-            )
-            
         relevant_kotas = []
         if not df_filtered_map.empty and "Kota_Kab" in df_filtered_map.columns:
             seen_kota = set()
@@ -4629,7 +4566,7 @@ def render_admin_map():
     # LAYER TITIK WARKOP PUTIH (data disiapkan di sini,
     # layer-nya ditambahkan PALING AKHIR agar di atas orange)
     # ============================================================
-    df_warkop_titik = _load_warkop_titik_cached(
+    df_warkop_titik = load_warkop_titik(
         WARKOP_GEOJSON_FILE,
         _file_mtime(WARKOP_GEOJSON_FILE),
     )
@@ -4640,7 +4577,7 @@ def render_admin_map():
         key="chk_semua_warkop_peta",
     )
 
-    if not tampilkan_semua_warkop and kecamatan_peta_terpilih and not df_warkop_titik.empty:
+    if not tampilkan_semua_warkop and kecamatan_peta_terpilih:
         sektor_set = {str(s).strip().casefold() for s in kecamatan_peta_terpilih}
         df_warkop_titik = df_warkop_titik[
             df_warkop_titik["Sektor"].str.strip().str.casefold().isin(sektor_set)
@@ -4648,9 +4585,19 @@ def render_admin_map():
 
     if not df_warkop_titik.empty:
         st.caption(f"⚪ Menampilkan {len(df_warkop_titik)} titik warkop sesuai polygon sektor / kecamatan.")
+        df_warkop_titik = df_warkop_titik.copy()
+        df_warkop_titik["Tooltip_Text"] = df_warkop_titik.apply(
+            lambda row: _build_map_tooltip_text(
+                [
+                    ("Nama Warkop/LKK", row["Nama"]),
+                    ("Alamat", row["Alamat"]),
+                    ("Kecamatan/Sektor", row["Sektor"]),
+                ]
+            ),
+            axis=1,
+        )
     else:
         st.caption("ℹ️ Tidak ada titik warkop yang bisa ditampilkan (cek file Excel / filter kecamatan).")
-    
 
     # ============================================================
     # LAYER RUTE & TITIK PENJUALAN (hanya jika ada data)
@@ -4680,7 +4627,32 @@ def render_admin_map():
         df_filtered_map["Link_Google_Maps"] = (
             "https://www.google.com/maps/search/?api=1&query=" + _lat_str + "," + _lon_str
         )
-        df_filtered_map["Tooltip_Text"] = _build_filtered_sales_tooltip(df_filtered_map)
+        df_filtered_map["Tooltip_Text"] = df_filtered_map.apply(
+            lambda row: _build_map_tooltip_text(
+                [
+                    (
+                        "Kunjungan Ke",
+                        f"#{row['Urutan']} (Jam: {row['Jam_Label']})",
+                    ),
+                    ("Warkop/LKK", row.get("Warkop_LKK")),
+                    (
+                        "Wilayah",
+                        f"{row.get('Kota_Kab', '-')} / {row.get('Kecamatan', '-')}",
+                    ),
+                    ("Team", row.get("Promotor")),
+                    ("SPG", row.get("Nama_SPG")),
+                    ("Plat", row.get("Plat_Mobil")),
+                    (
+                        "Brand & Penjualan",
+                        f"{row.get('Brand_Rokok', '-')} "
+                        f"({row.get('Jumlah_Bungkus', '-')} bks)",
+                    ),
+                    ("Koordinat", row.get("Koordinat_Str")),
+                    ("Waktu", row.get("Waktu")),
+                ]
+            ),
+            axis=1,
+        )
 
         point_palette_rgba = [
             [234, 88, 12, 235],
@@ -7980,9 +7952,8 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
         r_detail["Uang_Merk_Rp"] = uang_b
         rows_stok_rekap.append(r_detail)
 
-    df_stok_rekap = pd.DataFrame(rows_stok_rekap) if rows_stok_rekap else pd.DataFrame()
-
-    if not df_stok_rekap.empty:
+    if rows_stok_rekap:
+        df_stok_rekap = pd.DataFrame(rows_stok_rekap)
         render_toggleable_dataframe(
             format_sales_table(df_stok_rekap),
             state_key="view_tbl_rep_stok_rekap",
@@ -8002,45 +7973,6 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
     else:
         st.info("Belum ada data stok atau merk untuk direkap.")
 
-# --- TOMBOL REVIEW VERTIKAL (MOBILE-FRIENDLY) + GRAND TOTAL UANG ---
-    review_vert_key = f"review_vert_stok_{team_name}_{target_date_str}"
-    is_vert_open = bool(st.session_state.get(review_vert_key, False))
-    btn_vert_label = (
-        "🙈 Tutup Review Vertikal"
-        if is_vert_open
-        else "📱 Review Hasil Vertikal & Grand Total Uang"
-    )
-    if st.button(
-        btn_vert_label,
-        key=f"btn_{review_vert_key}",
-        use_container_width=True,
-    ):
-        st.session_state[review_vert_key] = not is_vert_open
-        st.rerun()
-
-    if st.session_state.get(review_vert_key, False):
-        grand_total_uang = (
-            int(df_stok_rekap["Uang_Merk_Rp"].sum())
-            if not df_stok_rekap.empty and "Uang_Merk_Rp" in df_stok_rekap.columns
-            else 0
-        )
-        st.success(
-            f"**{escape(str(team_name))}** • 💵 **GRAND TOTAL UANG ({target_date_str}):** "
-            f"**Rp {format_indonesian_number(grand_total_uang)}**"
-        )
-        if rows_stok_rekap:
-            for r_item in rows_stok_rekap:
-                with st.container(border=True):
-                    st.markdown(
-                        f"• **Merk Rokok:** {escape(str(r_item['Merk_Rokok']))}<br/>"
-                        f"• **Stok Dibawa:** {format_indonesian_number(r_item['Stok_Dibawa'])}<br/>"
-                        f"• **Total Terjual:** {format_indonesian_number(r_item['Total_Terjual_SPG'])}<br/>"
-                        f"• **Sisa Stok:** {format_indonesian_number(r_item['Sisa_Stok'])}",
-                        unsafe_allow_html=True,
-                    )
-        else:
-            st.caption("Belum ada data rekap untuk ditampilkan.")
- 
     st.markdown("---")
     # --- 4. REKAP KUNJUNGAN WARKOP / LKK HARI INI ---
     st.markdown(f"### 4️⃣ Rekap Kunjungan Warkop / LKK ({target_date_str})")
