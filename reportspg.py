@@ -4466,7 +4466,7 @@ def render_admin_map():
             df_filtered_map = df_filtered_map[df_filtered_map["Nama_SPG"].astype(str) == pilih_spg]
         if pilih_tgl != "Semua Tanggal":
             df_filtered_map = df_filtered_map[df_filtered_map["Tanggal"].astype(str) == pilih_tgl]
-        
+
         default_tampilkan_label = len(df_filtered_map) <= 100
         if "peta_toggle_label" not in st.session_state:
             st.session_state["peta_toggle_label"] = default_tampilkan_label
@@ -4482,10 +4482,9 @@ def render_admin_map():
             st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
             tampilkan_label = st.checkbox(
                 "Tampilkan label urutan & jam",
-                value=True,
                 key="peta_toggle_label",
             )
-            
+                    
         relevant_kotas = []
         if not df_filtered_map.empty and "Kota_Kab" in df_filtered_map.columns:
             seen_kota = set()
