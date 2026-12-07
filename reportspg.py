@@ -4444,6 +4444,17 @@ def render_admin_map():
             list_tgl_filter = ["Semua Tanggal"] + sorted(df_peta_all["Tanggal"].dropna().astype(str).unique().tolist(), reverse=True)
             pilih_tgl = st.selectbox("Filter Tanggal", list_tgl_filter, key="peta_filter_tgl")
 
+        df_filtered_map = df_peta_all.copy()
+        if pilih_team != "Semua Team":
+            df_filtered_map = df_filtered_map[df_filtered_map["Promotor"].astype(str) == pilih_team]
+        if pilih_spg != "Semua SPG":
+            df_filtered_map = df_filtered_map[df_filtered_map["Nama_SPG"].astype(str) == pilih_spg]
+        if pilih_tgl != "Semua Tanggal":
+            df_filtered_map = df_filtered_map[df_filtered_map["Tanggal"].astype(str) == pilih_tgl]
+
+        if "peta_toggle_label" not in st.session_state:
+            st.session_state["peta_toggle_label"] = len(df_filtered_map) <= 100
+
         col_opt1, col_opt2 = st.columns([0.65, 0.35])
         with col_opt1:
             mode_warna_titik = st.selectbox(
@@ -4455,10 +4466,9 @@ def render_admin_map():
             st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
             tampilkan_label = st.checkbox(
                 "Tampilkan label urutan & jam",
-                value=True,
                 key="peta_toggle_label",
             )
-
+            
         df_filtered_map = df_peta_all.copy()
         if pilih_team != "Semua Team":
             df_filtered_map = df_filtered_map[df_filtered_map["Promotor"].astype(str) == pilih_team]
