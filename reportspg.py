@@ -4633,7 +4633,7 @@ def render_admin_map():
         WARKOP_GEOJSON_FILE,
         _file_mtime(WARKOP_GEOJSON_FILE),
     )
-        tampilkan_semua_warkop = st.checkbox(
+    tampilkan_semua_warkop = st.checkbox(
         "Tampilkan semua titik warkop (abaikan filter kecamatan)",
         value=not bool(kecamatan_peta_terpilih),
         key="chk_semua_warkop_peta",
