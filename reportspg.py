@@ -7061,14 +7061,17 @@ def render_google_sheet_backup_controls():
         if btn_backup_gs:
             try:
                 with st.spinner("Mem-backup data ke Google Sheet..."):
+                    gs_token = st.secrets.get(
+                        "GOOGLE_SHEET_TOKEN",
+                        os.environ.get("GOOGLE_SHEET_TOKEN", ""),
+                    )
                     snapshot = load_supabase_backup_data()
-                    ds = snapshot["datasets"]
                     payload = {
                         "action": "backup",
-                        "rekap_laporan": ds["rekap_laporan"],
-                        "rekap_supervisi": ds["rekap_supervisi"],
-                        "jadwal_spg": ds["jadwal_spg"],
-                        "master_warkop": ds["master_warkop"],
+                        "token": gs_token,
+                        "backup_version": snapshot.get("backup_version", 1),
+                        "datasets": snapshot["datasets"],
+                        "master_data": snapshot["master_data"],
                     }
                     res_json = post_google_sheet(payload)
                     if res_json.get("status") == "success":
@@ -7077,6 +7080,8 @@ def render_google_sheet_backup_controls():
                         st.error("❌ " + res_json.get("message", "Gagal backup."))
             except Exception as e:
                 st.error(f"Error backup: {e}")
+        
+
         if btn_backup_supabase:
             try:
                 with st.spinner("Mem-backup data ke Supabase..."):
@@ -7104,9 +7109,20 @@ def render_google_sheet_backup_controls():
         if btn_load_gs:
             try:
                 with st.spinner("Memuat data dari Google Sheet..."):
-                    res_json = post_google_sheet({"action": "load"})
+                    gs_token = st.secrets.get(
+                        "GOOGLE_SHEET_TOKEN",
+                        os.environ.get("GOOGLE_SHEET_TOKEN", ""),
+                    )
+                    res_json = post_google_sheet(
+                        {"action": "load", "token": gs_token}
+                    )
                     if res_json.get("status") == "success":
-                        data_gs = res_json.get("data", {})
+                        raw_data_gs = res_json.get("data", {})
+                        data_gs = (
+                            raw_data_gs.get("datasets", raw_data_gs)
+                            if isinstance(raw_data_gs, dict)
+                            else {}
+                        )
                         _backup_restore_preview("Google Sheet", data_gs)
                         st.session_state[pending_restore_key] = {
                             "source": "Google Sheet",
@@ -7118,6 +7134,7 @@ def render_google_sheet_backup_controls():
                         st.error("❌ " + res_json.get("message", "Gagal load."))
             except Exception as e:
                 st.error(f"Error load: {e}")
+        
 
         pending_restore = st.session_state.get(pending_restore_key)
         if pending_restore:
