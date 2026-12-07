@@ -4407,6 +4407,9 @@ def render_admin_map():
     df_peta_all = load_admin_dashboard_sales()
     layers_list = []
     view_state = None
+    df_filtered_map = pd.DataFrame()
+    mode_warna_titik = "Per Tanggal"
+    tampilkan_label = False
 
     # ============================================================
     # FILTER (hanya jika ada data penjualan)
@@ -4468,34 +4471,7 @@ def render_admin_map():
                 "Tampilkan label urutan & jam",
                 key="peta_toggle_label",
             )
-            
-        df_filtered_map = df_peta_all.copy()
-        if pilih_team != "Semua Team":
-            df_filtered_map = df_filtered_map[df_filtered_map["Promotor"].astype(str) == pilih_team]
-        if pilih_spg != "Semua SPG":
-            df_filtered_map = df_filtered_map[df_filtered_map["Nama_SPG"].astype(str) == pilih_spg]
-        if pilih_tgl != "Semua Tanggal":
-            df_filtered_map = df_filtered_map[df_filtered_map["Tanggal"].astype(str) == pilih_tgl]
 
-        if "peta_toggle_label" not in st.session_state:
-            st.session_state["peta_toggle_label"] = len(df_filtered_map) <= 100
-
-        col_opt1, col_opt2 = st.columns([0.65, 0.35])
-        with col_opt1:
-            mode_warna_titik = st.selectbox(
-                "Warna Titik Kunjungan",
-                options=["Per Tanggal", "Per Nama SPG", "Seragam (Oranye)"],
-                key="peta_warna_titik",
-            )
-        with col_opt2:
-            st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-            tampilkan_label = st.checkbox(
-                "Tampilkan label urutan & jam",
-                key="peta_toggle_label",
-            )
-        
-
-            
         relevant_kotas = []
         if not df_filtered_map.empty and "Kota_Kab" in df_filtered_map.columns:
             seen_kota = set()
@@ -4572,7 +4548,6 @@ def render_admin_map():
             st.warning("⚠️ Anda memilih lebih dari 8 kecamatan. Render poligon mungkin lebih lambat.")
 
     else:
-        # Tidak ada data penjualan: filter kecamatan tetap bisa dipakai
         st.info("Belum ada data koordinat GPS yang terekam. Peta tetap menampilkan titik warkop.")
         relevant_kotas = ["Surabaya", "Gresik"]
         opsi_kec_peta = []
@@ -4597,7 +4572,6 @@ def render_admin_map():
             key="peta_filter_kecamatan_geojson",
             help="Pilih kecamatan yang ingin ditampilkan poligonnya.",
         )
-        df_filtered_map = pd.DataFrame()
 
     # ============================================================
     # LAYER POLIGON
@@ -4660,7 +4634,6 @@ def render_admin_map():
         st.caption(f"⚪ Menampilkan {len(df_warkop_titik)} titik warkop sesuai polygon sektor / kecamatan.")
     else:
         st.caption("ℹ️ Tidak ada titik warkop yang bisa ditampilkan (cek file Excel / filter kecamatan).")
-    
 
     # ============================================================
     # LAYER RUTE & TITIK PENJUALAN (hanya jika ada data)
@@ -4854,7 +4827,6 @@ def render_admin_map():
             },
         )
     elif not df_warkop_titik.empty:
-        # Tidak ada data penjualan, tapi ada titik warkop → tetap render peta
         center_lat = float(df_warkop_titik["Latitude"].mean())
         center_lon = float(df_warkop_titik["Longitude"].mean())
         view_state = pdk.ViewState(latitude=center_lat, longitude=center_lon, zoom=11, pitch=0)
@@ -4891,7 +4863,6 @@ def render_admin_map():
             key="peta_mode_tampilan",
         )
 
-        # Pisahkan layer berdasarkan tipe data record-nya
         def _layer_punya_field(layer, field):
             data = getattr(layer, "data", None)
             return (
@@ -4973,7 +4944,7 @@ def render_admin_map():
         st.session_state["admin_view"] = "Dashboard"
         st.rerun()
     st.stop()
-
+    
 # Source: pages/admin/prices.py
 def render_admin_prices():
     st.markdown("## 💰 Master Data: Harga Rokok Konsumen")
