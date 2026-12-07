@@ -4399,57 +4399,32 @@ def render_admin_login():
 
 # Source: pages/admin/map.py
 def render_admin_map():
-    """
-    Render peta admin: filter tim/SPG/tanggal, filter kecamatan (poligon on-demand),
-    dan titik kunjungan SPG.
-    """
-    import pandas as pd
+    import pydeck as pdk
+
+    st.markdown("## 🗺️ Visualisasi Peta Rute & Poligon Kecamatan")
+    st.caption("Pantau urutan kunjungan, jam, rute perjalanan, dan batas wilayah poligon kecamatan berdasarkan filter Team SPG, Nama SPG, dan Tanggal.")
+
+    df_peta_all = load_admin_dashboard_sales()
+    layers_list = []
+    view_state = None
 
     # ============================================================
-    # 0. PASTIKAN df_peta_all TERDEFINISI (fix NameError)
+    # FILTER (hanya jika ada data penjualan)
     # ============================================================
-    # Sesuaikan nama variabel sumber dengan yang ada di file Anda.
-    # Contoh di bawah mengasumsikan ada df_penjualan / df_kunjungan.
-    # Jika nama variabel Anda berbeda, ganti di sini.
-    try:
-        df_peta_all
-    except NameError:
-        # Coba ambil dari session_state (pola umum di aplikasi ini)
-        df_peta_all = st.session_state.get("df_penjualan", None)
-        if df_peta_all is None:
-            df_peta_all = st.session_state.get("df_kunjungan", None)
-        if df_peta_all is None:
-            df_peta_all = pd.DataFrame()
-
-    # Pastikan bertipe DataFrame
-    if not isinstance(df_peta_all, pd.DataFrame):
-        df_peta_all = pd.DataFrame()
-
-    # ============================================================
-    # 1. FILTER (hanya jika ada data penjualan + kolom koordinat)
-    # ============================================================
-    if (
-        not df_peta_all.empty
-        and "Latitude" in df_peta_all.columns
-        and "Longitude" in df_peta_all.columns
-    ):
+    if not df_peta_all.empty and "Latitude" in df_peta_all.columns and "Longitude" in df_peta_all.columns:
         df_peta_all = df_peta_all.copy()
-
-        # --- Normalisasi koordinat ---
         if "_Latitude_Num" in df_peta_all.columns:
             df_peta_all["Latitude"] = df_peta_all["_Latitude_Num"]
         else:
             df_peta_all["Latitude"] = pd.to_numeric(
                 df_peta_all["Latitude"], errors="coerce"
             )
-
         if "_Longitude_Num" in df_peta_all.columns:
             df_peta_all["Longitude"] = df_peta_all["_Longitude_Num"]
         else:
             df_peta_all["Longitude"] = pd.to_numeric(
                 df_peta_all["Longitude"], errors="coerce"
             )
-
         df_peta_all["Latitude"] = df_peta_all["Latitude"].map(
             lambda value: _normalize_map_coordinate(value, "latitude")
         )
@@ -4458,108 +4433,67 @@ def render_admin_map():
         )
         df_peta_all = df_peta_all.dropna(subset=["Latitude", "Longitude"])
 
-        # --------------------------------------------------------
-        # Filter utama: Team / SPG / Tanggal
-        # --------------------------------------------------------
         col_p1, col_p2, col_p3 = st.columns(3)
-
         with col_p1:
-            list_team_filter = ["Semua Team"] + sorted(
-                df_peta_all["Promotor"]
-                .dropna()
-                .astype(str)
-                .unique()
-                .tolist()
-            )
-            pilih_team = st.selectbox(
-                "Filter Team SPG",
-                list_team_filter,
-                key="peta_filter_team",
-            )
-
+            list_team_filter = ["Semua Team"] + sorted(df_peta_all["Promotor"].dropna().astype(str).unique().tolist())
+            pilih_team = st.selectbox("Filter Team SPG", list_team_filter, key="peta_filter_team")
         with col_p2:
-            list_spg_filter = ["Semua SPG"] + sorted(
-                df_peta_all["Nama_SPG"]
-                .dropna()
-                .astype(str)
-                .unique()
-                .tolist()
-            )
-            pilih_spg = st.selectbox(
-                "Filter Nama SPG",
-                list_spg_filter,
-                key="peta_filter_spg",
-            )
-
+            list_spg_filter = ["Semua SPG"] + sorted(df_peta_all["Nama_SPG"].dropna().astype(str).unique().tolist())
+            pilih_spg = st.selectbox("Filter Nama SPG", list_spg_filter, key="peta_filter_spg")
         with col_p3:
-            list_tgl_filter = ["Semua Tanggal"] + sorted(
-                df_peta_all["Tanggal"]
-                .dropna()
-                .astype(str)
-                .unique()
-                .tolist(),
-                reverse=True,
+            list_tgl_filter = ["Semua Tanggal"] + sorted(df_peta_all["Tanggal"].dropna().astype(str).unique().tolist(), reverse=True)
+            pilih_tgl = st.selectbox("Filter Tanggal", list_tgl_filter, key="peta_filter_tgl")
+
+        col_opt1, col_opt2 = st.columns([0.65, 0.35])
+        with col_opt1:
+            mode_warna_titik = st.selectbox(
+                "Warna Titik Kunjungan",
+                options=["Per Tanggal", "Per Nama SPG", "Seragam (Oranye)"],
+                key="peta_warna_titik",
             )
-            pilih_tgl = st.selectbox(
-                "Filter Tanggal",
-                list_tgl_filter,
-                key="peta_filter_tgl",
+        with col_opt2:
+            st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+            tampilkan_label = st.checkbox(
+                "Tampilkan label urutan & jam",
+                value=True,
+                key="peta_toggle_label",
             )
 
-        # --- Terapkan filter ---
         df_filtered_map = df_peta_all.copy()
         if pilih_team != "Semua Team":
-            df_filtered_map = df_filtered_map[
-                df_filtered_map["Promotor"].astype(str) == pilih_team
-            ]
+            df_filtered_map = df_filtered_map[df_filtered_map["Promotor"].astype(str) == pilih_team]
         if pilih_spg != "Semua SPG":
-            df_filtered_map = df_filtered_map[
-                df_filtered_map["Nama_SPG"].astype(str) == pilih_spg
-            ]
+            df_filtered_map = df_filtered_map[df_filtered_map["Nama_SPG"].astype(str) == pilih_spg]
         if pilih_tgl != "Semua Tanggal":
-            df_filtered_map = df_filtered_map[
-                df_filtered_map["Tanggal"].astype(str) == pilih_tgl
-            ]
-
-        # --------------------------------------------------------
-        # Toggle label
-        # --------------------------------------------------------
+            df_filtered_map = df_filtered_map[df_filtered_map["Tanggal"].astype(str) == pilih_tgl]
+        
         default_tampilkan_label = len(df_filtered_map) <= 100
         if "peta_toggle_label" not in st.session_state:
             st.session_state["peta_toggle_label"] = default_tampilkan_label
 
         col_opt1, col_opt2 = st.columns([0.65, 0.35])
-
         with col_opt1:
-            # ⚠️ Key dinamis untuk mencegah StreamlitDuplicateElementKey
-            _map_instance_id = st.session_state.get("_admin_map_instance_id", 0)
             mode_warna_titik = st.selectbox(
                 "Warna Titik Kunjungan",
                 options=["Per Tanggal", "Per Nama SPG", "Seragam (Oranye)"],
-                key=f"peta_warna_titik_{_map_instance_id}",
+                key="peta_warna_titik",
             )
-
         with col_opt2:
-            st.markdown(
-                "<div style='height: 28px;'></div>",
-                unsafe_allow_html=True,
-            )
+            st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
             tampilkan_label = st.checkbox(
                 "Tampilkan label urutan & jam",
+                value=True,
                 key="peta_toggle_label",
             )
-
-        # --------------------------------------------------------
-        # Kumpulkan kota & kecamatan relevan
-        # --------------------------------------------------------
+            
         relevant_kotas = []
         if not df_filtered_map.empty and "Kota_Kab" in df_filtered_map.columns:
             seen_kota = set()
             for raw_kota in df_filtered_map["Kota_Kab"].dropna().astype(str):
                 cleaned_kota = raw_kota.strip()
-                key_kota = cleaned_kota.casefold()
-                if cleaned_kota and key_kota not in seen_kota:
-                    seen_kota.add(key_kota)
+                key = cleaned_kota.casefold()
+                if cleaned_kota and key not in seen_kota:
+                    seen_kota.add(key)
                     relevant_kotas.append(cleaned_kota)
         if not relevant_kotas:
             relevant_kotas = ["Surabaya", "Gresik"]
@@ -4569,11 +4503,7 @@ def render_admin_map():
             seen_kec = set()
             for raw_kec in df_filtered_map["Kecamatan"].dropna().astype(str):
                 kc_clean = raw_kec.strip()
-                if (
-                    kc_clean
-                    and kc_clean != "-"
-                    and kc_clean.casefold() not in seen_kec
-                ):
+                if kc_clean and kc_clean != "-" and kc_clean.casefold() not in seen_kec:
                     seen_kec.add(kc_clean.casefold())
                     kecamatan_dari_data.append(kc_clean)
 
@@ -4590,90 +4520,51 @@ def render_admin_map():
                 opsi_kec_peta.append(kc_item)
 
         default_kec_peta = [
-            kc
-            for kc in kecamatan_dari_data
+            kc for kc in kecamatan_dari_data
             if any(kc.casefold() == op.casefold() for op in opsi_kec_peta)
         ]
         if not default_kec_peta and opsi_kec_peta:
             default_kec_peta = opsi_kec_peta[:3]
 
-        # --------------------------------------------------------
-        # Multiselect poligon — pola AMAN untuk session_state
-        # --------------------------------------------------------
-        GEOJSON_KEY = "peta_filter_kecamatan_geojson"
-        PENDING_KEY = "peta_filter_kecamatan_geojson_pending"
-
-        # 1) Terapkan reset tertunda (dipicu tombol Reset di render sebelumnya)
-        if PENDING_KEY in st.session_state:
-            pending_values = st.session_state.pop(PENDING_KEY)
-            st.session_state[GEOJSON_KEY] = [
-                x for x in pending_values if x in opsi_kec_peta
+        if "peta_filter_kecamatan_geojson_pending" in st.session_state:
+            st.session_state["peta_filter_kecamatan_geojson"] = [
+                x for x in st.session_state.pop("peta_filter_kecamatan_geojson_pending")
+                if x in opsi_kec_peta
             ]
 
-        # 2) Inisialisasi default HANYA jika belum ada
-        if GEOJSON_KEY not in st.session_state:
-            st.session_state[GEOJSON_KEY] = [
-                x for x in default_kec_peta if x in opsi_kec_peta
+        if "peta_filter_kecamatan_geojson" not in st.session_state:
+            st.session_state["peta_filter_kecamatan_geojson"] = default_kec_peta
+        else:
+            st.session_state["peta_filter_kecamatan_geojson"] = [
+                x for x in st.session_state["peta_filter_kecamatan_geojson"]
+                if x in opsi_kec_peta
             ]
-
-        # 3) Validasi nilai terhadap opsi yang tersedia (tanpa menimpa
-        #    jika tidak ada perubahan)
-        _current_geo_val = st.session_state.get(GEOJSON_KEY, [])
-        _filtered_geo_val = [x for x in _current_geo_val if x in opsi_kec_peta]
-        if _filtered_geo_val != _current_geo_val:
-            st.session_state[GEOJSON_KEY] = _filtered_geo_val
-
-        def _reset_polygon_callback():
-            """Callback reset: jadwalkan reset via pending key."""
-            st.session_state[PENDING_KEY] = list(default_kec_peta)
 
         col_poly_sel, col_poly_reset = st.columns([0.78, 0.22])
-
         with col_poly_sel:
             kecamatan_peta_terpilih = st.multiselect(
                 "Poligon Kecamatan Ditampilkan (On-Demand)",
                 options=opsi_kec_peta,
-                key=GEOJSON_KEY,
-                help=(
-                    "Pilih kecamatan yang ingin ditampilkan poligonnya. "
-                    "Semakin banyak dipilih, semakin berat proses render."
-                ),
+                key="peta_filter_kecamatan_geojson",
+                help="Pilih kecamatan yang ingin ditampilkan poligonnya. "
+                     "Semakin banyak dipilih, semakin berat proses render.",
             )
-
         with col_poly_reset:
-            st.markdown(
-                "<div style='height: 28px;'></div>",
-                unsafe_allow_html=True,
-            )
-            st.button(
-                "🔄 Reset Poligon",
-                key="btn_reset_peta_polygon",
-                use_container_width=True,
-                on_click=_reset_polygon_callback,
-            )
+            st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+            if st.button("🔄 Reset Poligon", key="btn_reset_peta_polygon", use_container_width=True):
+                st.session_state["peta_filter_kecamatan_geojson_pending"] = list(default_kec_peta)
+                st.rerun()
 
         if not kecamatan_peta_terpilih:
-            st.caption(
-                "ℹ️ Tidak ada kecamatan yang dipilih pada filter poligon"
-                "—poligon tidak digambar (titik & rute tetap tampil)."
-            )
+            st.caption("ℹ️ Tidak ada kecamatan yang dipilih pada filter poligon—poligon tidak digambar (titik & rute tetap tampil).")
 
         if len(kecamatan_peta_terpilih) > 8:
-            st.warning(
-                "⚠️ Anda memilih lebih dari 8 kecamatan. "
-                "Render poligon mungkin lebih lambat."
-            )
+            st.warning("⚠️ Anda memilih lebih dari 8 kecamatan. Render poligon mungkin lebih lambat.")
 
     else:
-        # --------------------------------------------------------
-        # Tidak ada data penjualan / kolom koordinat tidak ada
-        # --------------------------------------------------------
-        st.info(
-            "Belum ada data koordinat GPS yang terekam. "
-            "Peta tetap menampilkan titik warkop."
-        )
+        # Tidak ada data penjualan: filter kecamatan tetap bisa dipakai
+        st.info("Belum ada data koordinat GPS yang terekam. Peta tetap menampilkan titik warkop.")
         relevant_kotas = ["Surabaya", "Gresik"]
-
         opsi_kec_peta = []
         seen_opsi = set()
         for kota_name in relevant_kotas:
@@ -4682,49 +4573,21 @@ def render_admin_map():
                     seen_opsi.add(kc_item.casefold())
                     opsi_kec_peta.append(kc_item)
 
-        GEOJSON_KEY = "peta_filter_kecamatan_geojson"
-
-        if GEOJSON_KEY not in st.session_state:
-            st.session_state[GEOJSON_KEY] = [
-                x for x in opsi_kec_peta[:3] if x in opsi_kec_peta
-            ]
+        if "peta_filter_kecamatan_geojson" not in st.session_state:
+            st.session_state["peta_filter_kecamatan_geojson"] = opsi_kec_peta[:3]
         else:
-            _current_geo_val = st.session_state.get(GEOJSON_KEY, [])
-            _filtered_geo_val = [
-                x for x in _current_geo_val if x in opsi_kec_peta
+            st.session_state["peta_filter_kecamatan_geojson"] = [
+                x for x in st.session_state["peta_filter_kecamatan_geojson"]
+                if x in opsi_kec_peta
             ]
-            if _filtered_geo_val != _current_geo_val:
-                st.session_state[GEOJSON_KEY] = _filtered_geo_val
 
         kecamatan_peta_terpilih = st.multiselect(
             "Poligon Kecamatan Ditampilkan (On-Demand)",
             options=opsi_kec_peta,
-            key=GEOJSON_KEY,
+            key="peta_filter_kecamatan_geojson",
             help="Pilih kecamatan yang ingin ditampilkan poligonnya.",
         )
-
         df_filtered_map = pd.DataFrame()
-
-    # ============================================================
-    # 2. LANJUTAN RENDER PETA
-    # ============================================================
-    # ⚠️ Di sinilah kode asli Anda melanjutkan: render peta (folium /
-    # streamlit-folium), titik kunjungan, rute, poligon, dll.
-    # Saya TIDAK bisa menulis bagian ini tanpa melihat kode asli Anda,
-    # karena bergantung pada helper & struktur data spesifik.
-    #
-    # Contoh placeholder (silakan ganti dengan kode asli Anda):
-    #
-    # if not df_filtered_map.empty:
-    #     m = folium.Map(...)
-    #     for _, row in df_filtered_map.iterrows():
-    #         folium.Marker(...).add_to(m)
-    #     st_folium(m, ...)
-    #
-    # ============================================================
-    # AKHIR FUNGSI
-    # ============================================================
-    return df_filtered_map
 
     # ============================================================
     # LAYER POLIGON
@@ -7198,17 +7061,14 @@ def render_google_sheet_backup_controls():
         if btn_backup_gs:
             try:
                 with st.spinner("Mem-backup data ke Google Sheet..."):
-                    gs_token = st.secrets.get(
-                        "GOOGLE_SHEET_TOKEN",
-                        os.environ.get("GOOGLE_SHEET_TOKEN", ""),
-                    )
                     snapshot = load_supabase_backup_data()
+                    ds = snapshot["datasets"]
                     payload = {
                         "action": "backup",
-                        "token": gs_token,
-                        "backup_version": snapshot.get("backup_version", 1),
-                        "datasets": snapshot["datasets"],
-                        "master_data": snapshot["master_data"],
+                        "rekap_laporan": ds["rekap_laporan"],
+                        "rekap_supervisi": ds["rekap_supervisi"],
+                        "jadwal_spg": ds["jadwal_spg"],
+                        "master_warkop": ds["master_warkop"],
                     }
                     res_json = post_google_sheet(payload)
                     if res_json.get("status") == "success":
@@ -7217,8 +7077,6 @@ def render_google_sheet_backup_controls():
                         st.error("❌ " + res_json.get("message", "Gagal backup."))
             except Exception as e:
                 st.error(f"Error backup: {e}")
-        
-
         if btn_backup_supabase:
             try:
                 with st.spinner("Mem-backup data ke Supabase..."):
@@ -7246,20 +7104,9 @@ def render_google_sheet_backup_controls():
         if btn_load_gs:
             try:
                 with st.spinner("Memuat data dari Google Sheet..."):
-                    gs_token = st.secrets.get(
-                        "GOOGLE_SHEET_TOKEN",
-                        os.environ.get("GOOGLE_SHEET_TOKEN", ""),
-                    )
-                    res_json = post_google_sheet(
-                        {"action": "load", "token": gs_token}
-                    )
+                    res_json = post_google_sheet({"action": "load"})
                     if res_json.get("status") == "success":
-                        raw_data_gs = res_json.get("data", {})
-                        data_gs = (
-                            raw_data_gs.get("datasets", raw_data_gs)
-                            if isinstance(raw_data_gs, dict)
-                            else {}
-                        )
+                        data_gs = res_json.get("data", {})
                         _backup_restore_preview("Google Sheet", data_gs)
                         st.session_state[pending_restore_key] = {
                             "source": "Google Sheet",
@@ -7271,7 +7118,6 @@ def render_google_sheet_backup_controls():
                         st.error("❌ " + res_json.get("message", "Gagal load."))
             except Exception as e:
                 st.error(f"Error load: {e}")
-        
 
         pending_restore = st.session_state.get(pending_restore_key)
         if pending_restore:
