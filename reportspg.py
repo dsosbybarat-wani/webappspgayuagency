@@ -10053,25 +10053,25 @@ def run_app():
     """, unsafe_allow_html=True)
 
 ADMIN_PAGES = {
-    'Master_Akses': render_admin_access,
-    'Hari_Ini': render_admin_today_schedule,
-    'Leaderboard_SPG': render_admin_spg_leaderboard,
-    'Pengaturan_Geotag': render_admin_geotag,
-    'Master_Nama_Team': render_admin_team_names,
-    'Master_Plat': render_admin_vehicles,
-    'Master_Team': render_admin_team_brands,
-    'Master_SPG': render_admin_spgs,
-    'Master_Brand': render_admin_brands_targets,
-    'Master_Harga': render_admin_prices,
-    'Master_Lokasi': render_admin_locations,
-    'Master_Jadwal_Excel': render_admin_schedule,
-    'Analitik': render_admin_analytics,
-    'Peta_Rute': render_admin_map,
-    'Master_Laporan': render_admin_records,
-    'Supabase_SQL': render_admin_sql_editor,
-    'Upload_Penjualan': render_admin_upload_sales,
-    'Upload_Supervisi': render_admin_upload_supervisi,
-    'Data_Backup': render_admin_data_backup,
+    "Master_Akses": lambda: render_admin_access(),
+    "Hari_Ini": lambda: render_admin_today_schedule(),
+    "Leaderboard_SPG": lambda: render_admin_spg_leaderboard(),
+    "Pengaturan_Geotag": lambda: render_admin_geotag(),
+    "Master_Nama_Team": lambda: render_admin_team_names(),
+    "Master_Plat": lambda: render_admin_vehicles(),
+    "Master_Team": lambda: render_admin_team_brands(),
+    "Master_SPG": lambda: render_admin_spgs(),
+    "Master_Brand": lambda: render_admin_brands_targets(),
+    "Master_Harga": lambda: render_admin_prices(),
+    "Master_Lokasi": lambda: render_admin_locations(),
+    "Master_Jadwal_Excel": lambda: render_admin_schedule(),
+    "Analitik": lambda: render_admin_analytics(),
+    "Peta_Rute": lambda: render_admin_map(),
+    "Master_Laporan": lambda: render_admin_records(),
+    "Supabase_SQL": lambda: render_admin_sql_editor(),
+    "Upload_Penjualan": lambda: render_admin_upload_sales(),
+    "Upload_Supervisi": lambda: render_admin_upload_supervisi(),
+    "Data_Backup": lambda: render_admin_data_backup(),
 }
 
 
@@ -10086,7 +10086,7 @@ def render_admin_page(admin_view: str):
 
         render_evaluation_advanced()
         return
-    ADMIN_PAGES.get(admin_view, render_admin_dashboard)()
+    ADMIN_PAGES.get(admin_view, lambda: render_admin_dashboard())()
 
 
 if __name__ == "__main__":
