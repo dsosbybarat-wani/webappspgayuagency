@@ -4630,15 +4630,15 @@ def render_admin_map():
     # layer-nya ditambahkan PALING AKHIR agar di atas orange)
     # ============================================================
     df_warkop_titik = _load_warkop_titik_cached(
-            WARKOP_GEOJSON_FILE,
-            _file_mtime(WARKOP_GEOJSON_FILE),
-        )
+        WARKOP_GEOJSON_FILE,
+        _file_mtime(WARKOP_GEOJSON_FILE),
+    )
 
-        tampilkan_semua_warkop = st.checkbox(
-            "Tampilkan semua titik warkop (abaikan filter kecamatan)",
-            value=not bool(kecamatan_peta_terpilih),
-            key="chk_semua_warkop_peta",
-        )
+    tampilkan_semua_warkop = st.checkbox(
+        "Tampilkan semua titik warkop (abaikan filter kecamatan)",
+        value=not bool(kecamatan_peta_terpilih),
+        key="chk_semua_warkop_peta",
+    )
 
     if not tampilkan_semua_warkop and kecamatan_peta_terpilih and not df_warkop_titik.empty:
         sektor_set = {str(s).strip().casefold() for s in kecamatan_peta_terpilih}
@@ -4650,7 +4650,6 @@ def render_admin_map():
         st.caption(f"⚪ Menampilkan {len(df_warkop_titik)} titik warkop sesuai polygon sektor / kecamatan.")
     else:
         st.caption("ℹ️ Tidak ada titik warkop yang bisa ditampilkan (cek file Excel / filter kecamatan).")
-
     
 
     # ============================================================
