@@ -80,7 +80,7 @@ from schedule_entry import (
 from team_brand_sync import resolve_team_allowed_brands
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbw45exds90Q-lSwIZ0DOonu447ZPmUkTpsz2jmSW8vdPjXUOGdmJ6Y7fr7FgIOcCipJOQ/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxQiaMNN_tc7YvgO8J0jyFVwIh84TNQ35-oZpJoTTmP5YCfHlbmJN0vKr4P7VLVTIk38g/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -1305,12 +1305,24 @@ def sheet_rows_to_df(rows, expected_columns=None):
 
 def post_google_sheet(payload):
     payload_json = json.dumps(payload, ensure_ascii=False, default=google_json_default)
+    headers = {"Content-Type": "text/plain; charset=utf-8"}
+
+    # Kirim POST tanpa auto-redirect agar body JSON tidak hilang saat 302
     response = requests.post(
         WEB_APP_URL,
-        data=payload_json,
-        headers={"Content-Type": "application/json"},
+        data=payload_json.encode("utf-8"),
+        headers=headers,
+        allow_redirects=False,
         timeout=(10, 120),
     )
+
+    # Jika Google mengembalikan 302 redirect, ambil hasil JSON dari URL redirect
+    if response.status_code in (301, 302, 303, 307, 308):
+        redirect_url = response.headers.get("Location")
+        if not redirect_url:
+            raise RuntimeError("Google Apps Script mengembalikan redirect tanpa Location.")
+        response = requests.get(redirect_url, timeout=(10, 120))
+
     try:
         response.raise_for_status()
     except requests.HTTPError as exc:
@@ -1324,15 +1336,13 @@ def post_google_sheet(payload):
     except ValueError as exc:
         raise RuntimeError(
             "Google Apps Script tidak mengembalikan JSON "
-            f"(HTTP {response.status_code}, "
-            f"Content-Type: {response.headers.get('Content-Type', 'tidak diketahui')}). "
-            "Periksa URL Web App, akses deployment, dan handler doPost."
+            f"(HTTP {response.status_code}). "
+            "Pastikan Web App sudah di-deploy dengan akses 'Anyone'."
         ) from exc
 
     if not isinstance(result, dict):
         raise RuntimeError("Format respons Google Apps Script tidak valid.")
     return result
-
 
 def get_supabase_config():
     try:
@@ -7621,24 +7631,38 @@ def render_google_sheet_backup_controls():
                     res_json = post_google_sheet(
                         {"action": "load", "token": gs_token}
                     )
-                    if res_json.get("status") == "success":
+                    if res_json.get("status") == "success" or res_json.get("ok") is True:
                         raw_data_gs = res_json.get("data", {})
-                        data_gs = (
-                            raw_data_gs.get("datasets", raw_data_gs)
-                            if isinstance(raw_data_gs, dict)
-                            else {}
+                        has_full_snapshot = (
+                            isinstance(raw_data_gs, dict)
+                            and isinstance(raw_data_gs.get("datasets"), dict)
+                            and isinstance(raw_data_gs.get("master_data"), dict)
                         )
-                        _backup_restore_preview("Google Sheet", data_gs)
-                        st.session_state[pending_restore_key] = {
-                            "source": "Google Sheet",
-                            "payload": data_gs,
-                            "created_at": "",
-                        }
+                        if has_full_snapshot:
+                            _backup_restore_preview("Supabase", raw_data_gs)
+                            st.session_state[pending_restore_key] = {
+                                "source": "Google Sheet (Full)",
+                                "payload": raw_data_gs,
+                                "created_at": raw_data_gs.get("restored_at", ""),
+                            }
+                        else:
+                            data_gs = (
+                                raw_data_gs.get("datasets", raw_data_gs)
+                                if isinstance(raw_data_gs, dict)
+                                else {}
+                            )
+                            _backup_restore_preview("Google Sheet", data_gs)
+                            st.session_state[pending_restore_key] = {
+                                "source": "Google Sheet",
+                                "payload": data_gs,
+                                "created_at": "",
+                            }
                         st.session_state["confirm_data_restore_understood"] = False
                     else:
                         st.error("❌ " + res_json.get("message", "Gagal load."))
             except Exception as e:
                 st.error(f"Error load: {e}")
+
         
 
         pending_restore = st.session_state.get(pending_restore_key)
