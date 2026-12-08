@@ -1572,16 +1572,23 @@ def restore_supabase_backup(snapshot):
                 excel_buffer.getvalue()
             )
 
-    master_file_paths = {
-        "nama_spg": MASTER_SPG_FILE,
-        "nama_team": MASTER_TEAM_NAME_FILE,
-        "team_brand": MASTER_TEAM_BRAND_FILE,
-        "brand_rokok": MASTER_BRAND_FILE,
-        "target_brand": MASTER_TARGET_FILE,
-        "harga_konsumen": MASTER_HARGA_FILE,
-        "plat_kendaraan": MASTER_PLAT_FILE,
-        "jadwal_detail": SCHEDULE_DETAIL_FILE,
-    }
+    for master_name, file_path in master_file_paths.items():
+        if master_name not in master_data:
+            raise RuntimeError(
+                f"Data master `{master_name}` tidak ditemukan pada backup Supabase."
+            )
+
+        value = master_data[master_name]
+
+        if value is None:
+            files_to_remove.append(file_path)
+        else:
+            file_contents[file_path] = json.dumps(
+                value,
+                ensure_ascii=False,
+                indent=2,
+            ).encode("utf-8")
+            
     files_to_remove = []
     for master_name, file_path in master_file_paths.items():
         if master_name not in master_data:
