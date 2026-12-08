@@ -3,7 +3,6 @@ from difflib import SequenceMatcher
 import hmac
 import json
 import math
-import hashlib
 import numbers
 import os
 import re
@@ -79,8 +78,14 @@ from schedule_entry import (
 )
 from team_brand_sync import resolve_team_allowed_brands
 
+# ====================================================
+# KONFIGURASI APLIKASI, NAMA FILE, DAN SKEMA DATA
+# ====================================================
 # Source: config/constants.py
 WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxQiaMNN_tc7YvgO8J0jyFVwIh84TNQ35-oZpJoTTmP5YCfHlbmJN0vKr4P7VLVTIk38g/exec"
+LOCAL_ENV_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "config", ".env"
+)
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -98,6 +103,7 @@ MASTER_PLAT_FILE = "master_plat_kendaraan.json"
 MASTER_TEAM_NAME_FILE = "master_nama_team.json"
 JADWAL_SPG_FILE = "Jadwal SPG AA.xlsx"
 LOCKED_LKK_POINT_FILE = "titik_lkk_aktif_team.json"
+LOCKED_LKK_HISTORY_KEY = "_riwayat_lock_titik_supervisi"
 WARKOP_VISIT_STATUS_FILE = "status_warkop_kunjungan.json"
 GEO_TAG_SETTINGS_FILE = "pengaturan_geotag.json"
 GEOJSON_INDEX_FILE = os.path.join("geojson_by_kecamatan", "_index.json")
@@ -492,6 +498,30 @@ def _format_waktu_wib(value) -> str:
     return f"{parsed.strftime(WIB_TIMESTAMP_FORMAT)} (WIB)"
 
 
+def _format_schedule_date(value) -> str:
+    if value is None or pd.isna(value):
+        return ""
+    raw_value = str(value).strip()
+    if not raw_value:
+        return ""
+    normalized = re.sub(r"\s*\(WIB\)\s*$", "", raw_value, flags=re.IGNORECASE)
+    if not normalized:
+        return ""
+    parsed = pd.to_datetime(normalized, errors="coerce")
+    if pd.isna(parsed):
+        raise ValueError(f"Format tanggal jadwal tidak valid: {value!r}")
+    return parsed.strftime("%Y-%m-%d")
+
+
+def _normalize_schedule_date_header(value) -> str:
+    if isinstance(value, (date, datetime, pd.Timestamp)):
+        return _format_schedule_date(value)
+    label = str(value).strip()
+    if re.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\b|[ T])", label):
+        return _format_schedule_date(label)
+    return label
+
+
 def _normalize_waktu_to_wib(series: pd.Series) -> pd.Series:
     normalized = []
     invalid_rows = []
@@ -766,7 +796,6 @@ def render_admin_upload_supervisi():
             st.rerun()
 
 
-
 @st.cache_data(show_spinner=False)
 def _cached_load_sup_transformed(path: str, mtime: int) -> pd.DataFrame:
     df = pd.read_csv(path)
@@ -820,7 +849,7 @@ def load_master_lokasi_excel():
 
     st.error(f"File {path} tidak ditemukan di root project.")
     return pd.DataFrame(columns=["Kota", "Kecamatan", "Nama Warkop / LKK", "Alamat Warkop / LKK"])
-    
+
 
 def save_master_lokasi_excel(df_excel):
     try:
@@ -1098,7 +1127,7 @@ def _build_lkk_duplicate_confirmation_signature(
             )
         ),
     )
-    
+
 @st.cache_data(show_spinner=False)
 def load_warkop_titik(path: str = WARKOP_GEOJSON_FILE, mtime: int = 0) -> pd.DataFrame:
     """Load titik warkop dari Excel (sheet Data LKK Rapih) untuk layer peta."""
@@ -1253,11 +1282,106 @@ def reset_session_on_user_change():
     st.session_state["spg_form_nonce"] = st.session_state.get("spg_form_nonce", 0) + 1
     st.session_state["sup_kontak_nonce"] = st.session_state.get("sup_kontak_nonce", 0) + 1
 
+# ====================================================
+# BACKUP DAN RESTORE GOOGLE SHEETS / SUPABASE
+# ====================================================
 # Source: core/backup.py
+GOOGLE_SHEET_BACKUP_TABS = {
+    "rekap_laporan": "Rekap_Laporan",
+    "rekap_supervisi": "Rekap_Supervisi",
+    "jadwal_spg": "Jadwal_SPG",
+    "master_warkop": "Master_Warkop",
+    "nama_spg": "Master_Nama_SPG",
+    "nama_supervisi": "Master_Nama_Supervisi",
+    "nama_team": "Master_Nama_Team",
+    "team_brand": "Master_Team_Brand",
+    "brand_rokok": "Master_Brand_Rokok",
+    "target_brand": "Master_Target_Brand",
+    "harga_konsumen": "Master_Harga_Konsumen",
+    "plat_kendaraan": "Master_Plat_Kendaraan",
+    "jadwal_detail": "Jadwal_SPG_Detail",
+    "akses_user": "Master_Akses_User",
+    "status_warkop": "Status_Warkop_Kunjungan",
+    "pengaturan_geotag": "Pengaturan_Geotag",
+    "stok_supervisi": "Stok_Supervisi",
+    "titik_lkk_aktif": "Titik_LKK_Aktif_Team",
+    "master_bumo": "Master_BUMO",
+    "geojson_index": "GeoJSON_Index",
+}
+
+
+def get_google_sheet_backup_token():
+    try:
+        token = st.secrets.get(
+            "GOOGLE_SHEET_TOKEN",
+            os.environ.get("GOOGLE_SHEET_TOKEN", ""),
+        )
+    except FileNotFoundError:
+        token = os.environ.get("GOOGLE_SHEET_TOKEN", "")
+    return str(token or "").strip()
+
+
+def load_supabase_backup_data():
+    datasets = {
+        "rekap_laporan": df_to_sheet_rows(load_database()),
+        "rekap_supervisi": df_to_sheet_rows(load_supervisi_database()),
+        "jadwal_spg": df_to_sheet_rows(load_jadwal_spg()),
+        "master_warkop": df_to_sheet_rows(load_master_lokasi_excel()),
+    }
+
+    master_bumo = None
+    if os.path.exists(MASTER_BUMO_FILE):
+        master_bumo = df_to_sheet_rows(
+            _cached_read_excel(MASTER_BUMO_FILE, _file_mtime(MASTER_BUMO_FILE))
+        )
+
+    team_names = _read_json_safe(MASTER_TEAM_NAME_FILE)
+    if not isinstance(team_names, dict):
+        scheduled_teams = get_schedule_team_names()[:20]
+        team_names = {
+            f"Team SPG {index}": (
+                scheduled_teams[index - 1]
+                if index <= len(scheduled_teams)
+                else f"Team SPG {index}"
+            )
+            for index in range(1, 21)
+        }
+    else:
+        team_names = {
+            f"Team SPG {index}": str(
+                team_names.get(f"Team SPG {index}", f"Team SPG {index}")
+            ).strip()
+            for index in range(1, 21)
+        }
+
+    return {
+        "backup_version": 1,
+        "datasets": datasets,
+        "master_data": {
+            "nama_spg": load_master_spgs(),
+            "nama_supervisi": load_master_supervisors(),
+            "nama_team": team_names,
+            "team_brand": load_master_team_brands(),
+            "brand_rokok": load_master_brands(),
+            "target_brand": load_target_rules(),
+            "harga_konsumen": load_harga_konsumen(),
+            "plat_kendaraan": load_master_plat_kendaraan(),
+            "jadwal_detail": load_details(),
+            "akses_user": _read_json_safe(MASTER_AKSES_FILE),
+            "status_warkop": _read_json_safe(WARKOP_VISIT_STATUS_FILE),
+            "pengaturan_geotag": _read_json_safe(GEO_TAG_SETTINGS_FILE),
+            "stok_supervisi": _read_json_safe(STOK_SUPERVISI_FILE),
+            "titik_lkk_aktif": _read_json_safe(LOCKED_LKK_POINT_FILE),
+            "master_bumo": master_bumo,
+            "geojson_index": _read_json_safe(GEOJSON_INDEX_FILE),
+        },
+    }
+
+
 def df_to_sheet_rows(df: pd.DataFrame):
     if df is None:
         return []
-    columns = [str(column) for column in df.columns]
+    columns = [_normalize_schedule_date_header(column) for column in df.columns]
     if df.empty:
         return [columns] if columns else []
 
@@ -1267,6 +1391,8 @@ def df_to_sheet_rows(df: pd.DataFrame):
         for column, value in zip(columns, row):
             if pd.isna(value):
                 serialized_row.append("")
+            elif column.strip().casefold() == "tanggal":
+                serialized_row.append(_format_schedule_date(value))
             elif column.strip().casefold() == "waktu":
                 serialized_row.append(_format_waktu_wib(value))
             elif isinstance(value, (datetime, pd.Timestamp)):
@@ -1293,17 +1419,23 @@ def sheet_rows_to_df(rows, expected_columns=None):
     if not rows:
         return pd.DataFrame(columns=expected_columns)
 
-    columns = [str(column) for column in rows[0]]
+    columns = [_normalize_schedule_date_header(column) for column in rows[0]]
     dataframe = pd.DataFrame(rows[1:], columns=columns)
     if expected_columns is not None:
         for column in expected_columns:
             if column not in dataframe.columns:
                 dataframe[column] = ""
-        return dataframe[expected_columns]
+        dataframe = dataframe[expected_columns]
+    if "Tanggal" in dataframe.columns:
+        dataframe["Tanggal"] = dataframe["Tanggal"].map(_format_schedule_date)
     return dataframe
 
 
 def post_google_sheet(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("Payload Google Sheet harus berupa object.")
+    payload = dict(payload)
+    payload["token"] = get_google_sheet_backup_token()
     payload_json = json.dumps(payload, ensure_ascii=False, default=google_json_default)
     headers = {"Content-Type": "text/plain; charset=utf-8"}
 
@@ -1344,51 +1476,167 @@ def post_google_sheet(payload):
         raise RuntimeError("Format respons Google Apps Script tidak valid.")
     return result
 
-def get_supabase_config():
+
+def validate_google_sheet_backup_response(response):
+    if not isinstance(response, dict) or response.get("status") != "success":
+        message = response.get("message", "Backup Google Sheet gagal.") if isinstance(response, dict) else "Format respons Google Sheet tidak valid."
+        raise RuntimeError(str(message))
+
+    updated_sheets = response.get("updated_sheets")
+    if not isinstance(updated_sheets, list):
+        raise RuntimeError(
+            "Apps Script belum mengonfirmasi tab yang diperbarui; deploy ulang Apps Script."
+        )
+
+    missing_sheets = set(GOOGLE_SHEET_BACKUP_TABS.values()) - {
+        str(sheet) for sheet in updated_sheets
+    }
+    if missing_sheets:
+        raise RuntimeError(
+            "Backup Google Sheet belum memperbarui semua tab: "
+            + ", ".join(sorted(missing_sheets))
+            + ". Deploy ulang Apps Script."
+        )
+    return response
+
+
+def validate_google_sheet_load_response(snapshot):
+    if not isinstance(snapshot, dict) or snapshot.get("backup_version") != 1:
+        raise RuntimeError("Format atau versi backup Google Sheet tidak didukung.")
+
+    loaded_sheets = snapshot.get("loaded_sheets")
+    if not isinstance(loaded_sheets, list):
+        raise RuntimeError(
+            "Google Apps Script belum mengonfirmasi tab yang dimuat; deploy ulang Apps Script."
+        )
+    missing_sheets = set(GOOGLE_SHEET_BACKUP_TABS.values()) - {
+        str(sheet) for sheet in loaded_sheets
+    }
+    if missing_sheets:
+        raise RuntimeError(
+            "Data Google Sheet tidak lengkap; tab berikut belum dimuat: "
+            + ", ".join(sorted(missing_sheets))
+            + ". Deploy ulang Apps Script."
+        )
+
+    datasets = snapshot.get("datasets")
+    master_data = snapshot.get("master_data")
+    required_datasets = {"rekap_laporan", "rekap_supervisi", "jadwal_spg", "master_warkop"}
+    required_masters = {
+        "nama_spg",
+        "nama_supervisi",
+        "nama_team",
+        "team_brand",
+        "brand_rokok",
+        "target_brand",
+        "harga_konsumen",
+        "plat_kendaraan",
+        "jadwal_detail",
+        "akses_user",
+        "status_warkop",
+        "pengaturan_geotag",
+    }
+    if (
+        not isinstance(datasets, dict)
+        or not required_datasets.issubset(datasets)
+        or not isinstance(master_data, dict)
+        or not required_masters.issubset(master_data)
+    ):
+        raise RuntimeError("Struktur data backup Google Sheet tidak lengkap.")
+    return snapshot
+
+
+def _read_local_env_value(name):
     try:
-        supabase_url = st.secrets.get("SUPABASE_URL", os.environ.get("SUPABASE_URL"))
-        supabase_key = st.secrets.get("SUPABASE_KEY", os.environ.get("SUPABASE_KEY"))
+        with open(LOCAL_ENV_FILE, "r", encoding="utf-8") as env_file:
+            lines = env_file.readlines()
     except FileNotFoundError:
-        supabase_url = os.environ.get("SUPABASE_URL")
-        supabase_key = os.environ.get("SUPABASE_KEY")
+        return None
+    except OSError as exc:
+        raise RuntimeError("File konfigurasi lokal tidak dapat dibaca.") from exc
+
+    for line in lines:
+        entry = line.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        if entry.startswith("export "):
+            entry = entry[len("export "):].strip()
+        key, separator, value = entry.partition("=")
+        if not separator or key.strip() != name:
+            continue
+
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        return value or None
+    return None
+
+
+def _get_streamlit_secret(name):
+    try:
+        return st.secrets.get(name)
+    except FileNotFoundError:
+        return None
+
+
+def get_supabase_config():
+    supabase_url = (
+        _get_streamlit_secret("SUPABASE_URL") or os.environ.get("SUPABASE_URL")
+    )
+    supabase_key = (
+        _get_streamlit_secret("SUPABASE_KEY") or os.environ.get("SUPABASE_KEY")
+    )
+    supabase_url = supabase_url or _read_local_env_value("SUPABASE_URL")
+    supabase_key = supabase_key or _read_local_env_value("SUPABASE_KEY")
 
     if not supabase_url or not supabase_key:
         raise RuntimeError(
-            "Konfigurasi SUPABASE_URL dan SUPABASE_KEY belum tersedia di Streamlit secrets atau environment."
+            "Konfigurasi SUPABASE_URL dan SUPABASE_KEY belum tersedia di Streamlit secrets, environment, atau config/.env."
         )
 
     return supabase_url.rstrip("/"), supabase_key
 
 
-def post_supabase_backup(snapshot):
+def get_latest_supabase_backup(timeout=(10, 120)):
     supabase_url, supabase_key = get_supabase_config()
-
-    snapshot_hash = hashlib.sha256(
-        json.dumps(
-            snapshot,
-            ensure_ascii=False,
-            sort_keys=True,
-            default=google_json_default,
-        ).encode("utf-8")
-    ).hexdigest()
+    try:
+        response = requests.get(
+            f"{supabase_url}/rest/v1/app_backups",
+            params={
+                "select": "id,created_at,data",
+                "order": "created_at.desc",
+                "limit": "1",
+            },
+            headers={
+                "apikey": supabase_key,
+                "Authorization": f"Bearer {supabase_key}",
+            },
+            timeout=timeout,
+        )
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        raise RuntimeError("Tidak dapat mengambil backup terbaru dari Supabase.") from exc
 
     try:
-        latest = get_latest_supabase_backup()
-        latest_data = latest.get("data", {})
+        backups = response.json()
+    except ValueError as exc:
+        raise RuntimeError("Respons backup Supabase bukan JSON yang valid.") from exc
+    if not isinstance(backups, list):
+        raise RuntimeError("Format daftar backup Supabase tidak valid.")
+    if not backups:
+        raise RuntimeError("Belum ada backup yang tersimpan di Supabase.")
+    backup = backups[0]
+    if not isinstance(backup, dict) or not isinstance(backup.get("data"), dict):
+        raise RuntimeError("Format backup terbaru dari Supabase tidak valid.")
+    return backup
 
-        latest_hash = hashlib.sha256(
-            json.dumps(
-                latest_data,
-                ensure_ascii=False,
-                sort_keys=True,
-                default=google_json_default,
-            ).encode("utf-8")
-        ).hexdigest()
 
-        if latest_hash == snapshot_hash:
-            return
-    except Exception:
-        pass
+def post_supabase_backup(snapshot):
+    if not isinstance(snapshot, dict) or snapshot.get("backup_version") != 1:
+        raise RuntimeError("Format snapshot backup Supabase tidak valid.")
+    supabase_url, supabase_key = get_supabase_config()
 
     response = requests.post(
         f"{supabase_url}/rest/v1/app_backups",
@@ -1405,11 +1653,20 @@ def post_supabase_backup(snapshot):
     response.raise_for_status()
 
 
+def trigger_auto_supabase_backup(reason):
+    try:
+        post_supabase_backup(load_supabase_backup_data())
+    except (OSError, RuntimeError, TypeError, ValueError, requests.RequestException) as exc:
+        st.warning(f"Auto-backup Supabase ({reason}) tertunda: {exc}")
+        return False
+    return True
+
+
 def restore_supabase_backup(snapshot):
     if not isinstance(snapshot, dict):
         raise RuntimeError("Format backup Supabase tidak valid.")
 
-    if snapshot.get("backup_version", 0) < 1:
+    if snapshot.get("backup_version") != 1:
         raise RuntimeError("Versi backup tidak didukung.")
 
     datasets = snapshot.get("datasets")
@@ -1439,6 +1696,19 @@ def restore_supabase_backup(snapshot):
         "status_warkop": WARKOP_VISIT_STATUS_FILE,
         "pengaturan_geotag": GEO_TAG_SETTINGS_FILE,
         "stok_supervisi": STOK_SUPERVISI_FILE,
+        "titik_lkk_aktif": LOCKED_LKK_POINT_FILE,
+        "geojson_index": GEOJSON_INDEX_FILE,
+    }
+    required_masters = {
+        "nama_spg",
+        "nama_supervisi",
+        "nama_team",
+        "team_brand",
+        "brand_rokok",
+        "target_brand",
+        "harga_konsumen",
+        "plat_kendaraan",
+        "jadwal_detail",
     }
 
     file_contents = {}
@@ -1461,16 +1731,31 @@ def restore_supabase_backup(snapshot):
     files_to_remove = []
     for master_name, file_path in master_file_paths.items():
         if master_name not in master_data:
-            raise RuntimeError(
-                f"Data master `{master_name}` tidak ditemukan pada backup Supabase."
-            )
+            if master_name in required_masters:
+                raise RuntimeError(
+                    f"Data master `{master_name}` tidak ditemukan pada backup Supabase."
+                )
+            continue
         master_value = master_data[master_name]
+        if master_name in {"akses_user", "status_warkop"} and master_value is None:
+            continue
         if master_value is None:
             files_to_remove.append(file_path)
         else:
             file_contents[file_path] = json.dumps(
                 master_value, ensure_ascii=False, indent=2
             ).encode("utf-8")
+
+    if "master_bumo" in master_data:
+        master_bumo = master_data["master_bumo"]
+        if master_bumo is None:
+            files_to_remove.append(MASTER_BUMO_FILE)
+        else:
+            if not isinstance(master_bumo, list):
+                raise RuntimeError("Format data master `master_bumo` tidak valid.")
+            bumo_buffer = BytesIO()
+            sheet_rows_to_df(master_bumo).to_excel(bumo_buffer, index=False)
+            file_contents[MASTER_BUMO_FILE] = bumo_buffer.getvalue()
 
     staged_files = {}
     try:
@@ -1506,7 +1791,7 @@ def auto_restore_from_supabase_on_startup() -> dict:
         return {"status": "skipped", "message": "Sudah dipulihkan pada sesi server ini."}
 
     try:
-        backup = get_latest_supabase_backup()
+        backup = get_latest_supabase_backup(timeout=(3, 10))
         snapshot = backup.get("data")
         if not isinstance(snapshot, dict) or snapshot.get("backup_version") != 1:
             return {"status": "skipped", "message": "Format backup Supabase tidak valid."}
@@ -1527,6 +1812,9 @@ def auto_restore_from_supabase_on_startup() -> dict:
     except Exception as exc:
         return {"status": "error", "message": str(exc)}
 
+# ====================================================
+# KONEKSI DATABASE DAN VALIDASI QUERY SQL
+# ====================================================
 # Source: core/supabase_sql.py
 def get_supabase_database_url():
     try:
@@ -1606,6 +1894,9 @@ def execute_supabase_sql(query, max_rows=1000):
 
     return results
 
+# ====================================================
+# SINKRONISASI ENTRY DAN ANTREAN SUPABASE
+# ====================================================
 # Source: core/supabase_sync.py
 _QUEUE_LOCK = threading.Lock()
 _ENTRY_TYPES = {"spg_sale", "supervisor_report"}
@@ -1930,6 +2221,9 @@ def get_scheduled_slots_for_date(target_date: date | None = None) -> list[dict]:
     ))
     return slots
 
+# ====================================================
+# ATURAN TARGET BRAND DAN PERHITUNGAN PENCAPAIAN
+# ====================================================
 # Source: domain/target.py
 def load_target_rules():
     data = _read_json_safe(MASTER_TARGET_FILE)
@@ -2028,6 +2322,9 @@ def style_status_target(val):
         return "color: #16A34A; font-weight: 700;"
     return ""
 
+# ====================================================
+# PEMUATAN POLIGON DAN DATA WILAYAH
+# ====================================================
 # Source: geo/loader.py
 @st.cache_data(ttl=3600, show_spinner=False)
 def _get_kecamatan_filepath_map(index_mtime: int) -> dict:
@@ -2530,6 +2827,9 @@ def get_geo_districts(kota: str) -> list[str]:
     index = load_geojson_index(_file_mtime(GEOJSON_INDEX_FILE))
     return sorted(item["nm_kecamatan"] for item in index.values())
 
+# ====================================================
+# KOMPONEN UI, FORMAT DATA, DAN TABEL
+# ====================================================
 # Source: ui/components.py
 _SALES_NUMBER_MARKERS = (
     "bungkus",
@@ -2617,6 +2917,9 @@ def render_address_box(
         unsafe_allow_html=True,
     )
 
+# ====================================================
+# TEMA TAMPILAN BERDASARKAN TEAM
+# ====================================================
 # Source: ui/theme.py
 def get_team_theme(team_name: str) -> dict:
     """Return a dynamic color palette based on the team name."""
@@ -2725,7 +3028,6 @@ def apply_team_theme_css(team_name: str):
         """,
         unsafe_allow_html=True,
     )
-
 
 
 def render_global_styles():
@@ -3166,6 +3468,9 @@ def render_global_styles():
         unsafe_allow_html=True,
     )
 
+# ====================================================
+# ADMIN: PENGELOLAAN PIN DAN HAK AKSES
+# ====================================================
 # Source: pages/admin/access.py
 def render_admin_access():
     st.markdown("## 🔑 Pengaturan PIN & Hak Akses SPG / Supervisi")
@@ -3250,6 +3555,9 @@ def render_admin_access():
         st.rerun()
     st.stop()
 
+# ====================================================
+# ADMIN: PENGATURAN GEOTAG DAN GEOFENCING
+# ====================================================
 # Source: admin geotag settings
 def render_admin_geotag():
     st.markdown("## 📍 Pengaturan Geotag Penjualan")
@@ -3291,10 +3599,13 @@ def render_admin_geotag():
         st.rerun()
     st.stop()
 
+# ====================================================
+# ADMIN: ANALISIS MARKET ATTRACTIVENESS
+# ====================================================
 # Source: pages/admin/analytics.py
 def render_admin_analytics():
-    st.markdown("## 📊 Analitik & Rekapitulasi All User")
-    st.caption("Laporan mendalam performa seluruh tim berdasarkan demografi, wilayah, dan sebaran kecamatan.")
+    st.markdown("## 📊 Market Attractiveness")
+    st.caption("Analisis daya tarik pasar melalui demografi konsumen, performa tim, dan sebaran wilayah.")
 
     df_all_users = load_database()
     if not df_all_users.empty:
@@ -3359,6 +3670,9 @@ def render_admin_analytics():
     st.stop()
 
 
+# ====================================================
+# ADMIN: MASTER BRAND DAN TARGET PENJUALAN
+# ====================================================
 # Source: pages/admin/brands_targets.py
 def render_admin_brands_targets():
     st.markdown("## 🚬 Master Data: Merek Rokok & Target")
@@ -3457,6 +3771,9 @@ def render_admin_brands_targets():
         st.rerun()
     st.stop()
 
+# ====================================================
+# ADMIN: DASHBOARD DAN KOMPONEN MONITORING
+# ====================================================
 # Source: pages/admin/dashboard.py
 def _open_admin_view(view: str) -> None:
     st.session_state["admin_view"] = view
@@ -3975,6 +4292,9 @@ def render_admin_dashboard():
         else:
             st.info("Tidak ada data untuk filter Rokok Laku yang dipilih.")
 
+# ====================================================
+# ADMIN: MASTER WARKOP DAN STATUS KUNJUNGAN
+# ====================================================
 # Source: pages/admin/locations.py
 def render_admin_locations():
     st.markdown("## 📍 Entry & Pengaturan Warkop Wajib / Tidak Wajib Kunjung")
@@ -4307,6 +4627,9 @@ def render_admin_locations():
         st.rerun()
     st.stop()
 
+# ====================================================
+# ADMIN: LOGIN DAN AUTENTIKASI
+# ====================================================
 # Source: pages/admin/login.py
 def render_admin_login():
     st.markdown(
@@ -4333,7 +4656,113 @@ def render_admin_login():
                     st.error("❌ Kata sandi admin salah!")
     st.stop()
 
+# ====================================================
+# ADMIN: PETA RUTE, POLIGON, DAN TITIK LAPANGAN
+# ====================================================
 # Source: pages/admin/map.py
+def _prepare_warkop_quick_search_results(
+    df_warkop: pd.DataFrame,
+    query: str,
+) -> pd.DataFrame:
+    columns = ["Nama", "Alamat", "Sektor", "Zona", "Koordinat", "Google Maps"]
+    if df_warkop.empty:
+        return pd.DataFrame(columns=columns)
+
+    results = df_warkop.copy()
+    results["Nama"] = results["Nama"].fillna("").astype(str).str.strip()
+    results["Latitude"] = results["Latitude"].map(
+        lambda value: _normalize_map_coordinate(value, "latitude")
+    )
+    results["Longitude"] = results["Longitude"].map(
+        lambda value: _normalize_map_coordinate(value, "longitude")
+    )
+    results = results.dropna(subset=["Latitude", "Longitude"])
+    results = results[
+        ~results["Nama"].str.casefold().isin({"", "-", "nan", "none"})
+    ].copy()
+
+    search_text = str(query or "").strip()
+    if search_text:
+        results = results[
+            results["Nama"].str.contains(search_text, case=False, regex=False)
+        ].copy()
+
+    latitudes = results["Latitude"].map(lambda value: f"{value:.6f}")
+    longitudes = results["Longitude"].map(lambda value: f"{value:.6f}")
+    results["Koordinat"] = latitudes + ", " + longitudes
+    results["Google Maps"] = (
+        "https://www.google.com/maps/search/?api=1&query="
+        + latitudes
+        + ","
+        + longitudes
+    )
+    return results[columns].reset_index(drop=True)
+
+
+def _prepare_supervisi_lock_map_points(lock_history) -> pd.DataFrame:
+    columns = [
+        "Promotor",
+        "Nama_Supervisi",
+        "Kota_Kab",
+        "Kecamatan",
+        "Warkop_LKK",
+        "Alamat_Warkop",
+        "Tanggal",
+        "Waktu",
+        "Latitude",
+        "Longitude",
+        "Koordinat_Str",
+        "Link_Google_Maps",
+        "Tooltip_Text",
+    ]
+    if not isinstance(lock_history, list):
+        return pd.DataFrame(columns=columns)
+
+    records = []
+    for entry in lock_history:
+        if not isinstance(entry, dict):
+            continue
+        latitude = _normalize_map_coordinate(entry.get("latitude"), "latitude")
+        longitude = _normalize_map_coordinate(entry.get("longitude"), "longitude")
+        if not math.isfinite(latitude) or not math.isfinite(longitude):
+            continue
+
+        koordinat = f"{latitude:.6f}, {longitude:.6f}"
+        link = (
+            "https://www.google.com/maps/search/?api=1&query="
+            f"{latitude:.6f},{longitude:.6f}"
+        )
+        waktu = str(entry.get("locked_at") or "").strip()
+        tanggal = str(entry.get("tanggal") or waktu[:10]).strip()
+        record = {
+            "Promotor": str(entry.get("team") or "").strip() or "-",
+            "Nama_Supervisi": str(entry.get("nama_supervisi") or "").strip() or "-",
+            "Kota_Kab": str(entry.get("kota") or "").strip() or "-",
+            "Kecamatan": str(entry.get("kecamatan") or "").strip() or "-",
+            "Warkop_LKK": str(entry.get("warkop") or "").strip() or "-",
+            "Alamat_Warkop": str(entry.get("alamat") or "").strip() or "-",
+            "Tanggal": tanggal,
+            "Waktu": waktu or "-",
+            "Latitude": latitude,
+            "Longitude": longitude,
+            "Koordinat_Str": koordinat,
+            "Link_Google_Maps": link,
+        }
+        record["Tooltip_Text"] = _build_map_tooltip_text(
+            [
+                ("Supervisi", record["Nama_Supervisi"]),
+                ("Team", record["Promotor"]),
+                ("Warkop / LKK", record["Warkop_LKK"]),
+                ("Lokasi", f"{record['Kecamatan']}, {record['Kota_Kab']}"),
+                ("Jam lock", record["Waktu"]),
+                ("Koordinat", koordinat),
+            ]
+        )
+        records.append(record)
+
+    return pd.DataFrame(records, columns=columns)
+
+
 def render_admin_map():
     import pydeck as pdk
 
@@ -4344,6 +4773,11 @@ def render_admin_map():
     )
 
     df_peta_all = load_admin_dashboard_sales()
+    locked_points_state = load_locked_lkk_points()
+    df_supervisi_all = _prepare_supervisi_lock_map_points(
+        locked_points_state.get(LOCKED_LKK_HISTORY_KEY)
+    )
+    df_supervisi_map = df_supervisi_all.copy()
     layers_list = []
     view_state = None
     df_filtered_map = pd.DataFrame()
@@ -4383,11 +4817,19 @@ def render_admin_map():
 
         col_p1, col_p2, col_p3 = st.columns(3)
         with col_p1:
+            team_options = set(
+                df_peta_all["Promotor"].dropna().astype(str).tolist()
+            )
+            if not df_supervisi_all.empty:
+                team_options.update(
+                    df_supervisi_all["Promotor"].dropna().astype(str).tolist()
+                )
             list_team_filter = ["Semua Team"] + sorted(
-                df_peta_all["Promotor"].dropna().astype(str).unique().tolist()
+                team_options,
+                key=str.casefold,
             )
             pilih_team = st.selectbox(
-                "Filter Team SPG", list_team_filter, key="peta_filter_team"
+                "Filter Team", list_team_filter, key="peta_filter_team"
             )
         with col_p2:
             list_spg_filter = ["Semua SPG"] + sorted(
@@ -4397,8 +4839,15 @@ def render_admin_map():
                 "Filter Nama SPG", list_spg_filter, key="peta_filter_spg"
             )
         with col_p3:
+            tanggal_options = set(
+                df_peta_all["Tanggal"].dropna().astype(str).tolist()
+            )
+            if not df_supervisi_all.empty:
+                tanggal_options.update(
+                    df_supervisi_all["Tanggal"].dropna().astype(str).tolist()
+                )
             list_tgl_filter = ["Semua Tanggal"] + sorted(
-                df_peta_all["Tanggal"].dropna().astype(str).unique().tolist(),
+                tanggal_options,
                 reverse=True,
             )
             pilih_tgl = st.selectbox(
@@ -4417,6 +4866,15 @@ def render_admin_map():
         if pilih_tgl != "Semua Tanggal":
             df_filtered_map = df_filtered_map[
                 df_filtered_map["Tanggal"].astype(str) == pilih_tgl
+            ]
+
+        if pilih_team != "Semua Team":
+            df_supervisi_map = df_supervisi_map[
+                df_supervisi_map["Promotor"].astype(str) == pilih_team
+            ]
+        if pilih_tgl != "Semua Tanggal":
+            df_supervisi_map = df_supervisi_map[
+                df_supervisi_map["Tanggal"].astype(str) == pilih_tgl
             ]
 
         if "peta_toggle_label" not in st.session_state:
@@ -4599,7 +5057,8 @@ def render_admin_map():
     df_warkop_titik = _load_warkop_titik_cached(
         WARKOP_GEOJSON_FILE,
         _file_mtime(WARKOP_GEOJSON_FILE),
-    )
+    ).copy()
+    df_warkop_search = df_warkop_titik.copy()
 
     tampilkan_semua_warkop = st.checkbox(
         "Tampilkan semua titik warkop (abaikan filter kecamatan)",
@@ -4868,7 +5327,7 @@ def render_admin_map():
             latitude=center_lat, longitude=center_lon, zoom=11, pitch=0
         )
         st.info(
-            "Belum ada data kunjungan pada filter ini. Peta menampilkan titik warkop saja."
+            "Belum ada data kunjungan SPG pada filter ini. Peta menampilkan titik Warkop dan Supervisi."
         )
 
         layers_list.append(
@@ -4890,18 +5349,54 @@ def render_admin_map():
             )
         )
 
+    if not df_supervisi_map.empty:
+        layers_list.append(
+            pdk.Layer(
+                "ScatterplotLayer",
+                id="layer_titik_supervisi",
+                data=df_supervisi_map.to_dict(orient="records"),
+                get_position=["Longitude", "Latitude"],
+                get_fill_color=[6, 182, 212, 255],
+                get_line_color=[15, 23, 42, 255],
+                stroked=True,
+                filled=True,
+                line_width_min_pixels=2,
+                get_radius=38,
+                radius_min_pixels=8,
+                radius_max_pixels=16,
+                pickable=True,
+                auto_highlight=True,
+            )
+        )
+        if view_state is None:
+            view_state = pdk.ViewState(
+                latitude=float(df_supervisi_map["Latitude"].mean()),
+                longitude=float(df_supervisi_map["Longitude"].mean()),
+                zoom=12,
+                pitch=0,
+            )
+
     # ============================================================
-    # RENDER PETA — MODE: KUNJUNGAN / WARKOP / GABUNGAN
+    # RENDER PETA — MODE: KUNJUNGAN / WARKOP / SUPERVISI / GABUNGAN
     # ============================================================
     clicked_warkop_info = None
 
     if layers_list and (view_state is not None or features_gabungan):
         mode_tampilan = st.radio(
             "Tampilan peta",
-            options=["Gabungan", "Kunjungan SPG", "Titik Warkop"],
+            options=[
+                "Gabungan",
+                "Kunjungan SPG",
+                "Titik Warkop",
+                "Titik Supervisi",
+            ],
             index=0,
             horizontal=True,
             key="peta_mode_tampilan",
+        )
+        st.caption(
+            "🔹 Titik Supervisi berwarna cyan • Titik kunjungan SPG mengikuti palet warna • "
+            "Titik master Warkop berwarna putih."
         )
 
         def _layer_punya_field(layer, field):
@@ -4926,6 +5421,9 @@ def render_admin_map():
         layers_warkop = layers_poligon + [
             lyr for lyr in layers_list if _layer_punya_field(lyr, "Nama")
         ]
+        layers_supervisi = layers_poligon + [
+            lyr for lyr in layers_list if _layer_punya_field(lyr, "Nama_Supervisi")
+        ]
         layers_gabungan = layers_list
 
         deck_tooltip = {
@@ -4944,6 +5442,8 @@ def render_admin_map():
             deck_layers = layers_kunjungan
         elif mode_tampilan == "Titik Warkop":
             deck_layers = layers_warkop
+        elif mode_tampilan == "Titik Supervisi":
+            deck_layers = layers_supervisi
         else:
             deck_layers = layers_gabungan
 
@@ -4954,8 +5454,15 @@ def render_admin_map():
             elif mode_tampilan == "Titik Warkop":
                 view_dataframes = [df_warkop_titik]
                 pitch = 0
+            elif mode_tampilan == "Titik Supervisi":
+                view_dataframes = [df_supervisi_map]
+                pitch = 0
             else:
-                view_dataframes = [df_filtered_map, df_warkop_titik]
+                view_dataframes = [
+                    df_filtered_map,
+                    df_warkop_titik,
+                    df_supervisi_map,
+                ]
                 pitch = 20
 
             map_view = _calculate_map_view(view_dataframes, features_gabungan)
@@ -4982,6 +5489,7 @@ def render_admin_map():
 
             clicked_spg_obj = None
             clicked_warkop_obj = None
+            clicked_supervisi_obj = None
             if chart_event and getattr(chart_event, "selection", None):
                 objects_dict = chart_event.selection.get("objects", {})
                 if isinstance(objects_dict, dict):
@@ -4993,6 +5501,11 @@ def render_admin_map():
                         for obj in objects_dict.get("layer_titik_warkop") or []:
                             if isinstance(obj, dict):
                                 clicked_warkop_obj = obj
+                                break
+                    if clicked_spg_obj is None and clicked_warkop_obj is None:
+                        for obj in objects_dict.get("layer_titik_supervisi") or []:
+                            if isinstance(obj, dict):
+                                clicked_supervisi_obj = obj
                                 break
 
             if isinstance(clicked_spg_obj, dict) and not df_filtered_map.empty:
@@ -5065,6 +5578,38 @@ def render_admin_map():
                 )
                 if gmaps_url:
                     clicked_warkop_info = (judul_titik, koordinat_titik, gmaps_url)
+            elif isinstance(clicked_supervisi_obj, dict):
+                lat_val = _normalize_map_coordinate(
+                    clicked_supervisi_obj.get("Latitude"), "latitude"
+                )
+                lon_val = _normalize_map_coordinate(
+                    clicked_supervisi_obj.get("Longitude"), "longitude"
+                )
+                gmaps_url = str(
+                    clicked_supervisi_obj.get("Link_Google_Maps") or ""
+                ).strip()
+                if gmaps_url.casefold() in {"", "nan", "none"}:
+                    gmaps_url = ""
+                if not gmaps_url and math.isfinite(lat_val) and math.isfinite(lon_val):
+                    gmaps_url = (
+                        f"https://www.google.com/maps/search/?api=1&query="
+                        f"{lat_val:.6f},{lon_val:.6f}"
+                    )
+                supervisor_name = str(
+                    clicked_supervisi_obj.get("Nama_Supervisi") or "-"
+                ).strip()
+                warkop_name = str(
+                    clicked_supervisi_obj.get("Warkop_LKK") or "-"
+                ).strip()
+                koordinat_titik = str(
+                    clicked_supervisi_obj.get("Koordinat_Str") or "-"
+                ).strip()
+                if gmaps_url:
+                    clicked_warkop_info = (
+                        f"Supervisi {supervisor_name} • {warkop_name}",
+                        koordinat_titik,
+                        gmaps_url,
+                    )
         else:
             st.info("Tidak ada layer untuk mode tampilan ini.")
     else:
@@ -5122,7 +5667,6 @@ def render_admin_map():
                     width="stretch",
                 )
 
-        
 
         selected_mask = df_filtered_map["Point_Option_Label"] == selected_point_label
         df_table_source = pd.concat(
@@ -5177,6 +5721,42 @@ def render_admin_map():
                 url=w_url,
                 width="stretch",
             )
+
+    st.markdown("---")
+    with st.container(border=True):
+        st.markdown("### 🔎 Quick Search Warkop / LKK")
+        st.caption(
+            "Cari nama Warkop/LKK dari seluruh data geotag, lalu buka lokasinya "
+            "langsung di Google Maps."
+        )
+        search_query = st.text_input(
+            "Nama Warkop / LKK",
+            key="peta_quick_search_warkop",
+            placeholder="Ketik nama Warkop atau LKK...",
+        )
+
+        if not search_query.strip():
+            st.info("Masukkan nama Warkop/LKK untuk menampilkan hasil pencarian.")
+        else:
+            search_results = _prepare_warkop_quick_search_results(
+                df_warkop_search,
+                search_query,
+            )
+            if search_results.empty:
+                st.warning("Warkop/LKK tidak ditemukan atau belum memiliki koordinat valid.")
+            else:
+                st.caption(f"Ditemukan {len(search_results)} Warkop/LKK.")
+                st.dataframe(
+                    search_results,
+                    width="stretch",
+                    hide_index=True,
+                    column_config={
+                        "Google Maps": st.column_config.LinkColumn(
+                            "Google Maps",
+                            display_text="Buka Maps 📍",
+                        )
+                    },
+                )
 
     st.markdown("---")
     if st.button("⬅️ Kembali ke Dashboard"):
@@ -5271,7 +5851,7 @@ def render_admin_map():
                 key="admin_peta_interaktif",
             )
             st.write("DEBUG chart_event:", getattr(chart_event, "selection", None))
-            
+
             clicked_spg_obj = None
             clicked_warkop_obj = None
             if chart_event and getattr(chart_event, "selection", None):
@@ -5399,7 +5979,7 @@ def render_admin_map():
                     "💡 Arahkan kursor (*hover*) untuk melihat detail, lalu **klik titik SPG di peta** "
                     "untuk memunculkan link **Google Maps**."
                 )                        
-                
+
         else:
             st.info("Tidak ada layer untuk mode tampilan ini.")
     else:
@@ -5411,6 +5991,9 @@ def render_admin_map():
         st.rerun()
     st.stop()
 
+# ====================================================
+# ADMIN: PEMERIKSAAN DAN PENGELOLAAN LAPORAN MASUK
+# ====================================================
 # Source: pages/admin/records.py
 def _row_snapshot(row):
     return tuple("" if pd.isna(value) else str(value) for value in row.tolist())
@@ -5671,6 +6254,9 @@ def render_admin_records():
 
     st.stop()
 
+# ====================================================
+# ADMIN: ENTRY DAN MONITORING JADWAL SPG
+# ====================================================
 # Source: pages/admin/schedule.py
 def render_admin_schedule():
     st.markdown("## 📅 Entry & Monitoring Jadwal SPG (Kecamatan, Team & Tanggal)")
@@ -6429,7 +7015,7 @@ def watch_schedule_files_for_auto_backup() -> None:
                 trigger_auto_supabase_backup("Jadwal SPG")
         except Exception as exc:
             st.warning(f"Auto-backup jadwal tertunda: {exc}")
-            
+
 
 def render_admin_today_schedule():
     today = (datetime.utcnow() + timedelta(hours=7)).date()
@@ -6444,7 +7030,10 @@ def render_admin_today_schedule():
         st.session_state["admin_view"] = "Dashboard"
         st.rerun()
     st.stop()
-    
+
+# ====================================================
+# ADMIN: NAVIGASI SIDEBAR DAN PEMILIHAN HALAMAN
+# ====================================================
 # Source: pages/admin/sidebar.py
 def _render_admin_sidebar_button(label: str, view: str, key: str) -> None:
     if st.button(
@@ -6484,15 +7073,26 @@ def render_admin_sidebar():
             nav_groups = [
                 (
                     "📊 Monitoring",
-                    {"Dashboard", "Hari_Ini", "Leaderboard_SPG", "Analitik", "Peta_Rute", "Evaluasi", "Evaluasi_Lanjutan"},
+                    {"Dashboard", "Hari_Ini", "Leaderboard_SPG", "Analitik", "Peta_Rute"},
                     [
                         ("🏠 Dashboard", "Dashboard", "admin_nav_dashboard"),
                         ("📅 Hari Ini", "Hari_Ini", "admin_nav_today"),
                         ("🏆 Leaderboard SPG", "Leaderboard_SPG", "admin_nav_leaderboard"),
-                        ("📈 Analitik Lapangan", "Analitik", "admin_nav_analytics"),
+                        ("📈 Market Attractiveness", "Analitik", "admin_nav_analytics"),
                         ("🗺️ Peta Rute & Poligon", "Peta_Rute", "admin_nav_map"),
-                        ("🧪 Evaluasi Compliance", "Evaluasi", "admin_nav_evaluation"),
-                        ("📊 Evaluasi Lanjutan", "Evaluasi_Lanjutan", "admin_nav_advanced_evaluation"),
+                    ],
+                ),
+                (
+                    "🧪 Evaluasi",
+                    {
+                        "Evaluasi_Personal",
+                        "Evaluasi_Team",
+                        "Evaluasi_Market",
+                    },
+                    [
+                        ("👤 Evaluasi Personal", "Evaluasi_Personal", "admin_nav_evaluation_personal"),
+                        ("👥 Evaluasi Team", "Evaluasi_Team", "admin_nav_evaluation_team"),
+                        ("📍 Evaluasi Market", "Evaluasi_Market", "admin_nav_evaluation_market"),
                     ],
                 ),
                 (
@@ -6500,14 +7100,12 @@ def render_admin_sidebar():
                     {
                         "Master_Jadwal_Excel",
                         "Master_Laporan",
-                        "Upload_Penjualan",
-                        "Upload_Supervisi",
+                        "Upload_Data",
                     },
                     [
                         ("📅 Jadwal & Shift", "Master_Jadwal_Excel", "admin_nav_schedule"),
                         ("🧾 Laporan Masuk", "Master_Laporan", "admin_nav_records"),
-                        ("📤 Upload Penjualan", "Upload_Penjualan", "admin_nav_sales_upload"),
-                        ("📤 Upload Laporan Supervisi", "Upload_Supervisi", "admin_nav_supervisi_upload"),
+                        ("📤 Upload Data", "Upload_Data", "admin_nav_upload_data"),
                     ],
                 ),
                 (
@@ -6548,6 +7146,9 @@ def render_admin_sidebar():
                 st.session_state["admin_view"] = "Dashboard"
                 st.rerun()
 
+# ====================================================
+# ADMIN: MASTER NAMA SPG DAN SUPERVISI
+# ====================================================
 # Source: pages/admin/spgs.py
 def render_admin_spgs():
     st.markdown("## 👥 Master Data: Nama SPG & Supervisi")
@@ -6631,6 +7232,9 @@ def render_admin_spgs():
         st.rerun()
     st.stop()
 
+# ====================================================
+# ADMIN: EDITOR SQL SUPABASE
+# ====================================================
 # Source: pages/admin/sql_editor.py
 def render_admin_sql_editor():
     st.markdown("## 🛠️ SQL Editor Supabase")
@@ -6704,6 +7308,9 @@ def render_admin_sql_editor():
 
     st.stop()
 
+# ====================================================
+# ADMIN: MASTER TEAM DAN ALOKASI BRAND
+# ====================================================
 # Source: pages/admin/team_brands.py
 def render_admin_team_brands():
     st.markdown("## 👥 Master Data: Team 1 - 20 & Alokasi Brand Rokok")
@@ -6793,6 +7400,9 @@ def render_admin_team_brands():
         st.rerun()
     st.stop()
 
+# ====================================================
+# ADMIN: MASTER NAMA TEAM
+# ====================================================
 # Source: pages/admin/team_names.py
 def render_admin_team_names():
     st.markdown("## 🏷️ Master Data: Nama Team (1 - 20)")
@@ -6823,6 +7433,9 @@ def render_admin_team_names():
         st.rerun()
     st.stop()
 
+# ====================================================
+# ADMIN: MASTER KENDARAAN DAN PLAT NOMOR
+# ====================================================
 # Source: pages/admin/vehicles.py
 def render_admin_vehicles():
     st.markdown("## 🚗 Master Data: Plat Nomor Kendaraan Operasional")
@@ -6903,8 +7516,6 @@ def get_stok_awal_supervisi(tanggal_str: str, team_name: str, brand_name: str, s
         return max(0, int(float(val)))
     except (ValueError, TypeError):
         return 0
-
-
 
 
 def load_harga_konsumen() -> dict:
@@ -7034,6 +7645,11 @@ def save_locked_lkk_point(team_name: str, point_info: dict) -> bool:
     payload["status_kunjungan"] = str(payload.get("status_kunjungan") or VISIT_STATUS_WAJIB).strip()
     payload["tanggal"] = today_str
     payload["locked_at"] = _format_waktu_wib(datetime.utcnow() + timedelta(hours=7))
+    history = all_locked.get(LOCKED_LKK_HISTORY_KEY)
+    if not isinstance(history, list):
+        history = []
+    history.append({"team": str(team_name or "").strip(), **payload})
+    all_locked[LOCKED_LKK_HISTORY_KEY] = history
     all_locked[key] = payload
     try:
         write_json_atomic(LOCKED_LKK_POINT_FILE, all_locked)
@@ -7199,6 +7815,11 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
         "master_warkop": "Master Warkop/LKK",
     }
     is_full_snapshot = source in {"Supabase", "Google Sheet (Full)"}
+    has_master_snapshot = is_full_snapshot or (
+        source == "Google Sheet"
+        and isinstance(payload.get("datasets"), dict)
+        and isinstance(payload.get("master_data"), dict)
+    )
 
     if is_full_snapshot:
         if source == "Supabase" and payload.get("backup_version") != 1:
@@ -7225,6 +7846,9 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
         master_data = {}
         if not isinstance(datasets, dict):
             raise RuntimeError("Data dari Google Sheet tidak valid.")
+        if has_master_snapshot:
+            datasets = payload["datasets"]
+            master_data = payload["master_data"]
     else:
         raise RuntimeError("Sumber backup tidak dikenali.")
 
@@ -7287,9 +7911,10 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
         }
     )
 
-    if is_full_snapshot:
+    if has_master_snapshot:
         master_labels = {
             "nama_spg": "Master nama SPG",
+            "nama_supervisi": "Master nama Supervisi",
             "nama_team": "Master nama team",
             "team_brand": "Alokasi team & brand",
             "brand_rokok": "Master brand",
@@ -7300,13 +7925,17 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
             "akses_user": "Akses user",
             "status_warkop": "Status kunjungan Warkop",
             "pengaturan_geotag": "Pengaturan geotag",
+            "stok_supervisi": "Stok Supervisi",
+            "titik_lkk_aktif": "Titik LKK aktif",
+            "master_bumo": "Master BUMO",
+            "geojson_index": "Indeks GeoJSON",
         }
         for master_name, label in master_labels.items():
             value = master_data.get(master_name)
             count = len(value) if isinstance(value, (dict, list)) else int(value is not None)
-            if master_name in {"akses_user", "status_warkop"} and value is None:
-                action = "Dipertahankan (tidak ada di backup)"
-            elif master_name == "pengaturan_geotag" and master_name not in master_data:
+            if master_name not in master_data:
+                action = "Dipertahankan (tidak ada di Sheet)"
+            elif master_name in {"akses_user", "status_warkop"} and value is None:
                 action = "Dipertahankan (tidak ada di backup)"
             elif value is None:
                 action = "File lokal akan dihapus"
@@ -7323,7 +7952,17 @@ def _restore_google_sheet_data(data_gs: dict):
 
     # Jika yang masuk ternyata snapshot penuh (datasets + master_data), arahkan ke restore snapshot penuh
     if isinstance(data_gs.get("datasets"), dict) and isinstance(data_gs.get("master_data"), dict):
-        restore_supabase_backup(data_gs)
+        local_snapshot = load_supabase_backup_data()
+        merged_snapshot = {
+            **local_snapshot,
+            **data_gs,
+            "datasets": {**local_snapshot["datasets"], **data_gs["datasets"]},
+            "master_data": {
+                **local_snapshot["master_data"],
+                **data_gs["master_data"],
+            },
+        }
+        restore_supabase_backup(merged_snapshot)
         return
 
     datasets = {
@@ -7423,23 +8062,18 @@ def render_google_sheet_backup_controls():
         if btn_backup_gs:
             try:
                 with st.spinner("Mem-backup data ke Google Sheet..."):
-                    gs_token = st.secrets.get(
-                        "GOOGLE_SHEET_TOKEN",
-                        os.environ.get("GOOGLE_SHEET_TOKEN", ""),
-                    )
                     snapshot = load_supabase_backup_data()
                     payload = {
                         "action": "backup",
-                        "token": gs_token,
                         "backup_version": snapshot.get("backup_version", 1),
                         "datasets": snapshot["datasets"],
                         "master_data": snapshot["master_data"],
                     }
-                    res_json = post_google_sheet(payload)
+                    res_json = validate_google_sheet_backup_response(
+                        post_google_sheet(payload)
+                    )
                     if res_json.get("status") == "success":
                         st.success("✅ " + res_json.get("message", "Backup berhasil!"))
-                    else:
-                        st.error("❌ " + res_json.get("message", "Gagal backup."))
             except Exception as e:
                 st.error(f"Error backup: {e}")
 
@@ -7470,12 +8104,8 @@ def render_google_sheet_backup_controls():
         if btn_load_gs:
             try:
                 with st.spinner("Memuat data dari Google Sheet..."):
-                    gs_token = st.secrets.get(
-                        "GOOGLE_SHEET_TOKEN",
-                        os.environ.get("GOOGLE_SHEET_TOKEN", ""),
-                    )
                     res_json = post_google_sheet(
-                        {"action": "load", "token": gs_token}
+                        {"action": "load"}
                     )
                     if res_json.get("status") == "success" or res_json.get("ok") is True:
                         raw_data_gs = res_json.get("data", {})
@@ -7485,6 +8115,7 @@ def render_google_sheet_backup_controls():
                             and isinstance(raw_data_gs.get("master_data"), dict)
                         )
                         if has_full_snapshot:
+                            validate_google_sheet_load_response(raw_data_gs)
                             _backup_restore_preview("Google Sheet (Full)", raw_data_gs)
                             st.session_state[pending_restore_key] = {
                                 "source": "Google Sheet (Full)",
@@ -7729,16 +8360,6 @@ def load_admin_dashboard_sales() -> pd.DataFrame:
 # ====================================================
 
 
-
-
-
-
-
-
-
-
-
-
 def get_latest_supervisi_point_today(
     team_name: str,
     fallback_kota: str = "",
@@ -7850,25 +8471,6 @@ def get_supervisi_points_today(
 # ====================================================
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 # ====================================================
 # MASTER BRAND / TARGET / TEAM / PLAT / NAMA TEAM (CACHED)
 # ====================================================
@@ -7977,7 +8579,16 @@ def load_master_spgs():
 
 def save_master_spgs(spgs):
     write_json_atomic(MASTER_SPG_FILE, spgs)
+    persist_master_spg_names(spgs)
     trigger_auto_supabase_backup("Master Nama SPG")
+
+
+def persist_master_spg_names(spgs):
+    details = _read_json_safe(SCHEDULE_DETAIL_FILE)
+    details = details if isinstance(details, dict) else {}
+    details["master_spg_names"] = list(spgs) if isinstance(spgs, list) else []
+    write_json_atomic(SCHEDULE_DETAIL_FILE, details)
+
 
 def load_master_supervisors():
     data = _read_json_safe(MASTER_SUPERVISI_FILE)
@@ -8043,43 +8654,14 @@ def load_master_bumo() -> list[str]:
         return []
 
 
-
-
 # ====================================================
 # JADWAL SPG
 # ====================================================
 
 
-
-
-
-
-
-
 # ====================================================
 # TARGET BRAND PER SPG / TEAM
 # ====================================================
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 # ====================================================
@@ -8443,7 +9025,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
                     )
         else:
             st.caption("Belum ada data rekap untuk ditampilkan.")
- 
+
     st.markdown("---")
     # --- 4. REKAP KUNJUNGAN WARKOP / LKK HARI INI ---
     st.markdown(f"### 4️⃣ Rekap Kunjungan Warkop / LKK ({target_date_str})")
@@ -8593,16 +9175,17 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
 
 
 # ====================================================
-
-
+# ENTRY POINT DAN ALUR UTAMA APLIKASI
+# ====================================================
 def run_app():
+    # Terapkan tema dan jalankan pemulihan data saat aplikasi mulai.
     render_global_styles()
     auto_restore_from_supabase_on_startup()
-        
-    
-    # SESSION STATE
-    # ====================================================
 
+
+    # ====================================================
+    # INISIALISASI SESSION STATE
+    # ====================================================
 
     if "logged_in" not in st.session_state:
         st.session_state["logged_in"] = False
@@ -8907,7 +9490,9 @@ def run_app():
     # ====================================================
     apply_team_theme_css(st.session_state["user_spg"])
 
-    # --- GPS & GEOFENCING ---
+    # ====================================================
+    # GPS, GEOFENCING, DAN KONTEKS JADWAL PENGGUNA
+    # ====================================================
     daftar_kecamatan = get_geo_districts(st.session_state["kota_kab"]) or ["Kecamatan Default"]
     schedule_ok, _, _, daftar_kecamatan_terjadwal, _ = get_schedule_info_for_team(
         st.session_state["user_spg"]
@@ -9048,6 +9633,7 @@ def run_app():
                 f"{st.session_state['kota_kab']} (Lat: `{user_lat:.6f}`, Lon: `{user_lon:.6f}`)."
             )
 
+        # Pilih atau kunci titik LKK, termasuk verifikasi koordinat dan duplikasi.
         st.markdown('<div class="section-title">📍 Titik Kunjungan Lapangan</div>', unsafe_allow_html=True)
         with st.container(border=True):
             col_sync_1, col_sync_2 = st.columns([0.78, 0.22])
@@ -9114,14 +9700,14 @@ def run_app():
                     if filter_kategori_w != "Semua" and st_item != filter_kategori_w:
                         continue
                     filtered_warkop_list.append(w_item)
-                    
+
             if not filtered_warkop_list:
                 st.info(
                     f"ℹ️ Semua warkop pada kategori **{filter_kategori_w}** di **{kecamatan_pilihan}** "
                     "sudah disimpan kontaknya hari ini, sudah mencapai batas "
                     f"{MAX_KUNJUNGAN_LKK_PER_MINGGU}x kunjungan minggu ini, atau belum ada titik tersisa."
                 )
-                
+
                 nama_warkop_manual = ""
                 status_warkop_terpilih = "-"
                 alamat_warkop_terpilih = "-"
@@ -9143,7 +9729,7 @@ def run_app():
                     help="Pilih warkop yang ada, atau tambah LKK baru jika belum terdaftar.",
                 )
 
-                
+
                 is_manual_lkk = (nama_warkop_manual == MANUAL_LKK_SENTINEL)
                 manual_lkk_nama = ""
                 manual_lkk_alamat = ""
@@ -9434,6 +10020,14 @@ def run_app():
                                     "warkop": str(nama_warkop_efektif).strip(),
                                     "alamat": alamat_warkop_terpilih,
                                     "status_kunjungan": status_warkop_terpilih,
+                                    "nama_supervisi": st.session_state.get(
+                                        "nama_supervisi_aktif", ""
+                                    ),
+                                    "latitude": user_lat if gps_available else None,
+                                    "longitude": user_lon if gps_available else None,
+                                    "akurasi_meter": (
+                                        akurasi_meter if gps_available else None
+                                    ),
                                 },
                             )
                             if saved_lock:
@@ -9449,7 +10043,7 @@ def run_app():
                                         "berhasil di-save & di-lock!"
                                     )
                                 st.rerun()
-                            
+
             render_address_box(
                 kecamatan_pilihan,
                 nama_warkop_efektif if not is_manual_lkk or manual_lkk_nama else "(LKK baru — isi nama di atas)",
@@ -9457,6 +10051,7 @@ def run_app():
                 alamat_warkop_terpilih,
                 "(Tidak ada warkop tersisa / belum dipilih)",
             )
+        # Simpan jumlah kontak tim setelah kegiatan penjualan di titik LKK.
         st.markdown("---")
         st.markdown(f"### 👀 Dashboard Monitoring & Entry Supervisi: {st.session_state['user_spg']} (Plat Mobil: {st.session_state['plat_mobil']})")
 
@@ -9521,6 +10116,7 @@ def run_app():
                     f"{backup_status['message']} Gunakan tombol Backup ke Supabase setelah koneksi pulih."
                 )
 
+        # Tampilkan titik wajib yang belum selesai, lalu hitung ringkasan kinerja tim.
         # --- LIST WARKOP WAJIB KUNJUNG YANG BELUM DIKUNJUNGI DI BAWAH DASHBOARD SUPERVISI ---
         st.markdown("#### 📌 List Warkop Wajib Kunjung yang Belum Dikunjungi Hari Ini")
         df_wrk_all_sup = build_warkop_status_dataframe(df_master_excel, status_map_sup)
@@ -9559,6 +10155,7 @@ def run_app():
 
         st.markdown("---")
 
+        # Muat transaksi dan supervisi untuk ringkasan tim pada hari ini.
         df_all_db = load_database()
         df_sup_db = load_supervisi_database()
 
@@ -10376,6 +10973,15 @@ def run_app():
     </div>
     """, unsafe_allow_html=True)
 
+def render_admin_upload_data():
+    st.markdown("## 📤 Upload Data Penjualan & Supervisi")
+    sales_tab, supervisi_tab = st.tabs(["📊 Penjualan", "🧾 Supervisi"])
+    with sales_tab:
+        render_admin_upload_sales()
+    with supervisi_tab:
+        render_admin_upload_supervisi()
+
+
 ADMIN_PAGES = {
     "Master_Akses": lambda: render_admin_access(),
     "Hari_Ini": lambda: render_admin_today_schedule(),
@@ -10395,11 +11001,95 @@ ADMIN_PAGES = {
     "Supabase_SQL": lambda: render_admin_sql_editor(),
     "Upload_Penjualan": lambda: render_admin_upload_sales(),
     "Upload_Supervisi": lambda: render_admin_upload_supervisi(),
+    "Upload_Data": lambda: render_admin_upload_data(),
     "Data_Backup": lambda: render_admin_data_backup(),
 }
 
+ADMIN_EVALUATION_CATEGORIES = {
+    "Evaluasi_Personal": ("personal", "Evaluasi Personal"),
+    "Evaluasi_Team": ("team", "Evaluasi Team"),
+    "Evaluasi_Market": ("market", "Evaluasi Market"),
+}
+
+
+def _render_admin_evaluation_category(category: str, title: str):
+    st.markdown(f"## 🧪 {title}")
+    st.caption("Pilih periode yang sama untuk seluruh laporan pada kategori ini.")
+
+    today = (datetime.utcnow() + timedelta(hours=7)).date()
+    st.session_state.setdefault("evaluation_category_start", today - timedelta(days=29))
+    st.session_state.setdefault("evaluation_category_end", today)
+    col_start, col_end = st.columns(2)
+    with col_start:
+        start_date = st.date_input(
+            "Dari",
+            key="evaluation_category_start",
+        )
+    with col_end:
+        end_date = st.date_input(
+            "Sampai",
+            key="evaluation_category_end",
+        )
+
+    if start_date > end_date:
+        st.warning("Tanggal mulai harus ≤ tanggal akhir.")
+        return
+
+    from pages.admin.evaluation import (
+        EVALUATION_TAB_CATEGORIES,
+        render_evaluation,
+    )
+    from pages.admin.evaluation_advanced import (
+        EVALUATION_ADVANCED_TAB_CATEGORIES,
+        render_evaluation_advanced,
+    )
+
+    all_tab_categories = {
+        **EVALUATION_TAB_CATEGORIES,
+        **EVALUATION_ADVANCED_TAB_CATEGORIES,
+    }
+    selected_tabs = [
+        tab_name
+        for tab_name, tab_category in all_tab_categories.items()
+        if tab_category == category
+    ]
+    tab_labels = {
+        "Compliance Report": "📋 Compliance Report",
+        "Success Rate LKK": "🎯 Success Rate LKK",
+        "Jam Efektif SPG": "⏰ Jam Efektif SPG",
+        "Data Integrity Report": "🔍 Data Integrity Report",
+        "Productivity": "⚡ Productivity",
+        "Target per SPG": "🎯 Target per SPG",
+        "Target Harian per Team": "📅 Target Harian per Team",
+        "Heatmap": "🗺️ Heatmap",
+        "Tren": "📈 Tren",
+        "Demografi × Brand": "👥 Demografi × Brand",
+        "Brand Performance": "🚬 Brand Performance",
+        "Export Excel": "📥 Export Excel",
+    }
+    tabs = st.tabs([tab_labels[tab_name] for tab_name in selected_tabs])
+    tab_containers = dict(zip(selected_tabs, tabs))
+
+    render_evaluation(
+        category,
+        start_date,
+        end_date,
+        tab_containers=tab_containers,
+    )
+    render_evaluation_advanced(
+        category,
+        start_date,
+        end_date,
+        tab_containers=tab_containers,
+    )
+
 
 def render_admin_page(admin_view: str):
+    evaluation_category = ADMIN_EVALUATION_CATEGORIES.get(admin_view)
+    if evaluation_category is not None:
+        category, title = evaluation_category
+        _render_admin_evaluation_category(category, title)
+        return
     if admin_view == "Evaluasi":
         from pages.admin.evaluation import render_evaluation
 
@@ -10413,6 +11103,9 @@ def render_admin_page(admin_view: str):
     ADMIN_PAGES.get(admin_view, lambda: render_admin_dashboard())()
 
 
+# ====================================================
+# ROUTING HALAMAN STREAMLIT SAAT FILE DIJALANKAN LANGSUNG
+# ====================================================
 if __name__ == "__main__":
     page = st.navigation(
         [

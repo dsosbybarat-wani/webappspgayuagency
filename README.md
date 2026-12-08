@@ -95,8 +95,9 @@ Alur SPG dan supervisi, rekap laporan, serta seluruh halaman admin berada di
 
 ### Upload Laporan Supervisi
 
-Admin dapat mengimpor CSV atau Excel dari menu **Operasional → Upload Laporan
-Supervisi**. Kolom wajib: `Waktu`, `Promotor`, `Kota_Kab`, `Kecamatan`,
+Admin dapat mengimpor CSV atau Excel dari menu **Operasional → Upload Data**,
+lalu pilih tab **Supervisi**. Upload penjualan tersedia di tab **Penjualan** pada
+menu yang sama. Kolom wajib: `Waktu`, `Promotor`, `Kota_Kab`, `Kecamatan`,
 `Warkop_LKK`, dan `Jumlah_Kontak_Manual`. Excel memakai sheet
 `Rekap_Kontak_Supervisi` jika tersedia, atau sheet pertama. Mode gabung
 menghapus duplikasi berdasarkan waktu, team, wilayah, titik LKK, dan jumlah
@@ -111,15 +112,27 @@ kontak; data disimpan ke `rekap_kontak_supervisi.csv`.
 3. Pada entry jadwal manual, pilihan SPG dan Supervisi hanya berasal dari Master
    Data. Upload format personel juga menolak nama SPG/Supervisi yang tidak terdaftar.
 4. Isi jadwal pada file tersebut lalu unggah melalui menu yang sama. Format header
-   template sudah sesuai dengan validator upload jadwal.
+   template sudah sesuai dengan validator upload jadwal. Kolom tanggal memakai
+   `YYYY-MM-DD` (contoh `2026-11-30`), tanpa jam; format yang sama digunakan pada
+   unduhan jadwal dan backup/restore Google Sheets.
 
 ### Sinkronisasi Google Sheets
 
-1. Tombol backup mengirim rekap laporan, rekap supervisi, jadwal, dan master warkop
-   melalui HTTP POST ke Google Apps Script.
-2. Tombol load menerima data hasil bacaan Sheet, lalu menulisnya kembali ke CSV/Excel
-   lokal.
-3. Operasi sinkronisasi terjadi atas permintaan pengguna melalui kontrol admin.
+1. Tombol backup mengirim snapshot lengkap melalui HTTP POST ke Google Apps Script:
+   empat dataset utama dan 16 data master (20 tab).
+2. Tombol load menerima snapshot dari Sheet, menampilkan pratinjau, lalu menulisnya
+   kembali ke CSV/Excel dan file master lokal. Bagian yang tidak ada pada snapshot
+   lama dipertahankan.
+3. Atur `GOOGLE_SHEET_TOKEN` pada Streamlit secrets atau environment. Apps Script
+   harus mengembalikan daftar `updated_sheets` setelah backup dan `loaded_sheets`
+   beserta `datasets`/`master_data` setelah load. Jika konfirmasi tab tidak tersedia,
+   deploy ulang Apps Script sebelum menggunakan backup/restore.
+4. Source Apps Script ada di [GoogleAppsScript.gs](./GoogleAppsScript.gs). Salin ke
+   project Apps Script yang terhubung ke Spreadsheet, lalu atur Script Properties
+   `GOOGLE_SHEET_TOKEN` dengan nilai yang sama seperti di Streamlit. Untuk project
+   standalone, tambahkan `SPREADSHEET_ID`. Setelah itu deploy Web App sebagai versi
+   baru (execute as pemilik script; akses `Anyone`, token tetap divalidasi), lalu perbarui
+   `WEB_APP_URL` aplikasi dengan URL deployment tersebut.
 
 ### Password Admin
 
@@ -147,9 +160,10 @@ ADMIN_PASSWORD = "<strong-random-password>"
    alter table public.app_backups enable row level security;
    ```
 
-3. Atur `SUPABASE_URL` dan `SUPABASE_KEY` pada Streamlit secrets atau environment.
-   `SUPABASE_KEY` harus berupa service-role key karena tabel tidak membuka akses
-   insert publik; simpan hanya di server dan jangan masukkan ke source code.
+3. Atur `SUPABASE_URL` dan `SUPABASE_KEY` pada Streamlit secrets, environment,
+   atau file lokal `config/.env`. `SUPABASE_KEY` harus berupa service-role key
+   karena tabel tidak membuka akses insert publik; simpan hanya di server dan
+   jangan masukkan ke source code atau commit.
 
    Contoh `.streamlit/secrets.toml`:
 

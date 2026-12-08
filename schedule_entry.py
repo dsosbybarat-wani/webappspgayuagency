@@ -1471,7 +1471,7 @@ def _cached_build_schedule_excel(
             saved = details.get(assignment_key(work_date, city, district), {})
             saved = saved if isinstance(saved, dict) else {}
             export_rows.append({
-                "Tanggal": pd.Timestamp(work_date),
+                "Tanggal": work_date.strftime("%Y-%m-%d"),
                 "Nama Team": str(team).strip(),
                 "Nama SPG 1": saved.get("spg_1", ""),
                 "Nama SPG 2": saved.get("spg_2", ""),
@@ -1492,9 +1492,6 @@ def _cached_build_schedule_excel(
     buffer = BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
         df_export.to_excel(writer, sheet_name="Sheet1", index=False)
-        ws = writer.sheets["Sheet1"]
-        for row_idx in range(2, len(df_export) + 2):
-            ws.cell(row=row_idx, column=1).number_format = "yyyy-mm-dd"
     return buffer.getvalue()
 
 
@@ -1523,7 +1520,7 @@ def _cached_build_schedule_template_excel(
     for workday in workdays:
         for team in teams[:4]:
             sample_rows.append({
-                "Tanggal": pd.Timestamp(workday),
+                "Tanggal": workday.strftime("%Y-%m-%d"),
                 "Nama Team": team,
                 "Nama SPG 1": "",
                 "Nama SPG 2": "",
@@ -1557,9 +1554,6 @@ def _cached_build_schedule_template_excel(
         widths = [14, 22, 18, 18, 18, 22, 14, 20]
         for idx, width in enumerate(widths, start=1):
             ws.column_dimensions[openpyxl.utils.get_column_letter(idx)].width = width
-        for row_idx in range(2, len(df_tpl) + 2):
-            ws.cell(row=row_idx, column=1).number_format = "yyyy-mm-dd"
-
         last_row = max(50, len(df_tpl) + 1)
         team_last_row = max(2, len(teams) + 1)
         vehicle_last_row = max(2, len(vehicles) + 1)
@@ -2301,6 +2295,7 @@ def render_schedule_entry():
         st.caption(
             "Mendukung file format baru dengan kolom: Tanggal, Nama Team, Nama SPG 1, Nama SPG 2, "
             "Nama Supervisi, Kendaraan / Plat Nomor, Kota, dan Sektor. "
+            "Gunakan format tanggal YYYY-MM-DD (contoh: 2026-11-30), tanpa jam. "
             "Nama SPG dan Supervisi harus sesuai dengan Master Data; nama yang tidak terdaftar ditolak."
         )
 
