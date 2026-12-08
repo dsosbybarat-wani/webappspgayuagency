@@ -2191,16 +2191,19 @@ def _build_map_tooltip_text(fields: list[tuple[str, object]]) -> str:
 
 
 def _build_pydeck_point_records(dataframe: pd.DataFrame) -> list[dict]:
-    records = dataframe[
-        [
-            "Longitude",
-            "Latitude",
-            "Urutan",
-            "Titik_Color",
-            "Indikator_Titik",
-            "Tooltip_Text",
-        ]
-    ].to_dict(orient="records")
+    cols = [
+        "Longitude",
+        "Latitude",
+        "Urutan",
+        "Titik_Color",
+        "Indikator_Titik",
+        "Tooltip_Text",
+    ]
+    for extra in ("Label_Titik", "Koordinat_Str", "Link_Google_Maps", "Warkop_LKK"):
+        if extra in dataframe.columns:
+            cols.append(extra)
+
+    records = dataframe[cols].to_dict(orient="records")
     for record in records:
         record["Longitude"] = float(record["Longitude"])
         record["Latitude"] = float(record["Latitude"])
@@ -2208,6 +2211,12 @@ def _build_pydeck_point_records(dataframe: pd.DataFrame) -> list[dict]:
         record["Titik_Color"] = [int(value) for value in record["Titik_Color"]]
         record["Indikator_Titik"] = str(record["Indikator_Titik"])
         record["Tooltip_Text"] = str(record["Tooltip_Text"])
+        if "Label_Titik" in record:
+            record["Label_Titik"] = str(record["Label_Titik"] or "")
+        if "Koordinat_Str" in record:
+            record["Koordinat_Str"] = str(record["Koordinat_Str"] or "")
+        if "Link_Google_Maps" in record:
+            record["Link_Google_Maps"] = str(record["Link_Google_Maps"] or "")
     return records
 
 
@@ -5083,23 +5092,32 @@ def render_admin_map():
             )
 
             selected_obj = None
-            selected_layer_id = ""
             if chart_event and getattr(chart_event, "selection", None):
                 objects_dict = chart_event.selection.get("objects", {})
-                for layer_id, layer_objs in objects_dict.items():
-                    if layer_objs:
-                        selected_obj = layer_objs[0]
-                        selected_layer_id = str(layer_id)
+                layer_order = ["layer_titik_spg", "layer_titik_warkop"] + [
+                    k for k in objects_dict.keys()
+                    if k not in {"layer_titik_spg", "layer_titik_warkop"}
+                ]
+                for layer_id in layer_order:
+                    layer_objs = objects_dict.get(layer_id) or []
+                    for obj in layer_objs:
+                        if isinstance(obj, dict) and (
+                            obj.get("Link_Google_Maps")
+                            or (obj.get("Latitude") is not None and obj.get("Longitude") is not None)
+                        ):
+                            selected_obj = obj
+                            break
+                    if selected_obj is not None:
                         break
 
             if isinstance(selected_obj, dict):
-                gmaps_url = str(selected_obj.get("Link_Google_Maps") or "").strip()
                 lat_val = _normalize_map_coordinate(
                     selected_obj.get("Latitude"), "latitude"
                 )
                 lon_val = _normalize_map_coordinate(
                     selected_obj.get("Longitude"), "longitude"
                 )
+                gmaps_url = str(selected_obj.get("Link_Google_Maps") or "").strip()
                 if not gmaps_url and math.isfinite(lat_val) and math.isfinite(lon_val):
                     gmaps_url = (
                         f"https://www.google.com/maps/search/?api=1&query="
@@ -5127,7 +5145,7 @@ def render_admin_map():
                     with col_sel_info:
                         st.success(
                             f"📍 **Titik Dipilih:** {escape(str(judul_titik))} (`{koordinat_titik}`)\n\n"
-                            f"🔗 [Buka Link Google Maps]({gmaps_url})"
+                            f"🔗 [Buka di Google Maps]({gmaps_url})"
                         )
                     with col_sel_btn:
                         st.link_button(
@@ -5135,15 +5153,6 @@ def render_admin_map():
                             url=gmaps_url,
                             use_container_width=True,
                         )
-                elif selected_layer_id == "layer_poligon_kecamatan":
-                    st.info(
-                        "ℹ️ Anda mengklik area **poligon kecamatan**. Klik pada **titik kunjungan SPG** "
-                        "atau **titik warkop/LKK** untuk memunculkan link Google Maps."
-                    )
-                else:
-                    st.warning(
-                        "⚠️ Koordinat titik terpilih tidak tersedia sehingga link Google Maps belum bisa dibuat."
-                    )
             else:
                 st.caption(
                     "💡 Arahkan kursor (*hover*) untuk melihat detail, lalu **klik titik di peta** "
