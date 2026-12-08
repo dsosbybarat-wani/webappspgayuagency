@@ -7318,6 +7318,13 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
     return pd.DataFrame(preview_rows)
 
 def _restore_google_sheet_data(data_gs: dict):
+    if not isinstance(data_gs, dict):
+        raise RuntimeError("Data dari Google Sheet tidak valid.")
+
+    # Jika yang masuk ternyata snapshot penuh (datasets + master_data), arahkan ke restore snapshot penuh
+    if isinstance(data_gs.get("datasets"), dict) and isinstance(data_gs.get("master_data"), dict):
+        restore_supabase_backup(data_gs)
+        return
 
     datasets = {
         "rekap_laporan": (
@@ -7339,11 +7346,12 @@ def _restore_google_sheet_data(data_gs: dict):
     }
 
     for dataset_name, (save_func, expected_columns) in datasets.items():
+        if dataset_name not in data_gs:
+            continue
 
-        rows = data_gs.get(dataset_name, [])
-
-        if not isinstance(rows, list):
-            rows = []
+        rows = data_gs.get(dataset_name)
+        if not isinstance(rows, list) or not rows:
+            continue
 
         df = sheet_rows_to_df(
             rows,
