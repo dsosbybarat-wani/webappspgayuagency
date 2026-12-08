@@ -5209,7 +5209,7 @@ def render_admin_map():
                         and st.session_state.get("peta_pilih_titik_gmap") != matched_label
                     ):
                         st.session_state["peta_pilih_titik_gmap"] = matched_label
-                        st.rerun()
+
 
             elif isinstance(clicked_warkop_obj, dict):
                 lat_val = _normalize_map_coordinate(
