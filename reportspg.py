@@ -4689,13 +4689,14 @@ def _prepare_warkop_quick_search_results(
 
     latitudes = results["Latitude"].map(lambda value: f"{value:.6f}")
     longitudes = results["Longitude"].map(lambda value: f"{value:.6f}")
-    results["Koordinat"] = latitudes + ", " + longitudes
-    results["Google Maps"] = (
-        "https://www.google.com/maps/search/?api=1&query="
-        + latitudes
-        + ","
-        + longitudes
-    )
+    coordinate_pairs = list(zip(latitudes.tolist(), longitudes.tolist()))
+    results["Koordinat"] = [
+        f"{latitude}, {longitude}" for latitude, longitude in coordinate_pairs
+    ]
+    results["Google Maps"] = [
+        f"https://www.google.com/maps/search/?api=1&query={latitude},{longitude}"
+        for latitude, longitude in coordinate_pairs
+    ]
     return results[columns].reset_index(drop=True)
 
 
