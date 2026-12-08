@@ -5192,14 +5192,7 @@ def render_admin_map():
                     use_container_width=True,
                 )
 
-        if selected_info is not None and active_gmaps_url:
-            st.success(
-                f"📍 **Titik SPG Aktif:** {escape(str(selected_info['Warkop_LKK']))} "
-                f"(#{selected_info['Urutan']} · Jam {selected_info['Jam_Label']} · "
-                f"SPG: {escape(str(selected_info['Nama_SPG']))}) — "
-                f"Koordinat: `{selected_info['Koordinat_Str']}`\n\n"
-                f"🔗 **[Buka di Google Maps]({active_gmaps_url})**"
-            )
+        
 
         selected_mask = df_filtered_map["Point_Option_Label"] == selected_point_label
         df_table_source = pd.concat(
