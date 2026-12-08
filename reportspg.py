@@ -1603,15 +1603,29 @@ def restore_supabase_backup(snapshot):
                 supervisor_names, ensure_ascii=False, indent=2
             ).encode("utf-8")
 
-    if "akses_user" in master_data and master_data["akses_user"] is not None:
-        file_contents[MASTER_AKSES_FILE] = json.dumps(
-            master_data["akses_user"], ensure_ascii=False, indent=2
-        ).encode("utf-8")
+    if "akses_user" in master_data:
+        akses_user = master_data["akses_user"]
 
-    if "status_warkop" in master_data and master_data["status_warkop"] is not None:
-        file_contents[WARKOP_VISIT_STATUS_FILE] = json.dumps(
-            master_data["status_warkop"], ensure_ascii=False, indent=2
-        ).encode("utf-8")
+        if akses_user is None:
+    files_to_remove.append(MASTER_AKSES_FILE)
+        else:
+            file_contents[MASTER_AKSES_FILE] = json.dumps(
+                akses_user,
+                ensure_ascii=False,
+                indent=2,
+            ).encode("utf-8")
+
+    if "status_warkop" in master_data:
+        status_warkop = master_data["status_warkop"]
+
+        if status_warkop is None:
+    files_to_remove.append(WARKOP_VISIT_STATUS_FILE)
+        else:
+    file_contents[WARKOP_VISIT_STATUS_FILE] = json.dumps(
+                status_warkop,
+                ensure_ascii=False,
+                indent=2,
+            ).encode("utf-8")
 
     if "pengaturan_geotag" in master_data:
         geotag_settings = master_data["pengaturan_geotag"]
@@ -1621,10 +1635,17 @@ def restore_supabase_backup(snapshot):
             file_contents[GEO_TAG_SETTINGS_FILE] = json.dumps(
                 geotag_settings, ensure_ascii=False, indent=2
             ).encode("utf-8")
-    if "stok_supervisi" in master_data and master_data["stok_supervisi"] is not None:
-        file_contents[STOK_SUPERVISI_FILE] = json.dumps(
-            master_data["stok_supervisi"], ensure_ascii=False, indent=2
-        ).encode("utf-8")
+    if "stok_supervisi" in master_data:
+        stok_supervisi = master_data["stok_supervisi"]
+
+        if stok_supervisi is None:
+    files_to_remove.append(STOK_SUPERVISI_FILE)
+        else:
+            file_contents[STOK_SUPERVISI_FILE] = json.dumps(
+                stok_supervisi,
+                ensure_ascii=False,
+                indent=2,
+            ).encode("utf-8")
         
     staged_files = {}
     try:
