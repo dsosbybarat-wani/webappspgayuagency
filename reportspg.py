@@ -4939,17 +4939,24 @@ def render_admin_map():
                 df_filtered_map["Link_Google_Maps"],
             )
         )
+
         if st.session_state.get("peta_pilih_titik_gmap") not in option_map:
             st.session_state["peta_pilih_titik_gmap"] = option_labels[0]
 
         col_pick_gmap, col_btn_gmap = st.columns([0.65, 0.35])
         with col_pick_gmap:
             selected_point_label = st.selectbox(
-                "Pilih titik kunjungan",
+                "Pilih titik kunjungan SPG",
                 options=option_labels,
                 key="peta_pilih_titik_gmap",
             )
+
         active_gmaps_url = option_map[selected_point_label]
+        selected_rows = df_filtered_map[
+            df_filtered_map["Point_Option_Label"] == selected_point_label
+        ]
+        selected_info = selected_rows.iloc[0] if not selected_rows.empty else None
+
         with col_btn_gmap:
             st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
             st.link_button(
@@ -4957,7 +4964,15 @@ def render_admin_map():
                 url=active_gmaps_url,
                 use_container_width=True,
             )
-        st.markdown(f"🔗 **Link Google Maps Aktif:** [Buka di Google Maps]({active_gmaps_url})")
+
+        if selected_info is not None:
+            st.info(
+                f"📍 **Titik SPG Aktif:** {escape(str(selected_info['Warkop_LKK']))} "
+                f"(#{selected_info['Urutan']} · Jam {selected_info['Jam_Label']} · "
+                f"SPG: {escape(str(selected_info['Nama_SPG']))}) — "
+                f"Koordinat: `{selected_info['Koordinat_Str']}`\n\n"
+                f"🔗 **[Buka di Google Maps]({active_gmaps_url})**"
+            )
 
         selected_mask = df_filtered_map["Point_Option_Label"] == selected_point_label
         df_table_source = pd.concat(
