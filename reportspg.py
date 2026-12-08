@@ -1496,38 +1496,81 @@ def load_supabase_backup_data():
 
 def restore_supabase_backup(snapshot):
     if not isinstance(snapshot, dict):
-    raise RuntimeError(
-        "Format backup Supabase tidak valid."
-    )
+        raise RuntimeError(
+            "Format backup Supabase tidak valid."
+        )
 
     if snapshot.get("backup_version", 0) < 1:
-    raise RuntimeError(
-        "Versi backup tidak didukung."
-    )
-    
+        raise RuntimeError(
+            "Versi backup tidak didukung."
+        )
+
     datasets = snapshot.get("datasets")
     master_data = snapshot.get("master_data")
+
     if not isinstance(datasets, dict) or not isinstance(master_data, dict):
-        raise RuntimeError("Struktur data backup Supabase tidak lengkap.")
+        raise RuntimeError(
+            "Struktur data backup Supabase tidak lengkap."
+        )
 
     dataset_specs = {
-        "rekap_laporan": (DB_FILE, EXPECTED_COLUMNS, "csv"),
-        "rekap_supervisi": (DB_SUPERVISI_KONTAK_FILE, EXPECTED_SUPERVISI_COLUMNS, "csv"),
-        "jadwal_spg": (JADWAL_SPG_FILE, None, "excel"),
-        "master_warkop": (MASTER_LOKASI_FILE, None, "excel"),
+        "rekap_laporan": (
+            DB_FILE,
+            EXPECTED_COLUMNS,
+            "csv",
+        ),
+        "rekap_supervisi": (
+            DB_SUPERVISI_KONTAK_FILE,
+            EXPECTED_SUPERVISI_COLUMNS,
+            "csv",
+        ),
+        "jadwal_spg": (
+            JADWAL_SPG_FILE,
+            None,
+            "excel",
+        ),
+        "master_warkop": (
+            MASTER_LOKASI_FILE,
+            None,
+            "excel",
+        ),
     }
+
     file_contents = {}
-    for dataset_name, (file_path, expected_columns, file_type) in dataset_specs.items():
+
+    for dataset_name, (
+        file_path,
+        expected_columns,
+        file_type,
+    ) in dataset_specs.items():
+
         rows = datasets.get(dataset_name)
+
         if not isinstance(rows, list):
-            raise RuntimeError(f"Data `{dataset_name}` tidak ditemukan pada backup Supabase.")
-        dataframe = sheet_rows_to_df(rows, expected_columns)
+            raise RuntimeError(
+                f"Data `{dataset_name}` tidak ditemukan pada backup Supabase."
+            )
+
+        dataframe = sheet_rows_to_df(
+            rows,
+            expected_columns,
+        )
+
         if file_type == "csv":
-            file_contents[file_path] = dataframe.to_csv(index=False).encode("utf-8")
+            file_contents[file_path] = (
+                dataframe.to_csv(
+                    index=False
+                ).encode("utf-8")
+            )
         else:
             excel_buffer = BytesIO()
-            dataframe.to_excel(excel_buffer, index=False)
-            file_contents[file_path] = excel_buffer.getvalue()
+            dataframe.to_excel(
+                excel_buffer,
+                index=False,
+            )
+            file_contents[file_path] = (
+                excel_buffer.getvalue()
+            )
 
     master_file_paths = {
         "nama_spg": MASTER_SPG_FILE,
