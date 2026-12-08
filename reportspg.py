@@ -7169,13 +7169,15 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
         "jadwal_spg": "Jadwal SPG",
         "master_warkop": "Master Warkop/LKK",
     }
-    if source == "Supabase":
-        if payload.get("backup_version") != 1:
+    is_full_snapshot = source in {"Supabase", "Google Sheet (Full)"}
+
+    if is_full_snapshot:
+        if source == "Supabase" and payload.get("backup_version") != 1:
             raise RuntimeError("Versi atau format backup Supabase tidak didukung.")
         datasets = payload.get("datasets")
         master_data = payload.get("master_data")
         if not isinstance(datasets, dict) or not isinstance(master_data, dict):
-            raise RuntimeError("Struktur data backup Supabase tidak lengkap.")
+            raise RuntimeError("Struktur data backup tidak lengkap.")
         required_datasets = set(dataset_labels)
         required_masters = {
             "nama_spg",
@@ -7188,7 +7190,7 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
             "jadwal_detail",
         }
         if not required_datasets.issubset(datasets) or not required_masters.issubset(master_data):
-            raise RuntimeError("Ada bagian data wajib yang tidak tersedia pada backup Supabase.")
+            raise RuntimeError("Ada bagian data wajib yang tidak tersedia pada backup.")
     elif source == "Google Sheet":
         datasets = payload
         master_data = {}
@@ -7202,8 +7204,8 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
     for dataset_name, label in dataset_labels.items():
         rows = datasets.get(dataset_name)
         if rows is None:
-            if source == "Supabase":
-                raise RuntimeError(f"Data `{dataset_name}` tidak ditemukan pada backup Supabase.")
+            if is_full_snapshot:
+                raise RuntimeError(f"Data `{dataset_name}` tidak ditemukan pada backup.")
             dataframe = pd.DataFrame()
             row_count = 0
         elif isinstance(rows, list):
@@ -7256,7 +7258,7 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
         }
     )
 
-    if source == "Supabase":
+    if is_full_snapshot:
         master_labels = {
             "nama_spg": "Master nama SPG",
             "nama_team": "Master nama team",
@@ -7285,7 +7287,6 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
                 {"Data": label, "Baris/item": count, "Tindakan": action}
             )
     return pd.DataFrame(preview_rows)
-
 
 def _restore_google_sheet_data(data_gs: dict):
 
