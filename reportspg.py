@@ -5115,7 +5115,6 @@ def render_admin_map():
             )
 
             clicked_spg_obj = None
-            clicked_warkop_obj = None
             if chart_event and getattr(chart_event, "selection", None):
                 objects_dict = chart_event.selection.get("objects", {})
                 if isinstance(objects_dict, dict):
@@ -5123,28 +5122,24 @@ def render_admin_map():
                         if isinstance(obj, dict):
                             clicked_spg_obj = obj
                             break
-                    for obj in objects_dict.get("layer_titik_warkop") or []:
-                        if isinstance(obj, dict):
-                            clicked_warkop_obj = obj
-                            break
 
-            # Sinkronkan klik titik SPG di peta ke selectbox "peta_pilih_titik_gmap"
             if (
                 isinstance(clicked_spg_obj, dict)
                 and "df_filtered_map" in locals()
                 and isinstance(df_filtered_map, pd.DataFrame)
                 and not df_filtered_map.empty
             ):
-                option_labels = df_filtered_map["Point_Option_Label"].tolist()
-                candidate_label = str(
-                    clicked_spg_obj.get("Point_Option_Label") or ""
-                ).strip()
-                candidate_url = str(
-                    clicked_spg_obj.get("Link_Google_Maps") or ""
-                ).strip()
+                candidate_label = str(clicked_spg_obj.get("Point_Option_Label") or "").strip()
+                candidate_url = str(clicked_spg_obj.get("Link_Google_Maps") or "").strip()
+                candidate_lat = _normalize_map_coordinate(
+                    clicked_spg_obj.get("Latitude"), "latitude"
+                )
+                candidate_lon = _normalize_map_coordinate(
+                    clicked_spg_obj.get("Longitude"), "longitude"
+                )
 
                 matched_label = None
-                if candidate_label in option_labels:
+                if candidate_label in option_map:
                     matched_label = candidate_label
                 elif candidate_url:
                     matched_row = df_filtered_map[
@@ -5153,6 +5148,13 @@ def render_admin_map():
                     ]
                     if not matched_row.empty:
                         matched_label = str(matched_row.iloc[0]["Point_Option_Label"])
+                elif math.isfinite(candidate_lat) and math.isfinite(candidate_lon):
+                    coord_matches = df_filtered_map[
+                        (df_filtered_map["Latitude"] - candidate_lat).abs().le(1e-6)
+                        & (df_filtered_map["Longitude"] - candidate_lon).abs().le(1e-6)
+                    ]
+                    if not coord_matches.empty:
+                        matched_label = str(coord_matches.iloc[0]["Point_Option_Label"])
 
                 if (
                     matched_label
@@ -5160,6 +5162,8 @@ def render_admin_map():
                 ):
                     st.session_state["peta_pilih_titik_gmap"] = matched_label
                     st.rerun()
+            
+            
 
             # Tampilkan link Google Maps yang selalu selaras dengan titik yang dipilih di peta
             if isinstance(clicked_spg_obj, dict):
