@@ -5102,7 +5102,7 @@ def render_admin_map():
                     pitch=pitch,
                 )
 
-            deck_map = pdk.Deck(
+           deck_map = pdk.Deck(
                 layers=deck_layers,
                 initial_view_state=view_state,
                 tooltip=deck_tooltip,
@@ -5113,6 +5113,7 @@ def render_admin_map():
                 selection_mode="single-object",
                 key="admin_peta_interaktif",
             )
+            st.write("DEBUG chart_event:", getattr(chart_event, "selection", None))
 
             clicked_spg_obj = None
             clicked_warkop_obj = None
