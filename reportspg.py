@@ -5113,7 +5113,8 @@ def render_admin_map():
                 selection_mode="single-object",
                 key="admin_peta_interaktif",
             )
-
+            st.write("DEBUG chart_event:", getattr(chart_event, "selection", None))
+            
             clicked_spg_obj = None
             clicked_warkop_obj = None
             if chart_event and getattr(chart_event, "selection", None):
