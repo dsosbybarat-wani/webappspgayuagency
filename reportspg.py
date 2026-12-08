@@ -1639,7 +1639,7 @@ def restore_supabase_backup(snapshot):
         stok_supervisi = master_data["stok_supervisi"]
 
         if stok_supervisi is None:
-    files_to_remove.append(STOK_SUPERVISI_FILE)
+            files_to_remove.append(STOK_SUPERVISI_FILE)
         else:
             file_contents[STOK_SUPERVISI_FILE] = json.dumps(
                 stok_supervisi,
