@@ -2199,7 +2199,7 @@ def _build_pydeck_point_records(dataframe: pd.DataFrame) -> list[dict]:
         "Indikator_Titik",
         "Tooltip_Text",
     ]
-    for extra in ("Label_Titik", "Koordinat_Str", "Link_Google_Maps", "Warkop_LKK"):
+    for extra in ("Point_Option_Label", "Link_Google_Maps", "Koordinat_Str", "Label_Titik"):
         if extra in dataframe.columns:
             cols.append(extra)
 
@@ -2211,12 +2211,9 @@ def _build_pydeck_point_records(dataframe: pd.DataFrame) -> list[dict]:
         record["Titik_Color"] = [int(value) for value in record["Titik_Color"]]
         record["Indikator_Titik"] = str(record["Indikator_Titik"])
         record["Tooltip_Text"] = str(record["Tooltip_Text"])
-        if "Label_Titik" in record:
-            record["Label_Titik"] = str(record["Label_Titik"] or "")
-        if "Koordinat_Str" in record:
-            record["Koordinat_Str"] = str(record["Koordinat_Str"] or "")
-        if "Link_Google_Maps" in record:
-            record["Link_Google_Maps"] = str(record["Link_Google_Maps"] or "")
+        for extra in ("Point_Option_Label", "Link_Google_Maps", "Koordinat_Str", "Label_Titik"):
+            if extra in record:
+                record[extra] = str(record[extra] or "")
     return records
 
 
@@ -4834,6 +4831,23 @@ def render_admin_map():
                 df_filtered_map
             )
 
+            df_filtered_map["Point_Option_Label"] = (
+                "#"
+                + df_filtered_map["Urutan"].astype(str)
+                + " | "
+                + df_filtered_map["Tanggal"].fillna("-").astype(str)
+                + " "
+                + df_filtered_map["Jam_Label"].astype(str)
+                + " | "
+                + df_filtered_map["Warkop_LKK"].fillna("-").astype(str)
+                + " ("
+                + df_filtered_map["Koordinat_Str"].astype(str)
+                + ")"
+            )
+
+
+
+        
         map_point_records = _build_pydeck_point_records(df_filtered_map)
         center_lat = float(df_filtered_map["Latitude"].mean())
         center_lon = float(df_filtered_map["Longitude"].mean())
@@ -4923,9 +4937,7 @@ def render_admin_map():
 
         st.markdown("#### 🔗 Buka Titik di Google Maps")
         option_map = {
-            f"#{row['Urutan']} | {row['Tanggal']} {row['Jam_Label']} | {row['Warkop_LKK']} ({row['Koordinat_Str']})": row[
-                "Link_Google_Maps"
-            ]
+            row["Point_Option_Label"]: row["Link_Google_Maps"]
             for _, row in df_filtered_map.iterrows()
         }
         col_pick_gmap, col_btn_gmap = st.columns([0.65, 0.35])
@@ -4935,15 +4947,16 @@ def render_admin_map():
                 options=list(option_map.keys()),
                 key="peta_pilih_titik_gmap",
             )
+        active_gmaps_url = option_map[selected_point_label]
         with col_btn_gmap:
             st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
             st.link_button(
                 "📍 Buka Google Maps",
-                url=option_map[selected_point_label],
+                url=active_gmaps_url,
                 use_container_width=True,
             )
-
-        st.markdown("#### 🧭 Urutan Titik Kunjungan Terfilter")
+        st.markdown(f"🔗 **Link Google Maps Aktif:** [Buka di Google Maps]({active_gmaps_url})")
+        
         df_urutan_view = df_filtered_map[
             [
                 "Urutan",
@@ -5091,6 +5104,41 @@ def render_admin_map():
                 key="admin_peta_interaktif",
             )
 
+            clicked_spg_obj = None
+            if chart_event and getattr(chart_event, "selection", None):
+                objects_dict = chart_event.selection.get("objects", {})
+                if isinstance(objects_dict, dict):
+                    spg_objs = objects_dict.get("layer_titik_spg") or []
+                    for obj in spg_objs:
+                        if isinstance(obj, dict):
+                            clicked_spg_obj = obj
+                            break
+
+            option_map = {}
+            if "df_filtered_map" in locals() and isinstance(df_filtered_map, pd.DataFrame) and not df_filtered_map.empty:
+                for _, row in df_filtered_map.iterrows():
+                    lbl = str(row.get("Point_Option_Label") or "").strip()
+                    url = str(row.get("Link_Google_Maps") or "").strip()
+                    if lbl and url:
+                        option_map[lbl] = url
+
+            if isinstance(clicked_spg_obj, dict) and option_map:
+                matched_option = None
+                candidate_label = str(clicked_spg_obj.get("Point_Option_Label") or "").strip()
+                candidate_url = str(clicked_spg_obj.get("Link_Google_Maps") or "").strip()
+
+                if candidate_label in option_map:
+                    matched_option = candidate_label
+                elif candidate_url:
+                    matched_option = next(
+                        (lbl for lbl, url in option_map.items() if url == candidate_url),
+                        None,
+                    )
+
+                if matched_option and st.session_state.get("peta_pilih_titik_gmap") != matched_option:
+                    st.session_state["peta_pilih_titik_gmap"] = matched_option
+                    st.rerun()
+            
             selected_obj = None
             if chart_event and getattr(chart_event, "selection", None):
                 objects_dict = chart_event.selection.get("objects", {})
