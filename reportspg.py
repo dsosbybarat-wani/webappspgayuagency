@@ -1619,9 +1619,9 @@ def restore_supabase_backup(snapshot):
         status_warkop = master_data["status_warkop"]
 
         if status_warkop is None:
-    files_to_remove.append(WARKOP_VISIT_STATUS_FILE)
+            files_to_remove.append(WARKOP_VISIT_STATUS_FILE)
         else:
-    file_contents[WARKOP_VISIT_STATUS_FILE] = json.dumps(
+            file_contents[WARKOP_VISIT_STATUS_FILE] = json.dumps(
                 status_warkop,
                 ensure_ascii=False,
                 indent=2,
