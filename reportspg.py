@@ -7405,7 +7405,6 @@ def render_google_sheet_backup_controls():
                         st.error("❌ " + res_json.get("message", "Gagal backup."))
             except Exception as e:
                 st.error(f"Error backup: {e}")
-        
 
         if btn_backup_supabase:
             try:
@@ -7449,7 +7448,7 @@ def render_google_sheet_backup_controls():
                             and isinstance(raw_data_gs.get("master_data"), dict)
                         )
                         if has_full_snapshot:
-                            _backup_restore_preview("Supabase", raw_data_gs)
+                            _backup_restore_preview("Google Sheet (Full)", raw_data_gs)
                             st.session_state[pending_restore_key] = {
                                 "source": "Google Sheet (Full)",
                                 "payload": raw_data_gs,
@@ -7473,8 +7472,6 @@ def render_google_sheet_backup_controls():
             except Exception as e:
                 st.error(f"Error load: {e}")
 
-        
-
         pending_restore = st.session_state.get(pending_restore_key)
         if pending_restore:
             source = pending_restore["source"]
@@ -7485,11 +7482,12 @@ def render_google_sheet_backup_controls():
                 st.error(f"Pratinjau backup tidak dapat dibuat: {exc}")
                 st.session_state.pop(pending_restore_key, None)
             else:
+                is_full_backup_source = source in {"Supabase", "Google Sheet (Full)"}
                 st.markdown("#### Pratinjau pemulihan")
-                if source == "Supabase":
+                if is_full_backup_source:
                     created_at = pending_restore.get("created_at") or "tidak tersedia"
                     st.warning(
-                        f"Backup Supabase ({created_at}) akan mengganti data lokal, "
+                        f"Backup {source} ({created_at}) akan mengganti data lokal, "
                         "termasuk data master."
                     )
                 else:
@@ -7521,9 +7519,7 @@ def render_google_sheet_backup_controls():
                     if not geotag_rows.empty
                     else 0
                 )
-                
-                
-                
+
                 if geotag_count < warkop_count:
                     st.warning(
                         f"Backup ini memiliki geotag untuk {geotag_count} dari "
@@ -7558,7 +7554,7 @@ def render_google_sheet_backup_controls():
                 if confirm_restore:
                     try:
                         with st.spinner(f"Memulihkan data dari {source}..."):
-                            if source == "Supabase":
+                            if is_full_backup_source:
                                 restore_supabase_backup(payload)
                             else:
                                 _restore_google_sheet_data(payload)
