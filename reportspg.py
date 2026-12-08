@@ -6402,6 +6402,30 @@ def _render_today_team_sales(today: date) -> None:
         )
 
 
+def watch_schedule_files_for_auto_backup() -> None:
+    """Pantau perubahan file jadwal lalu picu auto-backup secara aman."""
+    watched_files = [
+        path
+        for path in (JADWAL_SPG_FILE, SCHEDULE_DETAIL_FILE)
+        if path and os.path.exists(path)
+    ]
+    if not watched_files:
+        return
+
+    signature = "|".join(
+        f"{path}:{_file_mtime(path)}:{os.path.getsize(path)}"
+        for path in watched_files
+    )
+    last_signature = st.session_state.get("_schedule_autobackup_sig")
+    if signature != last_signature:
+        st.session_state["_schedule_autobackup_sig"] = signature
+        try:
+            if "trigger_auto_supabase_backup" in globals():
+                trigger_auto_supabase_backup("Jadwal SPG")
+        except Exception as exc:
+            st.warning(f"Auto-backup jadwal tertunda: {exc}")
+            
+
 def render_admin_today_schedule():
     today = (datetime.utcnow() + timedelta(hours=7)).date()
     st.markdown("## 📅 Jadwal Hari Ini")
