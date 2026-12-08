@@ -286,7 +286,7 @@ def render_toggleable_dataframe(
         st.caption(f"📋 {title}")
     with col_btn:
         btn_label = "🙈 Unview Tabel" if is_visible else "👁️ View Tabel"
-        if st.button(btn_label, key=f"btn_toggle_{state_key}", width="stretch"=True):
+        if st.button(btn_label, key=f"btn_toggle_{state_key}", width="stretch"):
             st.session_state[state_key] = not is_visible
             st.rerun()
     if st.session_state.get(state_key, default_visible):
@@ -543,7 +543,7 @@ def render_admin_upload_sales():
     col2.metric("Total Bungkus", f"{int(df_incoming['Jumlah_Bungkus'].sum()):,}")
     col3.metric("Jumlah Brand Unik", f"{df_incoming['Brand_Rokok'].nunique():,}")
 
-    st.dataframe(df_incoming.head(20), width="stretch"=True, hide_index=True)
+    st.dataframe(df_incoming.head(20), width="stretch", hide_index=True)
 
     import_mode = st.radio(
         "Mode penyimpanan ke database lokal (`rekap_laporan_spg.csv`)",
@@ -559,7 +559,7 @@ def render_admin_upload_sales():
 
     c_save, c_back = st.columns([1, 1])
     with c_save:
-        if st.button("💾 Proses & Simpan Data Penjualan", type="primary", width="stretch"=True, key="btn_save_uploaded_sales"):
+        if st.button("💾 Proses & Simpan Data Penjualan", type="primary", width="stretch", key="btn_save_uploaded_sales"):
             df_existing = load_database()
             if import_mode == "Gabungkan & Hapus Duplikat":
                 df_final = pd.concat([df_existing, df_incoming], ignore_index=True)
@@ -588,7 +588,7 @@ def render_admin_upload_sales():
 
             st.success(f"✅ Berhasil menyimpan {len(df_incoming):,} baris. Total data aktif sekarang: {len(df_final):,} baris.")
     with c_back:
-        if st.button("⬅️ Kembali ke Dashboard", width="stretch"=True, key="btn_back_upload_sales"):
+        if st.button("⬅️ Kembali ke Dashboard", width="stretch", key="btn_back_upload_sales"):
             st.session_state["admin_view"] = "Dashboard"
             st.rerun()
 
@@ -694,7 +694,7 @@ def render_admin_upload_supervisi():
         "Total Kontak Konsumen",
         f"{int(incoming['Jumlah_Kontak_Manual'].sum()):,}",
     )
-    st.dataframe(incoming.head(20), width="stretch"=True, hide_index=True)
+    st.dataframe(incoming.head(20), width="stretch", hide_index=True)
 
     import_mode = st.radio(
         f"Mode penyimpanan ke database lokal (`{DB_SUPERVISI_KONTAK_FILE}`)",
@@ -713,7 +713,7 @@ def render_admin_upload_supervisi():
         if st.button(
             "💾 Proses & Simpan Laporan Supervisi",
             type="primary",
-            width="stretch"=True,
+            width="stretch",
             key="btn_save_uploaded_supervisi",
         ):
             existing = load_supervisi_database()
@@ -759,7 +759,7 @@ def render_admin_upload_supervisi():
     with back_column:
         if st.button(
             "⬅️ Kembali ke Dashboard",
-            width="stretch"=True,
+            width="stretch",
             key="btn_back_upload_supervisi",
         ):
             st.session_state["admin_view"] = "Dashboard"
@@ -3232,7 +3232,7 @@ def render_admin_access():
                 key=f"cfg_spg_pin_{idx_sg}_{sg_nm}",
             )
 
-        if st.form_submit_button("💾 Simpan Pengaturan PIN & Akses", type="primary", width="stretch"=True):
+        if st.form_submit_button("💾 Simpan Pengaturan PIN & Akses", type="primary", width="stretch"):
             new_cfg = {
                 "supervisi_default_pin": sup_def_pin.strip() or DEFAULT_SUPERVISI_PIN,
                 "spg_default_pin": spg_def_pin.strip() or DEFAULT_SPG_PIN,
@@ -3280,7 +3280,7 @@ def render_admin_geotag():
         if st.form_submit_button(
             "💾 Simpan Pengaturan Geotag",
             type="primary",
-            width="stretch"=True,
+            width="stretch",
         ):
             save_geo_tag_mode(selected_mode)
             st.success("Pengaturan geotag berhasil disimpan.")
@@ -3345,7 +3345,7 @@ def render_admin_analytics():
                 format_sales_table(df_sebaran_kec),
                 state_key="view_tbl_analytics_sebaran_kec",
                 title="Tabel Sebaran Wilayah & Kecamatan",
-                width="stretch"=True,
+                width="stretch",
             )
         else:
             st.info("Tidak ada data pada wilayah yang dipilih.")
@@ -3565,14 +3565,14 @@ def _render_admin_date_range_filter(
                 on_click=_set_admin_date_range_preset,
                 args=(preset, key_prefix),
                 type="secondary",
-                width="stretch"=True,
+                width="stretch",
             )
 
     if st.button(
         "⌕  Tampilkan",
         key=f"{key_prefix}_apply",
         type="primary",
-        width="stretch"=True,
+        width="stretch",
     ):
         start = st.session_state[start_key]
         end = st.session_state[end_key]
@@ -3683,7 +3683,7 @@ def _render_sales_grouped_bar_chart(
             ],
         )
     )
-    st.altair_chart(sales_chart, width="stretch"=True)
+    st.altair_chart(sales_chart, width="stretch")
 
 
 def _get_spg_filter_options(
@@ -3728,7 +3728,7 @@ def _render_spg_name_filter(
             on_click=_select_all_filter_options,
             args=(state_key, options),
             disabled=not options,
-            width="stretch"=True,
+            width="stretch",
         )
     return {
         " ".join(name.casefold().split())
@@ -3933,7 +3933,7 @@ def render_admin_dashboard():
                 ),
                 state_key="view_tbl_dash_team_leaderboard",
                 title="Tabel Leaderboard Team SPG",
-                width="stretch"=True,
+                width="stretch",
             )
         else:
             st.info("Tidak ada data untuk filter Leaderboard yang dipilih.")
@@ -3970,7 +3970,7 @@ def render_admin_dashboard():
                 format_sales_table(df_rokok_summary, columns=numeric_sales_columns),
                 state_key="view_tbl_dash_rokok_laku",
                 title="Tabel Jumlah Rokok Laku Per SPG & Per Merk",
-                width="stretch"=True,
+                width="stretch",
             )
         else:
             st.info("Tidak ada data untuk filter Rokok Laku yang dipilih.")
@@ -4193,7 +4193,7 @@ def render_admin_locations():
             st.markdown(f"**{len(filtered_manage_df)} titik warkop ditampilkan**")
             edited_wrk_df = st.data_editor(
                 filtered_manage_df,
-                width="stretch"=True,
+                width="stretch",
                 hide_index=True,
                 column_config={
                     "Status Kunjungan": st.column_config.SelectboxColumn(
@@ -4258,7 +4258,7 @@ def render_admin_locations():
             data=wrk_export_buf.getvalue(),
             file_name="Master WarkopLKK Status.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            width="stretch"=True,
+            width="stretch",
             key="download_master_warkop_status_xlsx",
         )
 
@@ -4272,7 +4272,7 @@ def render_admin_locations():
                 df_up_wrk = normalize_location_master_columns(
                     pd.read_excel(uploaded_wrk_file)
                 )
-                st.dataframe(df_up_wrk.head(20), width="stretch"=True, hide_index=True)
+                st.dataframe(df_up_wrk.head(20), width="stretch", hide_index=True)
                 if st.button("Ganti Master Warkop dengan File Excel Ini", type="primary", key="btn_confirm_up_wrk"):
                     c_k = next((c for c in df_up_wrk.columns if "kota" in c.lower()), None) or "Kota"
                     c_kc = next((c for c in df_up_wrk.columns if "kec" in c.lower() or "wilayah" in c.lower()), None) or "Kecamatan"
@@ -4323,7 +4323,7 @@ def render_admin_login():
     with st.container(border=True):
         with st.form("form_admin_portal_login"):
             admin_pass_main = st.text_input("Kata Sandi Admin", type="password", placeholder="Masukkan kata sandi admin")
-            btn_admin_portal = st.form_submit_button("🔓 Masuk Halaman Admin", type="primary", width="stretch"=True)
+            btn_admin_portal = st.form_submit_button("🔓 Masuk Halaman Admin", type="primary", width="stretch")
             if btn_admin_portal:
                 if verify_admin_password(admin_pass_main):
                     st.session_state["admin_logged_in"] = True
@@ -4509,7 +4509,7 @@ def render_admin_map():
             if st.button(
                 "🔄 Reset Poligon",
                 key="btn_reset_peta_polygon",
-                width="stretch"=True,
+                width="stretch",
             ):
                 st.session_state["peta_filter_kecamatan_geojson_pending"] = list(
                     default_kec_peta
@@ -5119,7 +5119,7 @@ def render_admin_map():
                 st.link_button(
                     "📍 Buka Google Maps",
                     url=active_gmaps_url,
-                    width="stretch"=True,
+                    width="stretch",
                 )
 
         
@@ -5153,7 +5153,7 @@ def render_admin_map():
             format_sales_table(df_urutan_view),
             state_key="view_tbl_map_urutan_kunjungan",
             title="Tabel Urutan Kunjungan & Koordinat",
-            width="stretch"=True,
+            width="stretch",
             hide_index=True,
             column_config={
                 "Link_Google_Maps": st.column_config.LinkColumn(
@@ -5175,7 +5175,7 @@ def render_admin_map():
             st.link_button(
                 "🗺️ Buka di Google Maps",
                 url=w_url,
-                width="stretch"=True,
+                width="stretch",
             )
 
     st.markdown("---")
@@ -5328,7 +5328,7 @@ def render_admin_map():
                         st.link_button(
                             "🗺️ Buka di Google Maps",
                             url=gmaps_url,
-                            width="stretch"=True,
+                            width="stretch",
                         )
 
                 # Sinkronkan pilihan dropdown & tabel ke titik SPG yang diklik
@@ -5392,7 +5392,7 @@ def render_admin_map():
                         st.link_button(
                             "🗺️ Buka di Google Maps",
                             url=gmaps_url,
-                            width="stretch"=True,
+                            width="stretch",
                         )
             else:
                 st.caption(
@@ -5578,7 +5578,7 @@ def _render_record_manager(
         format_func=lambda index: _record_label(records, index, label_columns),
         key=selection_key,
     )
-    st.dataframe(paged_records, width="stretch"=True, hide_index=True)
+    st.dataframe(paged_records, width="stretch", hide_index=True)
 
     pending_key = f"{key}_pending_delete"
     selected_row = records.loc[selected_index]
@@ -5588,7 +5588,7 @@ def _render_record_manager(
             records.loc[[selected_index], records.columns],
             hide_index=True,
             num_rows="fixed",
-            width="stretch"=True,
+            width="stretch",
             key=f"{key}_editor_{selected_index}",
         )
         save_clicked = st.form_submit_button("💾 Simpan perubahan", type="primary")
@@ -6245,7 +6245,7 @@ def render_admin_spg_leaderboard():
             ),
             state_key="view_tbl_lb_spg_ranking",
             title="Tabel Peringkat Leaderboard SPG",
-            width="stretch"=True,
+            width="stretch",
             hide_index=True,
         )
 
@@ -6277,7 +6277,7 @@ def render_admin_spg_leaderboard():
             ),
             state_key="view_tbl_lb_spg_weekly_shifts",
             title="Tabel Jumlah Shift SPG per Minggu",
-            width="stretch"=True,
+            width="stretch",
             hide_index=True,
         )
 
@@ -6391,7 +6391,7 @@ def _render_today_team_sales(today: date) -> None:
     st.markdown("#### Ringkasan Penjualan per Team")
     st.dataframe(
         team_summary[["Team", "Jumlah_Bungkus", "Transaksi"]],
-        width="stretch"=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -6450,7 +6450,7 @@ def _render_admin_sidebar_button(label: str, view: str, key: str) -> None:
     if st.button(
         label,
         key=key,
-        width="stretch"=True,
+        width="stretch",
         type=(
             "primary"
             if st.session_state.get("admin_view", "Dashboard") == view
@@ -6468,7 +6468,7 @@ def render_admin_sidebar():
         if not st.session_state["admin_logged_in"]:
             with st.form("form_admin_login"):
                 pass_input = st.text_input("Kata Sandi Admin", type="password", placeholder="••••••••")
-                btn_pass = st.form_submit_button("Masuk Dashboard Admin", width="stretch"=True)
+                btn_pass = st.form_submit_button("Masuk Dashboard Admin", width="stretch")
 
                 if btn_pass:
                     if verify_admin_password(pass_input):
@@ -6543,7 +6543,7 @@ def render_admin_sidebar():
                         _render_admin_sidebar_button(label, item_view, key)
 
             st.markdown("---")
-            if st.button("🔒 Keluar Mode Admin", width="stretch"=True):
+            if st.button("🔒 Keluar Mode Admin", width="stretch"):
                 st.session_state["admin_logged_in"] = False
                 st.session_state["admin_view"] = "Dashboard"
                 st.rerun()
@@ -6689,7 +6689,7 @@ def render_admin_sql_editor():
         st.markdown(f"#### Hasil statement {index}")
         if result["columns"]:
             result_frame = pd.DataFrame(result["rows"], columns=result["columns"])
-            st.dataframe(result_frame, width="stretch"=True)
+            st.dataframe(result_frame, width="stretch")
             st.download_button(
                 "⬇️ Unduh hasil sebagai CSV",
                 data=result_frame.to_csv(index=False).encode("utf-8-sig"),
@@ -6785,7 +6785,7 @@ def render_admin_team_brands():
             "Brand Diizinkan": ", ".join(b_list) if b_list else "(Belum ada brand)",
         })
 
-    st.dataframe(pd.DataFrame(summary_list), width="stretch"=True)
+    st.dataframe(pd.DataFrame(summary_list), width="stretch")
 
     st.markdown("---")
     if st.button("⬅️ Kembali ke Dashboard", key="btn_back_master_team"):
@@ -7397,26 +7397,26 @@ def render_google_sheet_backup_controls():
         with col_backup_gs:
             btn_backup_gs = st.button(
                 "⬆️ Backup ke Sheet",
-                width="stretch"=True,
+                width="stretch",
                 key="backup_google_sheet",
             )
         with col_backup_supabase:
             btn_backup_supabase = st.button(
                 "⬆️ Backup ke Supabase",
-                width="stretch"=True,
+                width="stretch",
                 key="backup_supabase",
             )
         col_load_gs, col_load_supabase = st.columns(2)
         with col_load_gs:
             btn_load_gs = st.button(
                 "⬇️ Load dari Sheet",
-                width="stretch"=True,
+                width="stretch",
                 key="load_google_sheet",
             )
         with col_load_supabase:
             btn_load_supabase = st.button(
                 "⬇️ Load dari Supabase",
-                width="stretch"=True,
+                width="stretch",
                 key="load_supabase",
             )
 
@@ -7533,7 +7533,7 @@ def render_google_sheet_backup_controls():
                         "Dataset yang tidak tersedia dilewati; dataset header-only akan "
                         "mengosongkan data lokal."
                     )
-                st.dataframe(preview, hide_index=True, width="stretch"=True)
+                st.dataframe(preview, hide_index=True, width="stretch")
 
                 warkop_rows = preview.loc[
                     preview["Data"] == "Master Warkop/LKK",
@@ -7573,7 +7573,7 @@ def render_google_sheet_backup_controls():
                         "Pulihkan data",
                         key="confirm_admin_data_restore",
                         type="primary",
-                        width="stretch"=True,
+                        width="stretch",
                         disabled=not st.session_state.get(
                             "confirm_data_restore_understood", False
                         ),
@@ -7582,7 +7582,7 @@ def render_google_sheet_backup_controls():
                     cancel_restore = st.button(
                         "Batal",
                         key="cancel_admin_data_restore",
-                        width="stretch"=True,
+                        width="stretch",
                     )
 
                 if cancel_restore:
@@ -7641,7 +7641,7 @@ def render_admin_data_backup():
         data=_build_rekap_excel_bytes(laporan_signature, supervisi_signature),
         file_name="rekap_semua_data.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        width="stretch"=True,
+        width="stretch",
         key="download_rekap_all_excel_admin",
     )
 
@@ -8220,7 +8220,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
                                 label_visibility="collapsed",
                                 key=f"inp_stok_sup_{team_name}_{target_date_str}_{idx_b}_{b_name}",
                             )
-                btn_save_stok_sup = st.form_submit_button("💾 Simpan Stok Dibawa Supervisi", type="primary", width="stretch"=True)
+                btn_save_stok_sup = st.form_submit_button("💾 Simpan Stok Dibawa Supervisi", type="primary", width="stretch")
                 if btn_save_stok_sup:
                     for b_name, qty_val in stok_input_dict.items():
                         k_stok = _stok_sup_key(target_date_str, team_name, b_name)
@@ -8248,13 +8248,13 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
                         pd.DataFrame(ringkasan_stok),
                         state_key="view_tbl_stok_ringkas_sup",
                         title="Ringkasan Stok Dibawa",
-                        width="stretch"=True,
+                        width="stretch",
                         hide_index=True,
                     )
                 if st.button(
                     "✏️ Koreksi Stok",
                     key=f"btn_edit_stok_{team_name}_{target_date_str}",
-                    width="stretch"=True,
+                    width="stretch",
                 ):
                     st.session_state[edit_mode_key] = True
                     st.rerun()
@@ -8284,9 +8284,9 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
                             )
                     col_btn_save, col_btn_cancel = st.columns(2)
                     with col_btn_save:
-                        btn_save_edit = st.form_submit_button("💾 Simpan Koreksi Stok", type="primary", width="stretch"=True)
+                        btn_save_edit = st.form_submit_button("💾 Simpan Koreksi Stok", type="primary", width="stretch")
                     with col_btn_cancel:
-                        btn_cancel_edit = st.form_submit_button("↩️ Batal Koreksi", width="stretch"=True)
+                        btn_cancel_edit = st.form_submit_button("↩️ Batal Koreksi", width="stretch")
                     if btn_save_edit:
                         for b_name, qty_val in stok_input_dict.items():
                             k_stok = _stok_sup_key(target_date_str, team_name, b_name)
@@ -8342,7 +8342,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
             format_sales_table(df_breakdown_spg_merk),
             state_key="view_tbl_rep_breakdown_spg_merk",
             title="Tabel Breakdown Penjualan Per SPG & Merk",
-            width="stretch"=True,
+            width="stretch",
             hide_index=True,
         )
     else:
@@ -8390,7 +8390,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
             format_sales_table(df_stok_rekap),
             state_key="view_tbl_rep_stok_rekap",
             title="Tabel Rekap Stok Dibawa, Terjual & Sisa Stok",
-            width="stretch"=True,
+            width="stretch",
             hide_index=True,
         )
 
@@ -8416,7 +8416,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
     if st.button(
         btn_vert_label,
         key=f"btn_{review_vert_key}",
-        width="stretch"=True,
+        width="stretch",
     ):
         st.session_state[review_vert_key] = not is_vert_open
         st.rerun()
@@ -8561,7 +8561,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
             df_4a,
             state_key="view_tbl_rep_unvisited_wajib",
             title="Tabel Warkop Wajib Kunjung Belum Dikunjungi",
-            width="stretch"=True,
+            width="stretch",
             hide_index=True,
         )
         st.warning(f"⚠️ Terdapat **{len(df_4a)}** warkop **Wajib Kunjung** yang belum dikunjungi pada {target_date_str}.")
@@ -8579,7 +8579,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
             format_sales_table(df_4b),
             state_key="view_tbl_rep_visited_warkop",
             title="Tabel Semua Warkop Dikunjungi Hari Ini",
-            width="stretch"=True,
+            width="stretch",
             hide_index=True,
         )
         st.info(
@@ -8660,7 +8660,7 @@ def run_app():
             if st.button(
                 "🔐 Masuk Panel Admin",
                 key="open_admin_portal",
-                width="stretch"=True,
+                width="stretch",
             ):
                 st.query_params["page"] = "admin"
                 st.rerun()
@@ -8705,7 +8705,7 @@ def run_app():
         with col_btn_mode1:
             if st.button(
                 "📝 Masuk sebagai SPG",
-                width="stretch"=True,
+                width="stretch",
                 type="primary" if st.session_state["login_mode"] == "SPG" else "secondary",
             ):
                 st.session_state["login_mode"] = "SPG"
@@ -8716,7 +8716,7 @@ def run_app():
         with col_btn_mode2:
             if st.button(
                 "👀 Masuk sebagai Supervisi",
-                width="stretch"=True,
+                width="stretch",
                 type="primary" if st.session_state["login_mode"] == "Supervisi" else "secondary",
             ):
                 st.session_state["login_mode"] = "Supervisi"
@@ -8726,7 +8726,7 @@ def run_app():
         with col_btn_mode3:
             if st.button(
                 "📊 Rekapitulasi Penjualan",
-                width="stretch"=True,
+                width="stretch",
                 type="primary" if st.session_state["login_mode"] == "Rekapitulasi" else "secondary",
             ):
                 st.session_state["login_mode"] = "Rekapitulasi"
@@ -8863,7 +8863,7 @@ def run_app():
                         )
 
             st.markdown("")
-            btn_login = st.button(f"🚀 Lanjut Masuk ({st.session_state['login_mode']})", type="primary", width="stretch"=True)
+            btn_login = st.button(f"🚀 Lanjut Masuk ({st.session_state['login_mode']})", type="primary", width="stretch")
 
             if btn_login:
                 if not schedule_ok:
@@ -9029,7 +9029,7 @@ def run_app():
             )
         with col_logout:
             st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
-            if st.button("🚪 Keluar", width="stretch"=True):
+            if st.button("🚪 Keluar", width="stretch"):
                 st.session_state["logged_in"] = False
                 st.session_state["spg_authenticated_name"] = ""
                 st.rerun()
@@ -9066,7 +9066,7 @@ def run_app():
                     )
             with col_sync_2:
                 st.markdown("<div style='height: 18px;'></div>", unsafe_allow_html=True)
-                if st.button("🔄 Refresh", key="btn_refresh_sup_points", width="stretch"=True):
+                if st.button("🔄 Refresh", key="btn_refresh_sup_points", width="stretch"):
                     st.rerun()
 
             default_kec_idx = 0
@@ -9327,13 +9327,13 @@ def run_app():
                         save_requested = st.button(
                             "✅ Ya, tetap tambahkan",
                             type="primary",
-                            width="stretch"=True,
+                            width="stretch",
                             key="btn_confirm_similar_lkk",
                         )
                     with cancel_col:
                         cancel_confirmation = st.button(
                             "Batal",
-                            width="stretch"=True,
+                            width="stretch",
                             key="btn_cancel_similar_lkk",
                         )
                     if cancel_confirmation:
@@ -9343,7 +9343,7 @@ def run_app():
                     save_requested = st.button(
                         "🔒 Save Titik LKK (Buka Akses Input SPG)",
                         type="primary",
-                        width="stretch"=True,
+                        width="stretch",
                         key="btn_save_lock_lkk",
                     )
 
@@ -9551,7 +9551,7 @@ def run_app():
                 pd.DataFrame(unvisited_wajib_sup_rows),
                 state_key="view_tbl_sup_unvisited_wajib",
                 title="Tabel Warkop Wajib Kunjung Belum Dikunjungi",
-                width="stretch"=True,
+                width="stretch",
                 hide_index=True,
             )
         else:
@@ -9704,7 +9704,7 @@ def run_app():
                 format_sales_table(df_combine_rekap),
                 state_key="view_tbl_sup_combine_rekap",
                 title="Tabel Rekapitulasi Combine Per Titik LKK",
-                width="stretch"=True,
+                width="stretch",
             )
         else:
             st.info("Titik LKK akan tampil di rekap setelah Supervisi menginput jumlah kontak.")
@@ -9715,7 +9715,7 @@ def run_app():
                 format_sales_table(df_lkk_active_spg.drop(columns=["Waktu", "Promotor", "Plat_Mobil"], errors="ignore")),
                 state_key="view_tbl_sup_log_detail_lkk",
                 title="Tabel Log Detail Transaksi Konsumen Beli",
-                width="stretch"=True,
+                width="stretch",
             )
         else:
             st.info(f"Belum ada data konsumen beli masuk untuk titik Warkop / LKK '{nama_warkop_manual or '-'}'.")
@@ -9779,7 +9779,7 @@ def run_app():
         )
     with col_logout:
         st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
-        if st.button("🚪 Keluar", width="stretch"=True):
+        if st.button("🚪 Keluar", width="stretch"):
             st.session_state["logged_in"] = False
             st.session_state["spg_authenticated_name"] = ""
             st.session_state["show_titik_lkk_spg"] = False
@@ -9975,14 +9975,14 @@ def run_app():
                 btn_save_draft = st.form_submit_button(
                     "💾 Simpan Draft",
                     type="secondary",
-                    width="stretch"=True,
+                    width="stretch",
                     disabled=pending_consumer_report is not None,
                 )
             with col_btn2:
                 btn_kirim = st.form_submit_button(
                     "🚀 Kirim Laporan",
                     type="primary",
-                    width="stretch"=True,
+                    width="stretch",
                     disabled=pending_consumer_report is not None,
                 )
 
@@ -10071,13 +10071,13 @@ def run_app():
                     "✅ Ya, ini konsumen berbeda",
                     type="primary",
                     key="confirm_duplicate_consumer",
-                    width="stretch"=True,
+                    width="stretch",
                 )
             with cancel_col:
                 cancel_duplicate = st.button(
                     "↩️ Batalkan entri",
                     key="cancel_duplicate_consumer",
-                    width="stretch"=True,
+                    width="stretch",
                 )
             if confirm_duplicate:
                 st.session_state.pop("spg_pending_consumer_report", None)
@@ -10111,7 +10111,7 @@ def run_app():
     with col_titik_toggle:
         is_titik_shown = bool(st.session_state.get("show_titik_lkk_spg", False))
         toggle_label = "🙈 Hide Titik LKK" if is_titik_shown else "👁️ Unhide Titik LKK"
-        if st.button(toggle_label, key="btn_toggle_titik_lkk_spg", width="stretch"=True):
+        if st.button(toggle_label, key="btn_toggle_titik_lkk_spg", width="stretch"):
             st.session_state["show_titik_lkk_spg"] = not is_titik_shown
             st.rerun()
 
@@ -10131,7 +10131,7 @@ def run_app():
                     )
             with col_spg_ref2:
                 st.markdown("<div style='height: 18px;'></div>", unsafe_allow_html=True)
-                if st.button("🔄 Refresh", key="btn_refresh_spg_locked_lkk", width="stretch"=True):
+                if st.button("🔄 Refresh", key="btn_refresh_spg_locked_lkk", width="stretch"):
                     st.rerun()
 
             render_address_box(
@@ -10346,7 +10346,7 @@ def run_app():
                 format_sales_table(df_breakdown_spg_merk),
                 state_key="view_tbl_spg_breakdown_hari_ini",
                 title="Tabel Penjualan Per SPG & Merk Hari Ini",
-                width="stretch"=True,
+                width="stretch",
                 hide_index=True,
             )
         else:
@@ -10363,7 +10363,7 @@ def run_app():
                 format_sales_table(df_riwayat_hari_ini),
                 state_key="view_tbl_spg_riwayat_hari_ini",
                 title="Tabel Riwayat Laporan Hari Ini",
-                width="stretch"=True,
+                width="stretch",
             )
         else:
             st.info("Belum ada riwayat laporan untuk hari ini.")
