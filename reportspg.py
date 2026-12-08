@@ -5094,21 +5094,27 @@ def render_admin_map():
             selected_obj = None
             if chart_event and getattr(chart_event, "selection", None):
                 objects_dict = chart_event.selection.get("objects", {})
-                layer_order = ["layer_titik_spg", "layer_titik_warkop"] + [
-                    k for k in objects_dict.keys()
-                    if k not in {"layer_titik_spg", "layer_titik_warkop"}
-                ]
-                for layer_id in layer_order:
-                    layer_objs = objects_dict.get(layer_id) or []
-                    for obj in layer_objs:
-                        if isinstance(obj, dict) and (
-                            obj.get("Link_Google_Maps")
-                            or (obj.get("Latitude") is not None and obj.get("Longitude") is not None)
-                        ):
-                            selected_obj = obj
+                if isinstance(objects_dict, dict):
+                    ordered_keys = [
+                        k for k in ["layer_titik_spg", "layer_titik_warkop"] if k in objects_dict
+                    ] + [
+                        k for k in objects_dict.keys()
+                        if k not in {"layer_titik_spg", "layer_titik_warkop"}
+                    ]
+                    for layer_key in ordered_keys:
+                        layer_objs = objects_dict.get(layer_key) or []
+                        for obj in layer_objs:
+                            if not isinstance(obj, dict):
+                                continue
+                            has_coord = (
+                                obj.get("Latitude") is not None
+                                and obj.get("Longitude") is not None
+                            )
+                            if obj.get("Link_Google_Maps") or has_coord:
+                                selected_obj = obj
+                                break
+                        if selected_obj is not None:
                             break
-                    if selected_obj is not None:
-                        break
 
             if isinstance(selected_obj, dict):
                 lat_val = _normalize_map_coordinate(
@@ -5157,7 +5163,7 @@ def render_admin_map():
                 st.caption(
                     "💡 Arahkan kursor (*hover*) untuk melihat detail, lalu **klik titik di peta** "
                     "untuk memunculkan link **Google Maps**."
-                )
+                )                        
                 
         else:
             st.info("Tidak ada layer untuk mode tampilan ini.")
