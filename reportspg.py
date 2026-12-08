@@ -3,6 +3,7 @@ from difflib import SequenceMatcher
 import hmac
 import json
 import math
+import hashlib
 import numbers
 import os
 import re
@@ -1350,7 +1351,35 @@ def get_supabase_config():
 
 
 def post_supabase_backup(snapshot):
-    supabase_url, supabase_key = get_supabase_config()
+    supbase_url, supabase_key = get_supabase_config()
+
+    snapshot_hash = hashlib.sha256(
+        json.dumps(
+            snapshot,
+            ensure_ascii=False,
+            sort_keys=True,
+            default=google_json_default,
+        ).encode("utf-8")
+    ).hexdigest()
+
+    try:
+        latest = get_latest_supabase_backup()
+        latest_data = latest.get("data", {})
+
+        latest_hash = hashlib.sha256(
+            json.dumps(
+                latest_data,
+                ensure_ascii=False,
+                sort_keys=True,
+                default=google_json_default,
+            ).encode("utf-8")
+        ).hexdigest()
+
+        if latest_hash == snapshot_hash:
+            return
+    except Exception:
+        pass
+
     response = requests.post(
         f"{supabase_url}/rest/v1/app_backups",
         json={"data": snapshot},
@@ -1362,12 +1391,8 @@ def post_supabase_backup(snapshot):
         },
         timeout=(10, 120),
     )
-    try:
-        response.raise_for_status()
-    except requests.HTTPError as exc:
-        raise RuntimeError(
-            f"Supabase mengembalikan HTTP {response.status_code}: {response.text[:500]}"
-        ) from exc
+
+    response.raise_for_status()
 
 def trigger_auto_supabase_backup(context_label: str = "Pengaturan") -> None:
     """Menjalankan backup otomatis ke Supabase setelah Admin menyimpan perubahan."""
@@ -1470,9 +1495,16 @@ def load_supabase_backup_data():
 
 
 def restore_supabase_backup(snapshot):
-    if not isinstance(snapshot, dict) or snapshot.get("backup_version") != 1:
-        raise RuntimeError("Versi atau format backup Supabase tidak didukung.")
+    if not isinstance(snapshot, dict):
+    raise RuntimeError(
+        "Format backup Supabase tidak valid."
+    )
 
+    if snapshot.get("backup_version", 0) < 1:
+    raise RuntimeError(
+        "Versi backup tidak didukung."
+    )
+    
     datasets = snapshot.get("datasets")
     master_data = snapshot.get("master_data")
     if not isinstance(datasets, dict) or not isinstance(master_data, dict):
@@ -1570,9 +1602,12 @@ def restore_supabase_backup(snapshot):
             if os.path.exists(file_path):
                 os.remove(file_path)
     finally:
-        for staged_path in staged_files.values():
-            if os.path.exists(staged_path):
-                os.remove(staged_path)
+    for staged_path in staged_files.values():
+        if os.path.exists(staged_path):
+            os.remove(staged_path)
+
+    st.cache_data.clear()
+    st.cache_resource.clear()
 
 @st.cache_resource(show_spinner=False)
 def auto_restore_from_supabase_on_startup() -> dict:
@@ -7408,19 +7443,48 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
     return pd.DataFrame(preview_rows)
 
 
-def _restore_google_sheet_data(data_gs: dict) -> None:
-    if "rekap_laporan" in data_gs and len(data_gs["rekap_laporan"]) > 0:
-        save_database(sheet_rows_to_df(data_gs["rekap_laporan"], EXPECTED_COLUMNS))
-    if "rekap_supervisi" in data_gs and len(data_gs["rekap_supervisi"]) > 0:
-        save_supervisi_database(
-            sheet_rows_to_df(data_gs["rekap_supervisi"], EXPECTED_SUPERVISI_COLUMNS)
+def _restore_google_sheet_data(data_gs: dict):
+
+    datasets = {
+        "reap_laporan": (
+            save_database,
+            EXPECTED_COLUMNS,
+        ),
+        "rekap_supervisi": (
+            save_supervisi_database,
+            EXPECTED_SUPERVISI_COLUMNS,
+        ),
+        "jadwal_spg": (
+            save_jadwal_spg,
+            None,
+        ),
+        "master_warkop": (
+            save_master_lokasi_excel,
+            None,
+        ),
+    }
+
+    for dataset_name, (save_func, expected_columns) in datasets.items():
+
+        rows = data_gs.get(dataset_name, [])
+
+        if not isinstance(rows, list):
+            rows = []
+
+        df = sheet_rows_to_df(
+            rows,
+            expected_columns,
         )
-    if "jadwal_spg" in data_gs and len(data_gs["jadwal_spg"]) > 0:
-        if not save_jadwal_spg(sheet_rows_to_df(data_gs["jadwal_spg"])):
-            raise RuntimeError("Gagal menyimpan jadwal dari Google Sheet.")
-    if "master_warkop" in data_gs and len(data_gs["master_warkop"]) > 0:
-        if not save_master_lokasi_excel(sheet_rows_to_df(data_gs["master_warkop"])):
-            raise RuntimeError("Gagal menyimpan master warkop dari Google Sheet.")
+
+        result = save_func(df)
+
+        if result is False:
+            raise RuntimeError(
+                f"Gagal restore dataset: {dataset_name}"
+            )
+
+    st.cache_data.clear()
+    st.cache_resource.clear()
 
 
 def render_google_sheet_backup_controls():
@@ -7576,17 +7640,31 @@ def render_google_sheet_backup_controls():
                         "mengosongkan data lokal."
                     )
                 st.dataframe(preview, hide_index=True, use_container_width=True)
-                warkop_count = int(
-                    preview.loc[
-                        preview["Data"] == "Master Warkop/LKK", "Baris/item"
-                    ].iloc[0]
+
+                warkop_rows = preview.loc[
+                    preview["Data"] == "Master Warkop/LKK",
+                    "Baris/item"
+                ]
+
+                geotag_rows = preview.loc[
+                    preview["Data"] == "Titik Warkop/LKK dengan geotag",
+                    "Baris/item"
+                ]
+
+                warkop_count = (
+                    int(warkop_rows.iloc[0])
+                    if not warkop_rows.empty
+                    else 0
                 )
-                geotag_count = int(
-                    preview.loc[
-                        preview["Data"] == "Titik Warkop/LKK dengan geotag",
-                        "Baris/item",
-                    ].iloc[0]
+
+                geotag_count = (
+                    int(geotag_rows.iloc[0])
+                    if not geotag_rows.empty
+                    else 0
                 )
+                
+                
+                
                 if geotag_count < warkop_count:
                     st.warning(
                         f"Backup ini memiliki geotag untuk {geotag_count} dari "
