@@ -1361,7 +1361,7 @@ def get_supabase_config():
 
 
 def post_supabase_backup(snapshot):
-    supbase_url, supabase_key = get_supabase_config()
+    supabase_url, supabase_key = get_supabase_config()
 
     snapshot_hash = hashlib.sha256(
         json.dumps(
@@ -1404,205 +1404,66 @@ def post_supabase_backup(snapshot):
 
     response.raise_for_status()
 
-def trigger_auto_supabase_backup(context_label: str = "Pengaturan") -> None:
-    """Menjalankan backup otomatis ke Supabase setelah Admin menyimpan perubahan."""
-    try:
-        snapshot = load_supabase_backup_data()
-        post_supabase_backup(snapshot)
-        st.toast(f"☁️ Auto-backup ke Supabase berhasil ({context_label}).", icon="✅")
-    except Exception as exc:
-        st.warning(
-            f"⚠️ Perubahan tersimpan secara lokal, namun auto-backup ke Supabase tertunda ({exc}). "
-            "Silakan coba klik 'Backup ke Supabase' secara manual jika koneksi sudah stabil."
-        )
-
-
-def watch_schedule_files_for_auto_backup() -> None:
-    """Mendeteksi jika file Jadwal SPG atau Detail Jadwal baru saja disimpan, lalu auto-backup ke Supabase."""
-    current_sig = (
-        _file_mtime(JADWAL_SPG_FILE),
-        _file_mtime(SCHEDULE_DETAIL_FILE),
-    )
-    sig_key = "_last_backed_up_schedule_sig"
-    if sig_key not in st.session_state:
-        st.session_state[sig_key] = current_sig
-        return
-
-    if current_sig != st.session_state[sig_key]:
-        st.session_state[sig_key] = current_sig
-        trigger_auto_supabase_backup("Perubahan / Tambahan Jadwal SPG")
-
-
-def get_latest_supabase_backup():
-    supabase_url, supabase_key = get_supabase_config()
-    response = requests.get(
-        f"{supabase_url}/rest/v1/app_backups",
-        params={
-            "select": "id,created_at,data",
-            "order": "created_at.desc,id.desc",
-            "limit": "1",
-        },
-        headers={
-            "apikey": supabase_key,
-            "Authorization": f"Bearer {supabase_key}",
-        },
-        timeout=(10, 120),
-    )
-    try:
-        response.raise_for_status()
-    except requests.HTTPError as exc:
-        raise RuntimeError(
-            f"Supabase mengembalikan HTTP {response.status_code}: {response.text[:500]}"
-        ) from exc
-
-    try:
-        backups = response.json()
-    except ValueError as exc:
-        raise RuntimeError("Supabase tidak mengembalikan JSON yang valid.") from exc
-
-    if not isinstance(backups, list):
-        raise RuntimeError("Format respons backup Supabase tidak valid.")
-    if not backups:
-        raise RuntimeError("Belum ada backup yang tersimpan di Supabase.")
-    if not isinstance(backups[0], dict) or not isinstance(backups[0].get("data"), dict):
-        raise RuntimeError("Isi backup terbaru di Supabase tidak valid.")
-    return backups[0]
-
-
-def load_supabase_backup_data():
-    df_rekap = pd.read_csv(DB_FILE) if os.path.exists(DB_FILE) else pd.DataFrame(columns=EXPECTED_COLUMNS)
-    df_sup = pd.read_csv(DB_SUPERVISI_KONTAK_FILE) if os.path.exists(DB_SUPERVISI_KONTAK_FILE) else pd.DataFrame(columns=EXPECTED_SUPERVISI_COLUMNS)
-    df_jadwal = pd.read_excel(JADWAL_SPG_FILE) if os.path.exists(JADWAL_SPG_FILE) else pd.DataFrame()
-    df_lokasi = pd.read_excel(MASTER_LOKASI_FILE) if os.path.exists(MASTER_LOKASI_FILE) else pd.DataFrame()
-
-    def read_json_file(file_path):
-        return _read_json_safe(file_path)
-
-    return {
-        "backup_version": 1,
-        "datasets": {
-            "rekap_laporan": df_to_sheet_rows(df_rekap),
-            "rekap_supervisi": df_to_sheet_rows(df_sup),
-            "jadwal_spg": df_to_sheet_rows(df_jadwal),
-            "master_warkop": df_to_sheet_rows(df_lokasi),
-        },
-        "master_data": {
-            "nama_spg": read_json_file(MASTER_SPG_FILE),
-            "nama_supervisi": read_json_file(MASTER_SUPERVISI_FILE),
-            "nama_team": read_json_file(MASTER_TEAM_NAME_FILE),
-            "team_brand": read_json_file(MASTER_TEAM_BRAND_FILE),
-            "brand_rokok": read_json_file(MASTER_BRAND_FILE),
-            "target_brand": read_json_file(MASTER_TARGET_FILE),
-            "harga_konsumen": read_json_file(MASTER_HARGA_FILE),
-            "plat_kendaraan": read_json_file(MASTER_PLAT_FILE),
-            "jadwal_detail": read_json_file(SCHEDULE_DETAIL_FILE),
-            "akses_user": read_json_file(MASTER_AKSES_FILE),
-            "status_warkop": read_json_file(WARKOP_VISIT_STATUS_FILE),
-            "pengaturan_geotag": read_json_file(GEO_TAG_SETTINGS_FILE),
-            "stok_supervisi": read_json_file(STOK_SUPERVISI_FILE),
-        },
-    }
-
 
 def restore_supabase_backup(snapshot):
     if not isinstance(snapshot, dict):
-        raise RuntimeError(
-            "Format backup Supabase tidak valid."
-        )
+        raise RuntimeError("Format backup Supabase tidak valid.")
 
     if snapshot.get("backup_version", 0) < 1:
-        raise RuntimeError(
-            "Versi backup tidak didukung."
-        )
+        raise RuntimeError("Versi backup tidak didukung.")
 
     datasets = snapshot.get("datasets")
     master_data = snapshot.get("master_data")
 
     if not isinstance(datasets, dict) or not isinstance(master_data, dict):
-        raise RuntimeError(
-            "Struktur data backup Supabase tidak lengkap."
-        )
+        raise RuntimeError("Struktur data backup Supabase tidak lengkap.")
 
     dataset_specs = {
-        "rekap_laporan": (
-            DB_FILE,
-            EXPECTED_COLUMNS,
-            "csv",
-        ),
-        "rekap_supervisi": (
-            DB_SUPERVISI_KONTAK_FILE,
-            EXPECTED_SUPERVISI_COLUMNS,
-            "csv",
-        ),
-        "jadwal_spg": (
-            JADWAL_SPG_FILE,
-            None,
-            "excel",
-        ),
-        "master_warkop": (
-            MASTER_LOKASI_FILE,
-            None,
-            "excel",
-        ),
+        "rekap_laporan": (DB_FILE, EXPECTED_COLUMNS, "csv"),
+        "rekap_supervisi": (DB_SUPERVISI_KONTAK_FILE, EXPECTED_SUPERVISI_COLUMNS, "csv"),
+        "jadwal_spg": (JADWAL_SPG_FILE, None, "excel"),
+        "master_warkop": (MASTER_LOKASI_FILE, None, "excel"),
+    }
+
+    master_file_paths = {
+        "nama_spg": MASTER_SPG_FILE,
+        "nama_supervisi": MASTER_SUPERVISI_FILE,
+        "nama_team": MASTER_TEAM_NAME_FILE,
+        "team_brand": MASTER_TEAM_BRAND_FILE,
+        "brand_rokok": MASTER_BRAND_FILE,
+        "target_brand": MASTER_TARGET_FILE,
+        "harga_konsumen": MASTER_HARGA_FILE,
+        "plat_kendaraan": MASTER_PLAT_FILE,
+        "jadwal_detail": SCHEDULE_DETAIL_FILE,
+        "akses_user": MASTER_AKSES_FILE,
+        "status_warkop": WARKOP_VISIT_STATUS_FILE,
+        "pengaturan_geotag": GEO_TAG_SETTINGS_FILE,
+        "stok_supervisi": STOK_SUPERVISI_FILE,
     }
 
     file_contents = {}
 
-    for dataset_name, (
-        file_path,
-        expected_columns,
-        file_type,
-    ) in dataset_specs.items():
-
+    for dataset_name, (file_path, expected_columns, file_type) in dataset_specs.items():
         rows = datasets.get(dataset_name)
-
         if not isinstance(rows, list):
             raise RuntimeError(
                 f"Data `{dataset_name}` tidak ditemukan pada backup Supabase."
             )
 
-        dataframe = sheet_rows_to_df(
-            rows,
-            expected_columns,
-        )
-
+        dataframe = sheet_rows_to_df(rows, expected_columns)
         if file_type == "csv":
-            file_contents[file_path] = (
-                dataframe.to_csv(
-                    index=False
-                ).encode("utf-8")
-            )
+            file_contents[file_path] = dataframe.to_csv(index=False).encode("utf-8")
         else:
             excel_buffer = BytesIO()
-            dataframe.to_excel(
-                excel_buffer,
-                index=False,
-            )
-            file_contents[file_path] = (
-                excel_buffer.getvalue()
-            )
+            dataframe.to_excel(excel_buffer, index=False)
+            file_contents[file_path] = excel_buffer.getvalue()
 
+    files_to_remove = []
     for master_name, file_path in master_file_paths.items():
         if master_name not in master_data:
             raise RuntimeError(
                 f"Data master `{master_name}` tidak ditemukan pada backup Supabase."
             )
-
-        value = master_data[master_name]
-
-        if value is None:
-            files_to_remove.append(file_path)
-        else:
-            file_contents[file_path] = json.dumps(
-                value,
-                ensure_ascii=False,
-                indent=2,
-            ).encode("utf-8")
-            
-    files_to_remove = []
-    for master_name, file_path in master_file_paths.items():
-        if master_name not in master_data:
-            raise RuntimeError(f"Data master `{master_name}` tidak ditemukan pada backup Supabase.")
         master_value = master_data[master_name]
         if master_value is None:
             files_to_remove.append(file_path)
@@ -1611,59 +1472,6 @@ def restore_supabase_backup(snapshot):
                 master_value, ensure_ascii=False, indent=2
             ).encode("utf-8")
 
-    if "nama_supervisi" in master_data:
-        supervisor_names = master_data["nama_supervisi"]
-        if supervisor_names is None:
-            files_to_remove.append(MASTER_SUPERVISI_FILE)
-        else:
-            file_contents[MASTER_SUPERVISI_FILE] = json.dumps(
-                supervisor_names, ensure_ascii=False, indent=2
-            ).encode("utf-8")
-
-    if "akses_user" in master_data:
-        akses_user = master_data["akses_user"]
-
-        if akses_user is None:
-            files_to_remove.append(MASTER_AKSES_FILE)
-        else:
-            file_contents[MASTER_AKSES_FILE] = json.dumps(
-                akses_user,
-                ensure_ascii=False,
-                indent=2,
-            ).encode("utf-8")
-
-    if "status_warkop" in master_data:
-        status_warkop = master_data["status_warkop"]
-
-        if status_warkop is None:
-            files_to_remove.append(WARKOP_VISIT_STATUS_FILE)
-        else:
-            file_contents[WARKOP_VISIT_STATUS_FILE] = json.dumps(
-                status_warkop,
-                ensure_ascii=False,
-                indent=2,
-            ).encode("utf-8")
-
-    if "pengaturan_geotag" in master_data:
-        geotag_settings = master_data["pengaturan_geotag"]
-        if geotag_settings is None:
-            files_to_remove.append(GEO_TAG_SETTINGS_FILE)
-        else:
-            file_contents[GEO_TAG_SETTINGS_FILE] = json.dumps(
-                geotag_settings, ensure_ascii=False, indent=2
-            ).encode("utf-8")
-    if "stok_supervisi" in master_data:
-        stok_supervisi = master_data["stok_supervisi"]
-
-        if stok_supervisi is None:
-            files_to_remove.append(STOK_SUPERVISI_FILE)
-        else:
-            file_contents[STOK_SUPERVISI_FILE] = json.dumps(
-                stok_supervisi,
-                ensure_ascii=False,
-                indent=2,
-            ).encode("utf-8")
-        
     staged_files = {}
     try:
         for file_path, content in file_contents.items():
@@ -1687,8 +1495,9 @@ def restore_supabase_backup(snapshot):
             if os.path.exists(staged_path):
                 os.remove(staged_path)
 
-            st.cache_data.clear()
-            st.cache_resource.clear()
+        st.cache_data.clear()
+        st.cache_resource.clear()
+
 
 @st.cache_resource(show_spinner=False)
 def auto_restore_from_supabase_on_startup() -> dict:
