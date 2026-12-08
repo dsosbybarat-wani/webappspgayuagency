@@ -5115,6 +5115,7 @@ def render_admin_map():
             )
 
             clicked_spg_obj = None
+            clicked_warkop_obj = None
             if chart_event and getattr(chart_event, "selection", None):
                 objects_dict = chart_event.selection.get("objects", {})
                 if isinstance(objects_dict, dict):
@@ -5122,64 +5123,48 @@ def render_admin_map():
                         if isinstance(obj, dict):
                             clicked_spg_obj = obj
                             break
+                    if clicked_spg_obj is None:
+                        for obj in objects_dict.get("layer_titik_warkop") or []:
+                            if isinstance(obj, dict):
+                                clicked_warkop_obj = obj
+                                break
 
-            if (
-                isinstance(clicked_spg_obj, dict)
-                and "df_filtered_map" in locals()
-                and isinstance(df_filtered_map, pd.DataFrame)
-                and not df_filtered_map.empty
-            ):
-                candidate_label = str(clicked_spg_obj.get("Point_Option_Label") or "").strip()
-                candidate_url = str(clicked_spg_obj.get("Link_Google_Maps") or "").strip()
-                candidate_lat = _normalize_map_coordinate(
+            if isinstance(clicked_spg_obj, dict):
+                lat_val = _normalize_map_coordinate(
                     clicked_spg_obj.get("Latitude"), "latitude"
                 )
-                candidate_lon = _normalize_map_coordinate(
+                lon_val = _normalize_map_coordinate(
                     clicked_spg_obj.get("Longitude"), "longitude"
                 )
-
-                matched_label = None
-                if candidate_label in option_map:
-                    matched_label = candidate_label
-                elif candidate_url:
-                    matched_row = df_filtered_map[
-                        df_filtered_map["Link_Google_Maps"].astype(str).str.strip()
-                        == candidate_url
-                    ]
-                    if not matched_row.empty:
-                        matched_label = str(matched_row.iloc[0]["Point_Option_Label"])
-                elif math.isfinite(candidate_lat) and math.isfinite(candidate_lon):
-                    coord_matches = df_filtered_map[
-                        (df_filtered_map["Latitude"] - candidate_lat).abs().le(1e-6)
-                        & (df_filtered_map["Longitude"] - candidate_lon).abs().le(1e-6)
-                    ]
-                    if not coord_matches.empty:
-                        matched_label = str(coord_matches.iloc[0]["Point_Option_Label"])
-
-                if (
-                    matched_label
-                    and st.session_state.get("peta_pilih_titik_gmap") != matched_label
-                ):
-                    st.session_state["peta_pilih_titik_gmap"] = matched_label
-                    st.rerun()
-            
-            
-
-            # Tampilkan link Google Maps yang selalu selaras dengan titik yang dipilih di peta
-            if isinstance(clicked_spg_obj, dict):
                 gmaps_url = str(clicked_spg_obj.get("Link_Google_Maps") or "").strip()
+                if gmaps_url.casefold() in {"", "nan", "none"}:
+                    gmaps_url = ""
+                if not gmaps_url and math.isfinite(lat_val) and math.isfinite(lon_val):
+                    gmaps_url = (
+                        f"https://www.google.com/maps/search/?api=1&query="
+                        f"{lat_val:.6f},{lon_val:.6f}"
+                    )
+
                 judul_titik = (
-                    clicked_spg_obj.get("Point_Option_Label")
-                    or clicked_spg_obj.get("Indikator_Titik")
+                    str(clicked_spg_obj.get("Point_Option_Label") or "").strip()
+                    or str(clicked_spg_obj.get("Indikator_Titik") or "").strip()
                     or "Titik Kunjungan SPG"
                 )
-                koordinat_titik = str(clicked_spg_obj.get("Koordinat_Str") or "-").strip()
+                koordinat_titik = (
+                    str(clicked_spg_obj.get("Koordinat_Str") or "").strip()
+                    or (
+                        f"{lat_val:.6f}, {lon_val:.6f}"
+                        if math.isfinite(lat_val) and math.isfinite(lon_val)
+                        else "-"
+                    )
+                )
+
                 if gmaps_url:
                     col_sel_info, col_sel_btn = st.columns([0.68, 0.32])
                     with col_sel_info:
                         st.success(
-                            f"📍 **Titik Kunjungan SPG Dipilih:** {escape(str(judul_titik))} (`{koordinat_titik}`)\n\n"
-                            f"🔗 [Buka di Google Maps]({gmaps_url})"
+                            f"📍 **Titik Kunjungan SPG Dipilih:** {escape(judul_titik)} (`{koordinat_titik}`)\n\n"
+                            f"🔗 **[Buka di Google Maps]({gmaps_url})**"
                         )
                     with col_sel_btn:
                         st.link_button(
@@ -5187,6 +5172,29 @@ def render_admin_map():
                             url=gmaps_url,
                             use_container_width=True,
                         )
+
+                # Sinkronkan pilihan dropdown & tabel ke titik SPG yang diklik
+                if "df_filtered_map" in locals() and not df_filtered_map.empty:
+                    option_labels = df_filtered_map["Point_Option_Label"].tolist()
+                    matched_label = None
+                    if judul_titik in option_labels:
+                        matched_label = judul_titik
+                    elif gmaps_url:
+                        matched_rows = df_filtered_map[
+                            df_filtered_map["Link_Google_Maps"].astype(str).str.strip()
+                            == gmaps_url
+                        ]
+                        if not matched_rows.empty:
+                            matched_label = str(
+                                matched_rows.iloc[0]["Point_Option_Label"]
+                            )
+                    if (
+                        matched_label
+                        and st.session_state.get("peta_pilih_titik_gmap") != matched_label
+                    ):
+                        st.session_state["peta_pilih_titik_gmap"] = matched_label
+                        st.rerun()
+
             elif isinstance(clicked_warkop_obj, dict):
                 lat_val = _normalize_map_coordinate(
                     clicked_warkop_obj.get("Latitude"), "latitude"
@@ -5195,14 +5203,16 @@ def render_admin_map():
                     clicked_warkop_obj.get("Longitude"), "longitude"
                 )
                 gmaps_url = str(clicked_warkop_obj.get("Link_Google_Maps") or "").strip()
+                if gmaps_url.casefold() in {"", "nan", "none"}:
+                    gmaps_url = ""
                 if not gmaps_url and math.isfinite(lat_val) and math.isfinite(lon_val):
                     gmaps_url = (
                         f"https://www.google.com/maps/search/?api=1&query="
                         f"{lat_val:.6f},{lon_val:.6f}"
                     )
                 judul_titik = (
-                    clicked_warkop_obj.get("Label_Titik")
-                    or clicked_warkop_obj.get("Nama")
+                    str(clicked_warkop_obj.get("Label_Titik") or "").strip()
+                    or str(clicked_warkop_obj.get("Nama") or "").strip()
                     or "Titik Warkop"
                 )
                 koordinat_titik = (
@@ -5217,8 +5227,8 @@ def render_admin_map():
                     col_sel_info, col_sel_btn = st.columns([0.68, 0.32])
                     with col_sel_info:
                         st.info(
-                            f"🏪 **Titik Warkop Dipilih:** {escape(str(judul_titik))} (`{koordinat_titik}`)\n\n"
-                            f"🔗 [Buka di Google Maps]({gmaps_url})"
+                            f"🏪 **Titik Warkop Dipilih:** {escape(judul_titik)} (`{koordinat_titik}`)\n\n"
+                            f"🔗 **[Buka di Google Maps]({gmaps_url})**"
                         )
                     with col_sel_btn:
                         st.link_button(
@@ -5229,7 +5239,7 @@ def render_admin_map():
             else:
                 st.caption(
                     "💡 Arahkan kursor (*hover*) untuk melihat detail, lalu **klik titik SPG di peta** "
-                    "untuk menyesuaikan pilihan dan link **Google Maps**."
+                    "untuk memunculkan link **Google Maps**."
                 )                        
                 
         else:
