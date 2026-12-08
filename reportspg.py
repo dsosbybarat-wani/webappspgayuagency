@@ -1645,13 +1645,12 @@ def restore_supabase_backup(snapshot):
             if os.path.exists(file_path):
                 os.remove(file_path)
     finally:
-        for staged_path in 
-    staged_files.values():
-            if os.path.exists(staged_path):
-                os.remove(staged_path)
+    for staged_path in staged_files.values():
+        if os.path.exists(staged_path):
+            os.remove(staged_path)
 
-        st.cache_data.clear()
-        st.cache_resource.clear()
+    st.cache_data.clear()
+    st.cache_resource.clear()
 
 @st.cache_resource(show_spinner=False)
 def auto_restore_from_supabase_on_startup() -> dict:
