@@ -1607,7 +1607,7 @@ def restore_supabase_backup(snapshot):
         akses_user = master_data["akses_user"]
 
         if akses_user is None:
-    files_to_remove.append(MASTER_AKSES_FILE)
+            files_to_remove.append(MASTER_AKSES_FILE)
         else:
             file_contents[MASTER_AKSES_FILE] = json.dumps(
                 akses_user,
