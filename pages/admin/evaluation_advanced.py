@@ -1671,21 +1671,55 @@ def render_export_excel(df_sales: pd.DataFrame, start_date, end_date) -> None:
 # ---------------------------------------------------------------------------
 # ENTRY POINT
 # ---------------------------------------------------------------------------
-def render_evaluation_advanced():
-    st.markdown("## 📊 Evaluasi Lanjutan")
-    st.caption(
-        "Report lanjutan: Productivity, Target per SPG, Target Harian per Team, "
-        "Heatmap, Tren, Cross-tab Demografi, Brand Performance, dan Export Excel."
-    )
+EVALUATION_ADVANCED_TAB_CATEGORIES = {
+    "Productivity": "personal",
+    "Target per SPG": "personal",
+    "Target Harian per Team": "team",
+    "Heatmap": "market",
+    "Tren": "team",
+    "Demografi × Brand": "market",
+    "Brand Performance": "market",
+    "Export Excel": "market",
+}
 
-    today = (datetime.utcnow() + WIB_OFFSET).date()
-    st.session_state.setdefault("eval_adv_start", today - timedelta(days=29))
-    st.session_state.setdefault("eval_adv_end", today)
-    c1, c2 = st.columns(2)
-    with c1:
-        start_date = st.date_input("Dari", key="eval_adv_start")
-    with c2:
-        end_date = st.date_input("Sampai", key="eval_adv_end")
+
+def render_evaluation_advanced(
+    category=None,
+    start_date=None,
+    end_date=None,
+    tab_containers=None,
+):
+    if category is not None and category not in {"personal", "team", "market"}:
+        raise ValueError(f"Kategori evaluasi tidak dikenal: {category}")
+
+    selected_tabs = [
+        (tab_name, tab_category)
+        for tab_name, tab_category in EVALUATION_ADVANCED_TAB_CATEGORIES.items()
+        if category is None or tab_category == category
+    ]
+    if category is not None and not selected_tabs:
+        return
+
+    if category is None:
+        st.markdown("## 📊 Evaluasi Lanjutan")
+        st.caption(
+            "Report lanjutan: Productivity, Target per SPG, Target Harian per Team, "
+            "Heatmap, Tren, Cross-tab Demografi, Brand Performance, dan Export Excel."
+        )
+    elif tab_containers is None:
+        st.markdown("### Evaluasi lanjutan")
+
+    if start_date is None and end_date is None:
+        today = (datetime.utcnow() + WIB_OFFSET).date()
+        st.session_state.setdefault("eval_adv_start", today - timedelta(days=29))
+        st.session_state.setdefault("eval_adv_end", today)
+        c1, c2 = st.columns(2)
+        with c1:
+            start_date = st.date_input("Dari", key="eval_adv_start")
+        with c2:
+            end_date = st.date_input("Sampai", key="eval_adv_end")
+    elif start_date is None or end_date is None:
+        raise ValueError("Tanggal mulai dan akhir evaluasi harus diisi bersama.")
 
     if start_date > end_date:
         st.warning("Tanggal mulai harus ≤ tanggal akhir.")
@@ -1699,42 +1733,56 @@ def render_evaluation_advanced():
         return
 
     if df_raw is None or df_raw.empty:
-        st.info("Belum ada data penjualan di database.")
+        message = "Belum ada data penjualan di database."
+        if tab_containers is None:
+            st.info(message)
+        else:
+            for tab_name, _ in selected_tabs:
+                with tab_containers[tab_name]:
+                    st.info(message)
         return
 
     df_sales = _prepare_period(df_raw, start_date, end_date)
 
-    tab_prod, tab_target, tab_daily_team, tab_heatmap, tab_trend, tab_demo, tab_brand, tab_export = st.tabs([
-        "⚡ Productivity",
-        "🎯 Target per SPG",
-        "📅 Target Harian per Team",
-        "🗺️ Heatmap",
-        "📈 Tren",
-        "👥 Demografi × Brand",
-        "🚬 Brand Performance",
-        "📥 Export Excel",
-    ])
-    with tab_prod:
-        render_productivity_report(df_sales)
-    with tab_target:
-        render_target_per_spg(df_sales, start_date, end_date)
-    with tab_daily_team:
-        render_daily_team_target_report(df_sales, start_date, end_date)
-    with tab_heatmap:
-        render_heatmap(df_sales)
-    with tab_trend:
-        render_trend_comparison(df_sales)
-    with tab_demo:
-        render_demografi_crosstab(df_sales)
-    with tab_brand:
-        render_brand_performance(df_sales)
-    with tab_export:
-        render_export_excel(df_sales, start_date, end_date)
+    tab_labels = {
+        "Productivity": "⚡ Productivity",
+        "Target per SPG": "🎯 Target per SPG",
+        "Target Harian per Team": "📅 Target Harian per Team",
+        "Heatmap": "🗺️ Heatmap",
+        "Tren": "📈 Tren",
+        "Demografi × Brand": "👥 Demografi × Brand",
+        "Brand Performance": "🚬 Brand Performance",
+        "Export Excel": "📥 Export Excel",
+    }
+    tabs = (
+        [tab_containers[name] for name, _ in selected_tabs]
+        if tab_containers is not None
+        else st.tabs([tab_labels[name] for name, _ in selected_tabs])
+    )
+    for (tab_name, _), tab in zip(selected_tabs, tabs):
+        with tab:
+            if tab_name == "Productivity":
+                render_productivity_report(df_sales)
+            elif tab_name == "Target per SPG":
+                render_target_per_spg(df_sales, start_date, end_date)
+            elif tab_name == "Target Harian per Team":
+                render_daily_team_target_report(df_sales, start_date, end_date)
+            elif tab_name == "Heatmap":
+                render_heatmap(df_sales)
+            elif tab_name == "Tren":
+                render_trend_comparison(df_sales)
+            elif tab_name == "Demografi × Brand":
+                render_demografi_crosstab(df_sales)
+            elif tab_name == "Brand Performance":
+                render_brand_performance(df_sales)
+            else:
+                render_export_excel(df_sales, start_date, end_date)
 
-    st.markdown("---")
-    if st.button("⬅️ Kembali ke Dashboard", key="btn_back_eval_adv"):
-        st.session_state["admin_view"] = "Dashboard"
-        st.rerun()
+    if category is None:
+        st.markdown("---")
+        if st.button("⬅️ Kembali ke Dashboard", key="btn_back_eval_adv"):
+            st.session_state["admin_view"] = "Dashboard"
+            st.rerun()
 
 
 if __name__ == "__main__":

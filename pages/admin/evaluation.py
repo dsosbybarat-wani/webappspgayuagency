@@ -1222,23 +1222,51 @@ def render_data_integrity_report(df_sales: pd.DataFrame, start_date, end_date) -
 # ---------------------------------------------------------------------------
 # ENTRY POINT — dipanggil dari ADMIN_PAGES di reportspg.py
 # ---------------------------------------------------------------------------
-def render_evaluation():
-    st.markdown("## 🧪 Evaluasi")
-    st.caption(
-        "Laporan kepatuhan kerja, success rate penjualan vs kontak konsumen per titik "
-        "LKK, evaluasi jam efektif SPG (16:00–24:00), dan integritas data."
-        
-    )
+EVALUATION_TAB_CATEGORIES = {
+    "Compliance Report": "personal",
+    "Jam Efektif SPG": "personal",
+    "Success Rate LKK": "market",
+    "Data Integrity Report": "team",
+}
 
-    # Filter rentang tanggal
-    today = (datetime.utcnow() + WIB_OFFSET).date()
-    st.session_state.setdefault("eval_start", today - timedelta(days=6))
-    st.session_state.setdefault("eval_end", today)
-    c1, c2 = st.columns(2)
-    with c1:
-        start_date = st.date_input("Dari", key="eval_start")
-    with c2:
-        end_date = st.date_input("Sampai", key="eval_end")
+
+def render_evaluation(
+    category=None,
+    start_date=None,
+    end_date=None,
+    tab_containers=None,
+):
+    if category is not None and category not in {"personal", "team", "market"}:
+        raise ValueError(f"Kategori evaluasi tidak dikenal: {category}")
+
+    selected_tabs = [
+        (tab_name, tab_category)
+        for tab_name, tab_category in EVALUATION_TAB_CATEGORIES.items()
+        if category is None or tab_category == category
+    ]
+    if category is not None and not selected_tabs:
+        return
+
+    if category is None:
+        st.markdown("## 🧪 Evaluasi")
+        st.caption(
+            "Laporan kepatuhan kerja, success rate penjualan vs kontak konsumen per titik "
+            "LKK, evaluasi jam efektif SPG (16:00–24:00), dan integritas data."
+        )
+    elif tab_containers is None:
+        st.markdown("### Evaluasi operasional")
+
+    if start_date is None and end_date is None:
+        today = (datetime.utcnow() + WIB_OFFSET).date()
+        st.session_state.setdefault("eval_start", today - timedelta(days=6))
+        st.session_state.setdefault("eval_end", today)
+        c1, c2 = st.columns(2)
+        with c1:
+            start_date = st.date_input("Dari", key="eval_start")
+        with c2:
+            end_date = st.date_input("Sampai", key="eval_end")
+    elif start_date is None or end_date is None:
+        raise ValueError("Tanggal mulai dan akhir evaluasi harus diisi bersama.")
 
     if start_date > end_date:
         st.warning("Tanggal mulai harus ≤ tanggal akhir.")
@@ -1257,36 +1285,50 @@ def render_evaluation():
         (df_raw is None or df_raw.empty)
         and (df_supervisi_raw is None or df_supervisi_raw.empty)
     ):
-        st.info("Belum ada data penjualan atau laporan supervisi di database.")
+        message = "Belum ada data penjualan atau laporan supervisi di database."
+        if tab_containers is None:
+            st.info(message)
+        else:
+            for tab_name, _ in selected_tabs:
+                with tab_containers[tab_name]:
+                    st.info(message)
         return
 
     df_sales = _prepare_period(df_raw, start_date, end_date)
     df_supervisi = _prepare_period(df_supervisi_raw, start_date, end_date)
 
-    tab_comp, tab_success, tab_jam, tab_integ = st.tabs([
-        "📋 Compliance Report",
-        "🎯 Success Rate LKK",
-        "⏰ Jam Efektif SPG",
-        "🔍 Data Integrity Report",
-    ])
-    with tab_comp:
-        render_compliance_report(
-            df_sales,
-            df_supervisi,
-            start_date,
-            end_date,
-        )
-    with tab_success:
-        render_lkk_success_rate(df_sales, df_supervisi)
-    with tab_jam:
-        render_jam_efektif_spg(df_sales)
-    with tab_integ:
-        render_data_integrity_report(df_sales, start_date, end_date)
+    tab_labels = {
+        "Compliance Report": "📋 Compliance Report",
+        "Success Rate LKK": "🎯 Success Rate LKK",
+        "Jam Efektif SPG": "⏰ Jam Efektif SPG",
+        "Data Integrity Report": "🔍 Data Integrity Report",
+    }
+    tabs = (
+        [tab_containers[name] for name, _ in selected_tabs]
+        if tab_containers is not None
+        else st.tabs([tab_labels[name] for name, _ in selected_tabs])
+    )
+    for (tab_name, _), tab in zip(selected_tabs, tabs):
+        with tab:
+            if tab_name == "Compliance Report":
+                render_compliance_report(
+                    df_sales,
+                    df_supervisi,
+                    start_date,
+                    end_date,
+                )
+            elif tab_name == "Success Rate LKK":
+                render_lkk_success_rate(df_sales, df_supervisi)
+            elif tab_name == "Jam Efektif SPG":
+                render_jam_efektif_spg(df_sales)
+            else:
+                render_data_integrity_report(df_sales, start_date, end_date)
 
-    st.markdown("---")
-    if st.button("⬅️ Kembali ke Dashboard", key="btn_back_eval"):
-        st.session_state["admin_view"] = "Dashboard"
-        st.rerun()
+    if category is None:
+        st.markdown("---")
+        if st.button("⬅️ Kembali ke Dashboard", key="btn_back_eval"):
+            st.session_state["admin_view"] = "Dashboard"
+            st.rerun()
 
 
 # ---------------------------------------------------------------------------
