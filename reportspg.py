@@ -5083,15 +5083,29 @@ def render_admin_map():
             )
 
             selected_obj = None
+            selected_layer_id = ""
             if chart_event and getattr(chart_event, "selection", None):
                 objects_dict = chart_event.selection.get("objects", {})
-                for layer_objs in objects_dict.values():
+                for layer_id, layer_objs in objects_dict.items():
                     if layer_objs:
                         selected_obj = layer_objs[0]
+                        selected_layer_id = str(layer_id)
                         break
 
-            if isinstance(selected_obj, dict) and selected_obj.get("Link_Google_Maps"):
-                gmaps_url = selected_obj["Link_Google_Maps"]
+            if isinstance(selected_obj, dict):
+                gmaps_url = str(selected_obj.get("Link_Google_Maps") or "").strip()
+                lat_val = _normalize_map_coordinate(
+                    selected_obj.get("Latitude"), "latitude"
+                )
+                lon_val = _normalize_map_coordinate(
+                    selected_obj.get("Longitude"), "longitude"
+                )
+                if not gmaps_url and math.isfinite(lat_val) and math.isfinite(lon_val):
+                    gmaps_url = (
+                        f"https://www.google.com/maps/search/?api=1&query="
+                        f"{lat_val:.6f},{lon_val:.6f}"
+                    )
+
                 judul_titik = (
                     selected_obj.get("Label_Titik")
                     or selected_obj.get("Indikator_Titik")
@@ -5099,23 +5113,43 @@ def render_admin_map():
                     or selected_obj.get("Warkop_LKK")
                     or "Titik Terpilih"
                 )
-                koordinat_titik = selected_obj.get("Koordinat_Str", "-")
-                col_sel_info, col_sel_btn = st.columns([0.68, 0.32])
-                with col_sel_info:
-                    st.success(
-                        f"📍 **Titik Dipilih:** {judul_titik} (`{koordinat_titik}`)"
+                koordinat_titik = (
+                    str(selected_obj.get("Koordinat_Str") or "").strip()
+                    or (
+                        f"{lat_val:.6f}, {lon_val:.6f}"
+                        if math.isfinite(lat_val) and math.isfinite(lon_val)
+                        else "-"
                     )
-                with col_sel_btn:
-                    st.link_button(
-                        "🗺️ Buka di Google Maps",
-                        url=gmaps_url,
-                        use_container_width=True,
+                )
+
+                if gmaps_url:
+                    col_sel_info, col_sel_btn = st.columns([0.68, 0.32])
+                    with col_sel_info:
+                        st.success(
+                            f"📍 **Titik Dipilih:** {escape(str(judul_titik))} (`{koordinat_titik}`)\n\n"
+                            f"🔗 [Buka Link Google Maps]({gmaps_url})"
+                        )
+                    with col_sel_btn:
+                        st.link_button(
+                            "🗺️ Buka di Google Maps",
+                            url=gmaps_url,
+                            use_container_width=True,
+                        )
+                elif selected_layer_id == "layer_poligon_kecamatan":
+                    st.info(
+                        "ℹ️ Anda mengklik area **poligon kecamatan**. Klik pada **titik kunjungan SPG** "
+                        "atau **titik warkop/LKK** untuk memunculkan link Google Maps."
+                    )
+                else:
+                    st.warning(
+                        "⚠️ Koordinat titik terpilih tidak tersedia sehingga link Google Maps belum bisa dibuat."
                     )
             else:
                 st.caption(
                     "💡 Arahkan kursor (*hover*) untuk melihat detail, lalu **klik titik di peta** "
-                    "untuk memunculkan tombol **Buka di Google Maps**."
+                    "untuk memunculkan link **Google Maps**."
                 )
+                
         else:
             st.info("Tidak ada layer untuk mode tampilan ini.")
     else:
