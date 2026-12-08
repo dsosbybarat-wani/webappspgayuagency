@@ -4744,7 +4744,7 @@ def render_admin_map():
             "ℹ️ Tidak ada titik warkop yang bisa ditampilkan (cek file Excel / filter kecamatan)."
         )
 
-# ============================================================
+    # ============================================================
     # LAYER RUTE & TITIK PENJUALAN (hanya jika ada data)
     # ============================================================
     if not df_filtered_map.empty:
@@ -4906,7 +4906,7 @@ def render_admin_map():
                 )
             )
 
-        # --- Layer warkop putih DITAMBAHKAN PALING AKHIR agar di atas orange ---
+        # Layer warkop putih diletakkan paling akhir
         if not df_warkop_titik.empty:
             layers_list.append(
                 pdk.Layer(
@@ -4931,6 +4931,219 @@ def render_admin_map():
             latitude=center_lat, longitude=center_lon, zoom=12, pitch=30
         )
 
+    elif not df_warkop_titik.empty:
+        center_lat = float(df_warkop_titik["Latitude"].mean())
+        center_lon = float(df_warkop_titik["Longitude"].mean())
+        view_state = pdk.ViewState(
+            latitude=center_lat, longitude=center_lon, zoom=11, pitch=0
+        )
+        st.info(
+            "Belum ada data kunjungan pada filter ini. Peta menampilkan titik warkop saja."
+        )
+
+        layers_list.append(
+            pdk.Layer(
+                "ScatterplotLayer",
+                id="layer_titik_warkop",
+                data=df_warkop_titik.to_dict(orient="records"),
+                get_position=["Longitude", "Latitude"],
+                get_fill_color=[255, 255, 255, 255],
+                get_line_color=[30, 30, 30, 255],
+                stroked=True,
+                filled=True,
+                line_width_min_pixels=1,
+                get_radius=30,
+                radius_min_pixels=4,
+                radius_max_pixels=14,
+                pickable=True,
+                auto_highlight=True,
+            )
+        )
+
+    # ============================================================
+    # RENDER PETA — MODE: KUNJUNGAN / WARKOP / GABUNGAN
+    # ============================================================
+    clicked_warkop_info = None
+
+    if layers_list and (view_state is not None or features_gabungan):
+        mode_tampilan = st.radio(
+            "Tampilan peta",
+            options=["Gabungan", "Kunjungan SPG", "Titik Warkop"],
+            index=0,
+            horizontal=True,
+            key="peta_mode_tampilan",
+        )
+
+        def _layer_punya_field(layer, field):
+            data = getattr(layer, "data", None)
+            return (
+                isinstance(layer, pdk.Layer)
+                and isinstance(data, list)
+                and data
+                and isinstance(data[0], dict)
+                and field in data[0]
+            )
+
+        layers_poligon = [
+            lyr
+            for lyr in layers_list
+            if isinstance(getattr(lyr, "data", None), dict)
+            and getattr(lyr, "data", {}).get("type") == "FeatureCollection"
+        ]
+        layers_kunjungan = layers_poligon + [
+            lyr for lyr in layers_list if _layer_punya_field(lyr, "Urutan")
+        ]
+        layers_warkop = layers_poligon + [
+            lyr for lyr in layers_list if _layer_punya_field(lyr, "Nama")
+        ]
+        layers_gabungan = layers_list
+
+        deck_tooltip = {
+            "text": "{Tooltip_Text}",
+            "style": {
+                "backgroundColor": "#0F172A",
+                "color": "white",
+                "whiteSpace": "pre-line",
+                "maxWidth": "340px",
+                "lineHeight": "1.45",
+                "padding": "10px 12px",
+            },
+        }
+
+        if mode_tampilan == "Kunjungan SPG":
+            deck_layers = layers_kunjungan
+        elif mode_tampilan == "Titik Warkop":
+            deck_layers = layers_warkop
+        else:
+            deck_layers = layers_gabungan
+
+        if deck_layers:
+            if mode_tampilan == "Kunjungan SPG":
+                view_dataframes = [df_filtered_map]
+                pitch = 30
+            elif mode_tampilan == "Titik Warkop":
+                view_dataframes = [df_warkop_titik]
+                pitch = 0
+            else:
+                view_dataframes = [df_filtered_map, df_warkop_titik]
+                pitch = 20
+
+            map_view = _calculate_map_view(view_dataframes, features_gabungan)
+            if map_view is not None:
+                center_lat, center_lon, zoom = map_view
+                view_state = pdk.ViewState(
+                    latitude=center_lat,
+                    longitude=center_lon,
+                    zoom=zoom,
+                    pitch=pitch,
+                )
+
+            deck_map = pdk.Deck(
+                layers=deck_layers,
+                initial_view_state=view_state,
+                tooltip=deck_tooltip,
+            )
+            chart_event = st.pydeck_chart(
+                deck_map,
+                on_select="rerun",
+                selection_mode="single-object",
+                key="admin_peta_interaktif",
+            )
+
+            clicked_spg_obj = None
+            clicked_warkop_obj = None
+            if chart_event and getattr(chart_event, "selection", None):
+                objects_dict = chart_event.selection.get("objects", {})
+                if isinstance(objects_dict, dict):
+                    for obj in objects_dict.get("layer_titik_spg") or []:
+                        if isinstance(obj, dict):
+                            clicked_spg_obj = obj
+                            break
+                    if clicked_spg_obj is None:
+                        for obj in objects_dict.get("layer_titik_warkop") or []:
+                            if isinstance(obj, dict):
+                                clicked_warkop_obj = obj
+                                break
+
+            if isinstance(clicked_spg_obj, dict) and not df_filtered_map.empty:
+                lat_val = _normalize_map_coordinate(
+                    clicked_spg_obj.get("Latitude"), "latitude"
+                )
+                lon_val = _normalize_map_coordinate(
+                    clicked_spg_obj.get("Longitude"), "longitude"
+                )
+                gmaps_url = str(clicked_spg_obj.get("Link_Google_Maps") or "").strip()
+                if gmaps_url.casefold() in {"", "nan", "none"}:
+                    gmaps_url = ""
+                if not gmaps_url and math.isfinite(lat_val) and math.isfinite(lon_val):
+                    gmaps_url = (
+                        f"https://www.google.com/maps/search/?api=1&query="
+                        f"{lat_val:.6f},{lon_val:.6f}"
+                    )
+
+                judul_titik = (
+                    str(clicked_spg_obj.get("Point_Option_Label") or "").strip()
+                    or str(clicked_spg_obj.get("Indikator_Titik") or "").strip()
+                    or "Titik Kunjungan SPG"
+                )
+                option_labels = df_filtered_map["Point_Option_Label"].tolist()
+                matched_label = None
+                if judul_titik in option_labels:
+                    matched_label = judul_titik
+                elif gmaps_url:
+                    matched_rows = df_filtered_map[
+                        df_filtered_map["Link_Google_Maps"].astype(str).str.strip()
+                        == gmaps_url
+                    ]
+                    if not matched_rows.empty:
+                        matched_label = str(matched_rows.iloc[0]["Point_Option_Label"])
+
+                if (
+                    matched_label
+                    and st.session_state.get("peta_pilih_titik_gmap") != matched_label
+                ):
+                    st.session_state["peta_pilih_titik_gmap"] = matched_label
+                    st.rerun()
+
+            elif isinstance(clicked_warkop_obj, dict):
+                lat_val = _normalize_map_coordinate(
+                    clicked_warkop_obj.get("Latitude"), "latitude"
+                )
+                lon_val = _normalize_map_coordinate(
+                    clicked_warkop_obj.get("Longitude"), "longitude"
+                )
+                gmaps_url = str(clicked_warkop_obj.get("Link_Google_Maps") or "").strip()
+                if gmaps_url.casefold() in {"", "nan", "none"}:
+                    gmaps_url = ""
+                if not gmaps_url and math.isfinite(lat_val) and math.isfinite(lon_val):
+                    gmaps_url = (
+                        f"https://www.google.com/maps/search/?api=1&query="
+                        f"{lat_val:.6f},{lon_val:.6f}"
+                    )
+                judul_titik = (
+                    str(clicked_warkop_obj.get("Label_Titik") or "").strip()
+                    or str(clicked_warkop_obj.get("Nama") or "").strip()
+                    or "Titik Warkop"
+                )
+                koordinat_titik = (
+                    str(clicked_warkop_obj.get("Koordinat_Str") or "").strip()
+                    or (
+                        f"{lat_val:.6f}, {lon_val:.6f}"
+                        if math.isfinite(lat_val) and math.isfinite(lon_val)
+                        else "-"
+                    )
+                )
+                if gmaps_url:
+                    clicked_warkop_info = (judul_titik, koordinat_titik, gmaps_url)
+        else:
+            st.info("Tidak ada layer untuk mode tampilan ini.")
+    else:
+        st.warning("Tidak ada layer yang bisa ditampilkan pada peta.")
+
+    # ============================================================
+    # MENU PILIHAN TITIK SPG, LINK GOOGLE MAPS & TABEL URUTAN
+    # ============================================================
+    if not df_filtered_map.empty:
         st.markdown("#### 🔗 Buka Titik di Google Maps")
         option_labels = df_filtered_map["Point_Option_Label"].tolist()
         option_map = dict(
@@ -4951,22 +5164,36 @@ def render_admin_map():
                 key="peta_pilih_titik_gmap",
             )
 
-        active_gmaps_url = option_map[selected_point_label]
         selected_rows = df_filtered_map[
             df_filtered_map["Point_Option_Label"] == selected_point_label
         ]
         selected_info = selected_rows.iloc[0] if not selected_rows.empty else None
 
+        active_gmaps_url = str(option_map.get(selected_point_label) or "").strip()
+        if not active_gmaps_url and selected_info is not None:
+            lat_sel = _normalize_map_coordinate(
+                selected_info.get("Latitude"), "latitude"
+            )
+            lon_sel = _normalize_map_coordinate(
+                selected_info.get("Longitude"), "longitude"
+            )
+            if math.isfinite(lat_sel) and math.isfinite(lon_sel):
+                active_gmaps_url = (
+                    f"https://www.google.com/maps/search/?api=1&query="
+                    f"{lat_sel:.6f},{lon_sel:.6f}"
+                )
+
         with col_btn_gmap:
             st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-            st.link_button(
-                "📍 Buka Google Maps",
-                url=active_gmaps_url,
-                use_container_width=True,
-            )
+            if active_gmaps_url:
+                st.link_button(
+                    "📍 Buka Google Maps",
+                    url=active_gmaps_url,
+                    use_container_width=True,
+                )
 
-        if selected_info is not None:
-            st.info(
+        if selected_info is not None and active_gmaps_url:
+            st.success(
                 f"📍 **Titik SPG Aktif:** {escape(str(selected_info['Warkop_LKK']))} "
                 f"(#{selected_info['Urutan']} · Jam {selected_info['Jam_Label']} · "
                 f"SPG: {escape(str(selected_info['Nama_SPG']))}) — "
@@ -5012,35 +5239,27 @@ def render_admin_map():
                 )
             },
         )
-    elif not df_warkop_titik.empty:
-        center_lat = float(df_warkop_titik["Latitude"].mean())
-        center_lon = float(df_warkop_titik["Longitude"].mean())
-        view_state = pdk.ViewState(
-            latitude=center_lat, longitude=center_lon, zoom=11, pitch=0
-        )
-        st.info(
-            "Belum ada data kunjungan pada filter ini. Peta menampilkan titik warkop saja."
-        )
 
-        # --- Layer warkop putih untuk mode tanpa data penjualan ---
-        layers_list.append(
-            pdk.Layer(
-                "ScatterplotLayer",
-                id="layer_titik_warkop",
-                data=df_warkop_titik.to_dict(orient="records"),
-                get_position=["Longitude", "Latitude"],
-                get_fill_color=[255, 255, 255, 255],
-                get_line_color=[30, 30, 30, 255],
-                stroked=True,
-                filled=True,
-                line_width_min_pixels=1,
-                get_radius=30,
-                radius_min_pixels=4,
-                radius_max_pixels=14,
-                pickable=True,
-                auto_highlight=True,
+    if clicked_warkop_info is not None:
+        w_judul, w_coord, w_url = clicked_warkop_info
+        col_w_info, col_w_btn = st.columns([0.68, 0.32])
+        with col_w_info:
+            st.info(
+                f"🏪 **Titik Warkop Dipilih:** {escape(w_judul)} (`{w_coord}`)\n\n"
+                f"🔗 **[Buka di Google Maps]({w_url})**"
             )
-        )
+        with col_w_btn:
+            st.link_button(
+                "🗺️ Buka di Google Maps",
+                url=w_url,
+                use_container_width=True,
+            )
+
+    st.markdown("---")
+    if st.button("⬅️ Kembali ke Dashboard"):
+        st.session_state["admin_view"] = "Dashboard"
+        st.rerun()
+    st.stop()
     # ============================================================
     # RENDER PETA — MODE: KUNJUNGAN / WARKOP / GABUNGAN
     # ============================================================
