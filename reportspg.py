@@ -7019,48 +7019,9 @@ def render_admin_vehicles():
         st.rerun()
     st.stop()
 
-# Source: ui/application.py
-# ====================================================
-# KONFIGURASI HALAMAN STREAMLIT
-# ====================================================
-
-
-
-
-
-# ====================================================
-# CUSTOM CSS UNTUK UI MODERN & MOBILE-FRIENDLY
-# ====================================================
-
-
-
-
 # ====================================================
 # DEFINISI FILE DATABASE LOKAL & KONFIGURASI GOOGLE SHEET
 # ====================================================
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 def _stok_sup_key(tanggal_str: str, team_name: str, brand_name: str) -> str:
     return "|".join([
@@ -7140,13 +7101,6 @@ def get_harga_konsumen_brand(brand: str, harga_map: dict | None = None) -> int:
             except (ValueError, TypeError):
                 return 0
     return 0
-
-
-
-
-
-
-
 
 def _warkop_status_key(kota: str, kecamatan: str, warkop: str) -> str:
     return "|".join([
@@ -7517,7 +7471,7 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
 def _restore_google_sheet_data(data_gs: dict):
 
     datasets = {
-        "reap_laporan": (
+        "rekap_laporan": (
             save_database,
             EXPECTED_COLUMNS,
         ),
