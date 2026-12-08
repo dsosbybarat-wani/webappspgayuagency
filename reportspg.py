@@ -1700,8 +1700,13 @@ def load_jadwal_spg():
 
 def save_jadwal_spg(df):
     try:
-        write_dataframe_atomic(df, JADWAL_SPG_FILE)
-        trigger_auto_supabase_backup("Jadwal SPG")
+        safe_df = df if isinstance(df, pd.DataFrame) else pd.DataFrame()
+        write_dataframe_atomic(safe_df, JADWAL_SPG_FILE)
+        st.cache_data.clear()
+        try:
+            trigger_auto_supabase_backup("Jadwal SPG")
+        except Exception as backup_exc:
+            st.warning(f"Jadwal SPG tersimpan, tetapi auto-backup tertunda: {backup_exc}")
         return True
     except Exception as exc:
         st.error(f"Gagal menyimpan file Jadwal SPG {JADWAL_SPG_FILE}: {exc}")
