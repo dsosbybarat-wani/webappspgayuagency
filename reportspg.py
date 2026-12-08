@@ -4744,7 +4744,7 @@ def render_admin_map():
             "ℹ️ Tidak ada titik warkop yang bisa ditampilkan (cek file Excel / filter kecamatan)."
         )
 
-    # ============================================================
+# ============================================================
     # LAYER RUTE & TITIK PENJUALAN (hanya jika ada data)
     # ============================================================
     if not df_filtered_map.empty:
@@ -4786,6 +4786,19 @@ def render_admin_map():
         df_filtered_map["Tooltip_Text"] = (
             _build_filtered_sales_tooltip(df_filtered_map)
             + "\n💡 Klik titik untuk membuka tombol Google Maps"
+        )
+        df_filtered_map["Point_Option_Label"] = (
+            "#"
+            + df_filtered_map["Urutan"].astype(str)
+            + " | "
+            + df_filtered_map["Tanggal"].fillna("-").astype(str)
+            + " "
+            + df_filtered_map["Jam_Label"].astype(str)
+            + " | "
+            + df_filtered_map["Warkop_LKK"].fillna("-").astype(str)
+            + " ("
+            + df_filtered_map["Koordinat_Str"].astype(str)
+            + ")"
         )
 
         point_palette_rgba = [
@@ -4831,23 +4844,6 @@ def render_admin_map():
                 df_filtered_map
             )
 
-            df_filtered_map["Point_Option_Label"] = (
-                "#"
-                + df_filtered_map["Urutan"].astype(str)
-                + " | "
-                + df_filtered_map["Tanggal"].fillna("-").astype(str)
-                + " "
-                + df_filtered_map["Jam_Label"].astype(str)
-                + " | "
-                + df_filtered_map["Warkop_LKK"].fillna("-").astype(str)
-                + " ("
-                + df_filtered_map["Koordinat_Str"].astype(str)
-                + ")"
-            )
-
-
-
-        
         map_point_records = _build_pydeck_point_records(df_filtered_map)
         center_lat = float(df_filtered_map["Latitude"].mean())
         center_lon = float(df_filtered_map["Longitude"].mean())
@@ -4936,15 +4932,21 @@ def render_admin_map():
         )
 
         st.markdown("#### 🔗 Buka Titik di Google Maps")
-        option_map = {
-            row["Point_Option_Label"]: row["Link_Google_Maps"]
-            for _, row in df_filtered_map.iterrows()
-        }
+        option_labels = df_filtered_map["Point_Option_Label"].tolist()
+        option_map = dict(
+            zip(
+                df_filtered_map["Point_Option_Label"],
+                df_filtered_map["Link_Google_Maps"],
+            )
+        )
+        if st.session_state.get("peta_pilih_titik_gmap") not in option_map:
+            st.session_state["peta_pilih_titik_gmap"] = option_labels[0]
+
         col_pick_gmap, col_btn_gmap = st.columns([0.65, 0.35])
         with col_pick_gmap:
             selected_point_label = st.selectbox(
                 "Pilih titik kunjungan",
-                options=list(option_map.keys()),
+                options=option_labels,
                 key="peta_pilih_titik_gmap",
             )
         active_gmaps_url = option_map[selected_point_label]
@@ -4956,8 +4958,17 @@ def render_admin_map():
                 use_container_width=True,
             )
         st.markdown(f"🔗 **Link Google Maps Aktif:** [Buka di Google Maps]({active_gmaps_url})")
-        
-        df_urutan_view = df_filtered_map[
+
+        selected_mask = df_filtered_map["Point_Option_Label"] == selected_point_label
+        df_table_source = pd.concat(
+            [
+                df_filtered_map.loc[selected_mask],
+                df_filtered_map.loc[~selected_mask],
+            ],
+            ignore_index=True,
+        )
+
+        df_urutan_view = df_table_source[
             [
                 "Urutan",
                 "Tanggal",
@@ -5015,7 +5026,6 @@ def render_admin_map():
                 auto_highlight=True,
             )
         )
-
     # ============================================================
     # RENDER PETA — MODE: KUNJUNGAN / WARKOP / GABUNGAN
     # ============================================================
