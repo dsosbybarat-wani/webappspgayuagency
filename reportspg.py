@@ -5724,8 +5724,7 @@ def render_admin_map():
         col_w_info, col_w_btn = st.columns([0.68, 0.32])
         with col_w_info:
             st.info(
-                f"🏪 **Titik Warkop Dipilih:** {escape(w_judul)} (`{w_coord}`)\n\n"
-                f"🔗 **[Buka di Google Maps]({w_url})**"
+                f"🏪 **Titik Warkop Dipilih:** {escape(w_judul)} (`{w_coord}`)"
             )
         with col_w_btn:
             st.link_button(
@@ -5913,8 +5912,7 @@ def render_admin_map():
                     col_sel_info, col_sel_btn = st.columns([0.68, 0.32])
                     with col_sel_info:
                         st.success(
-                            f"📍 **Titik Kunjungan SPG Dipilih:** {escape(judul_titik)} (`{koordinat_titik}`)\n\n"
-                            f"🔗 **[Buka di Google Maps]({gmaps_url})**"
+                            f"📍 **Titik Kunjungan SPG Dipilih:** {escape(judul_titik)} (`{koordinat_titik}`)"
                         )
                     with col_sel_btn:
                         st.link_button(
@@ -5977,8 +5975,7 @@ def render_admin_map():
                     col_sel_info, col_sel_btn = st.columns([0.68, 0.32])
                     with col_sel_info:
                         st.info(
-                            f"🏪 **Titik Warkop Dipilih:** {escape(judul_titik)} (`{koordinat_titik}`)\n\n"
-                            f"🔗 **[Buka di Google Maps]({gmaps_url})**"
+                            f"🏪 **Titik Warkop Dipilih:** {escape(judul_titik)} (`{koordinat_titik}`)"
                         )
                     with col_sel_btn:
                         st.link_button(
@@ -7491,6 +7488,53 @@ def render_admin_vehicles():
         st.session_state["admin_view"] = "Dashboard"
         st.rerun()
     st.stop()
+
+
+# ====================================================
+# ADMIN: MASTER HARGA KONSUMEN
+# ====================================================
+def render_admin_prices():
+    st.markdown("## 💰 Master Data: Harga Konsumen")
+    st.caption("Atur harga konsumen per bungkus untuk setiap merek rokok.")
+
+    brands = [
+        str(brand).strip()
+        for brand in load_master_brands()
+        if str(brand or "").strip()
+    ]
+    if not brands:
+        st.info("Belum ada merek rokok. Tambahkan merek melalui menu Master Brand terlebih dahulu.")
+    else:
+        current_prices = load_harga_konsumen()
+        edited_prices = {}
+        with st.form("form_harga_konsumen"):
+            for index, brand in enumerate(brands):
+                edited_prices[brand] = st.number_input(
+                    f"Harga {brand} (Rp/bungkus)",
+                    min_value=0,
+                    value=get_harga_konsumen_brand(brand, current_prices),
+                    step=500,
+                    key=f"harga_konsumen_{index}",
+                )
+            if st.form_submit_button("💾 Simpan Harga", type="primary"):
+                updated_prices = dict(current_prices)
+                updated_prices.update(
+                    {brand: int(price) for brand, price in edited_prices.items()}
+                )
+                try:
+                    save_harga_konsumen(updated_prices)
+                except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                    st.error(f"Gagal menyimpan harga konsumen: {exc}")
+                else:
+                    st.success("Harga konsumen berhasil disimpan.")
+                    st.rerun()
+
+    st.markdown("---")
+    if st.button("⬅️ Kembali ke Dashboard", key="btn_back_master_prices"):
+        st.session_state["admin_view"] = "Dashboard"
+        st.rerun()
+    st.stop()
+
 
 # ====================================================
 # DEFINISI FILE DATABASE LOKAL & KONFIGURASI GOOGLE SHEET
