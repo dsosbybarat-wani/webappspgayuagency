@@ -35,11 +35,6 @@ from shared_helpers import (
     write_dataframe_atomic,
     write_json_atomic,
 )
-from pages.admin.fee_master import (
-    MASTER_FEE_FILE,
-    load_fee_master,
-    save_fee_master,
-)
 st.set_page_config(
     page_title="Ayu Agency | Laporan & Monitoring SPG",
     page_icon="📝",
@@ -99,6 +94,11 @@ SUPABASE_ENTRY_QUEUE_FILE = "supabase_entry_sync_queue.json"
 MASTER_BRAND_FILE = "master_brand_rokok.json"
 MASTER_TARGET_FILE = "master_target_brand.json"
 MASTER_HARGA_FILE = "master_harga_konsumen.json"
+MASTER_FEE_FILE = "master_fee_spg_supervisi.json"
+DEFAULT_FEE_MASTER = {
+    "fee_spg_per_hari": 350_000,
+    "fee_supervisi_per_hari": 200_000,
+}
 STOK_SUPERVISI_FILE = "stok_rokok_supervisi.json"
 MASTER_AKSES_FILE = "master_akses_user.json"
 MASTER_LOKASI_FILE = "WarkopLKK_Sudah_Validasi_Geotag.xlsx"
@@ -7663,6 +7663,53 @@ def load_harga_konsumen() -> dict:
         if cleaned:
             return cleaned
     return dict(DEFAULT_HARGA_KONSUMEN)
+
+
+def _validate_master_fee(value, key: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"Nilai `{key}` harus berupa nominal Rupiah non-negatif.")
+    try:
+        numeric_value = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Nilai `{key}` harus berupa nominal Rupiah non-negatif."
+        ) from exc
+    if (
+        not math.isfinite(numeric_value)
+        or numeric_value < 0
+        or not numeric_value.is_integer()
+    ):
+        raise ValueError(f"Nilai `{key}` harus berupa bilangan bulat non-negatif.")
+    return int(numeric_value)
+
+
+def load_fee_master(path=None) -> dict[str, int]:
+    file_path = MASTER_FEE_FILE if path is None else path
+    try:
+        with open(file_path, encoding="utf-8") as fee_file:
+            data = json.load(fee_file)
+    except FileNotFoundError:
+        return dict(DEFAULT_FEE_MASTER)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"File master fee tidak dapat dibaca: {file_path}") from exc
+
+    if not isinstance(data, dict):
+        raise ValueError("Format master fee harus berupa object JSON.")
+    return {
+        key: _validate_master_fee(data.get(key, default), key)
+        for key, default in DEFAULT_FEE_MASTER.items()
+    }
+
+
+def save_fee_master(fees: dict, path=None) -> dict[str, int]:
+    if not isinstance(fees, dict):
+        raise ValueError("Data master fee harus berupa object.")
+    cleaned = {
+        key: _validate_master_fee(fees.get(key, default), key)
+        for key, default in DEFAULT_FEE_MASTER.items()
+    }
+    write_json_atomic(MASTER_FEE_FILE if path is None else path, cleaned)
+    return cleaned
 
 
 def save_harga_konsumen(harga_map: dict) -> bool:
