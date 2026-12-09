@@ -26,7 +26,7 @@ from shared_helpers import (
 from team_brand_sync import resolve_team_allowed_brands, sync_masters_from_schedule_upload
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbwS3Sg4J-_Q2ev5pulX1c6Tvnh9estRqsCBt2vG69dnzS7hwZBuo3N41vRrGz4tUdH10g/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycby7A1C1OTODiYcR228iWQAxqxApxge_BM7OhZBjTn2ZYcEtHKV3efFtDE0DkXVKE5amFw/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
