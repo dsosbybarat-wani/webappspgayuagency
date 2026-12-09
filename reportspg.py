@@ -82,7 +82,7 @@ from team_brand_sync import resolve_team_allowed_brands
 # KONFIGURASI APLIKASI, NAMA FILE, DAN SKEMA DATA
 # ====================================================
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxQiaMNN_tc7YvgO8J0jyFVwIh84TNQ35-oZpJoTTmP5YCfHlbmJN0vKr4P7VLVTIk38g/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbwS3Sg4J-_Q2ev5pulX1c6Tvnh9estRqsCBt2vG69dnzS7hwZBuo3N41vRrGz4tUdH10g/exec"
 LOCAL_ENV_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "config", ".env"
 )
