@@ -55,7 +55,7 @@ flowchart TB
 | Filter Dashboard Utama | Admin → Dashboard | Rentang tanggal dan dropdown brand dengan Pilih Semua untuk ringkasan, tabel penjualan, dan grafik batang |
 | Pengaturan geotag | Admin → Pengaturan Geotag | Mengatur apakah laporan penjualan SPG wajib berada di dalam poligon |
 | Jadwal hari ini | Admin → Hari Ini | Menambah jadwal mendadak untuk sektor yang belum terisi serta mengedit team, personel, supervisi, dan brand |
-| Evaluasi Budget | Admin → Evaluasi Budget | Rekap biaya SPG dan Cost Ratio per bulan/team; omzet memakai jumlah bungkus × harga konsumen master |
+| Evaluasi Budget | Admin → Evaluasi Budget | Rekap fee SPG, Supervisi, Management, dan Cost Ratio dengan filter tahun/bulan/team; omzet memakai jumlah bungkus × harga konsumen master |
 | Master Fee SPG & Supervisi | Admin → Master Data | Mengatur fee harian SPG dan Supervisi yang juga dipakai perhitungan tagihan |
 | Leaderboard SPG | Admin → Leaderboard SPG | Filter rentang tanggal dan dropdown Nama SPG dengan Pilih Semua; kartu capaian diikuti daftar lengkap penilaian, dengan pencapaian berdasarkan target SPG untuk brand yang terjual serta total omset dan konsumen sesuai rentang tanggal |
 | Success Rate LKK | Admin → Evaluasi → Success Rate LKK | Membandingkan transaksi pembelian dan total bungkus seluruh brand dengan kontak konsumen Supervisi per team dan titik LKK; tampilkan Top 10 serta tabel lengkap tersembunyi dengan filter kota/kabupaten dan kecamatan/sektor |
@@ -142,11 +142,13 @@ kontak; data disimpan ke `rekap_kontak_supervisi.csv`.
 Menu **Admin → Master Data → Fee SPG & Supervisi** menyimpan nominal harian pada
 `master_fee_spg_supervisi.json` (default Fee SPG Rp350.000/orang/hari dan Fee
 Supervisi Rp200.000/unit/hari). Tagihan menghitung satu unit Supervisi untuk setiap
-dua SPG, sesuai rumus sebelumnya. Menu **Admin → Evaluasi → Evaluasi Budget**
-menghitung biaya SPG dari jumlah SPG unik yang memiliki transaksi pada setiap
-team/hari. Cost Ratio adalah biaya SPG dibagi omzet Rupiah (jumlah bungkus ×
-harga konsumen di Master Harga); bila omzet nol, rasio ditampilkan sebagai “—”.
-Filter Bulan dan Nama Team berlaku untuk kedua tab.
+dua SPG, sesuai rumus tagihan. Menu **Admin → Evaluasi → Evaluasi Budget**
+menghitung biaya harian dari jumlah SPG unik yang memiliki transaksi pada
+setiap team/hari, ditambah Fee Supervisi dan Management Fee sesuai capaian
+target (15% jika tercapai, 10% jika belum). Cost Ratio adalah total ketiga
+biaya tersebut dibagi omzet Rupiah (jumlah bungkus × harga konsumen di Master
+Harga); bila omzet nol, rasio ditampilkan sebagai “—”. Filter Tahun, Bulan,
+dan Nama Team berlaku untuk kedua tab.
 
 ### Password Admin
 
