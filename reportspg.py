@@ -5576,6 +5576,7 @@ def render_admin_map():
 
             deck_map = pdk.Deck(
                 layers=deck_layers,
+                map_style="road",
                 initial_view_state=view_state,
                 tooltip=deck_tooltip,
             )
