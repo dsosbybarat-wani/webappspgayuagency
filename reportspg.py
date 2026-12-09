@@ -35,6 +35,11 @@ from shared_helpers import (
     write_dataframe_atomic,
     write_json_atomic,
 )
+from pages.admin.fee_master import (
+    MASTER_FEE_FILE,
+    load_fee_master,
+    save_fee_master,
+)
 st.set_page_config(
     page_title="Ayu Agency | Laporan & Monitoring SPG",
     page_icon="📝",
@@ -75,6 +80,7 @@ from schedule_entry import (
     normalize_location_master_columns,
     render_today_schedule_editor,
     render_schedule_entry,
+    schedule_last_updated_label,
 )
 from team_brand_sync import resolve_team_allowed_brands
 
@@ -82,7 +88,7 @@ from team_brand_sync import resolve_team_allowed_brands
 # KONFIGURASI APLIKASI, NAMA FILE, DAN SKEMA DATA
 # ====================================================
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycby7A1C1OTODiYcR228iWQAxqxApxge_BM7OhZBjTn2ZYcEtHKV3efFtDE0DkXVKE5amFw/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzD0lBuv13oROpI-4a5Ht6PKyFfDqms9WC8cLskDmmUYX3Wo-cU3YzRc6srQvfCVe7y_Q/exec"
 LOCAL_ENV_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "config", ".env"
 )
@@ -1298,6 +1304,7 @@ GOOGLE_SHEET_BACKUP_TABS = {
     "brand_rokok": "Master_Brand_Rokok",
     "target_brand": "Master_Target_Brand",
     "harga_konsumen": "Master_Harga_Konsumen",
+    "fee_master": "Master_Fee_SPG_Supervisi",
     "plat_kendaraan": "Master_Plat_Kendaraan",
     "jadwal_detail": "Jadwal_SPG_Detail",
     "akses_user": "Master_Akses_User",
@@ -1366,6 +1373,7 @@ def load_supabase_backup_data(include_warkop_data: bool = True):
             "brand_rokok": load_master_brands(),
             "target_brand": load_target_rules(),
             "harga_konsumen": load_harga_konsumen(),
+            "fee_master": load_fee_master(),
             "plat_kendaraan": load_master_plat_kendaraan(),
             "jadwal_detail": load_details(),
             "akses_user": _read_json_safe(MASTER_AKSES_FILE),
@@ -1517,6 +1525,7 @@ def validate_google_sheet_load_response(snapshot):
     missing_sheets = set(GOOGLE_SHEET_BACKUP_TABS.values()) - {
         str(sheet) for sheet in loaded_sheets
     }
+    missing_sheets.discard(GOOGLE_SHEET_BACKUP_TABS["fee_master"])
     if missing_sheets:
         raise RuntimeError(
             "Data Google Sheet tidak lengkap; tab berikut belum dimuat: "
@@ -1696,6 +1705,7 @@ def restore_supabase_backup(snapshot, include_warkop_data: bool = True):
         "brand_rokok": MASTER_BRAND_FILE,
         "target_brand": MASTER_TARGET_FILE,
         "harga_konsumen": MASTER_HARGA_FILE,
+        "fee_master": MASTER_FEE_FILE,
         "plat_kendaraan": MASTER_PLAT_FILE,
         "jadwal_detail": SCHEDULE_DETAIL_FILE,
         "akses_user": MASTER_AKSES_FILE,
@@ -7036,6 +7046,7 @@ def render_admin_today_schedule():
     today = (datetime.utcnow() + timedelta(hours=7)).date()
     st.markdown("## 📅 Jadwal Hari Ini")
     st.caption(f"Jadwal team dan detail penugasan untuk {today.strftime('%d-%m-%Y')}.")
+    st.caption(schedule_last_updated_label())
     watch_schedule_files_for_auto_backup()
     render_today_schedule_editor(today)
     watch_schedule_files_for_auto_backup()
@@ -7103,11 +7114,13 @@ def render_admin_sidebar():
                         "Evaluasi_Personal",
                         "Evaluasi_Team",
                         "Evaluasi_Market",
+                        "Evaluasi_Budget",
                     },
                     [
                         ("👤 Evaluasi Personal", "Evaluasi_Personal", "admin_nav_evaluation_personal"),
                         ("👥 Evaluasi Team", "Evaluasi_Team", "admin_nav_evaluation_team"),
                         ("📍 Evaluasi Market", "Evaluasi_Market", "admin_nav_evaluation_market"),
+                        ("💰 Evaluasi Budget", "Evaluasi_Budget", "admin_nav_evaluation_budget"),
                     ],
                 ),
                 (
@@ -7125,7 +7138,7 @@ def render_admin_sidebar():
                 ),
                 (
                     "⚙️ Master Data",
-                    {"Master_Akses", "Pengaturan_Geotag", "Master_Nama_Team", "Master_Team", "Master_SPG", "Master_Brand", "Master_Harga", "Master_Plat", "Master_Lokasi"},
+                    {"Master_Akses", "Pengaturan_Geotag", "Master_Nama_Team", "Master_Team", "Master_SPG", "Master_Brand", "Master_Harga", "Master_Fee", "Master_Plat", "Master_Lokasi"},
                     [
                         ("🔑 PIN & Hak Akses", "Master_Akses", "admin_nav_access"),
                         ("📍 Pengaturan Geotag", "Pengaturan_Geotag", "admin_nav_geotag"),
@@ -7134,6 +7147,7 @@ def render_admin_sidebar():
                         ("👥 Nama SPG & Supervisi", "Master_SPG", "admin_nav_spgs"),
                         ("🚬 Merek Rokok & Target", "Master_Brand", "admin_nav_brands"),
                         ("💰 Harga Rokok", "Master_Harga", "admin_nav_prices"),
+                        ("💸 Fee SPG & Supervisi", "Master_Fee", "admin_nav_fees"),
                         ("🚗 Plat Kendaraan", "Master_Plat", "admin_nav_vehicles"),
                         ("📍 Lokasi Warkop", "Master_Lokasi", "admin_nav_locations"),
                     ],
@@ -7537,6 +7551,61 @@ def render_admin_prices():
 
     st.markdown("---")
     if st.button("⬅️ Kembali ke Dashboard", key="btn_back_master_prices"):
+        st.session_state["admin_view"] = "Dashboard"
+        st.rerun()
+    st.stop()
+
+
+# ====================================================
+# ADMIN: MASTER FEE SPG & SUPERVISI
+# ====================================================
+def render_admin_fee_master():
+    st.markdown("## 💸 Master Data: Fee SPG & Supervisi")
+    st.caption(
+        "Atur nominal fee harian. Fee Supervisi mengikuti rumus tagihan yang "
+        "sudah digunakan: 1 unit Supervisi untuk setiap 2 SPG."
+    )
+
+    try:
+        current_fees = load_fee_master()
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        st.error(f"Gagal membaca master fee: {exc}")
+        return
+
+    with st.form("form_master_fee"):
+        fee_spg = st.number_input(
+            "Fee SPG (Rp/orang/hari)",
+            min_value=0,
+            step=10_000,
+            value=current_fees["fee_spg_per_hari"],
+            key="master_fee_spg_per_hari",
+        )
+        fee_supervisi = st.number_input(
+            "Fee Supervisi (Rp/unit/hari)",
+            min_value=0,
+            step=10_000,
+            value=current_fees["fee_supervisi_per_hari"],
+            key="master_fee_supervisi_per_hari",
+        )
+        save_clicked = st.form_submit_button("💾 Simpan Master Fee", type="primary")
+
+    if save_clicked:
+        try:
+            save_fee_master(
+                {
+                    "fee_spg_per_hari": int(fee_spg),
+                    "fee_supervisi_per_hari": int(fee_supervisi),
+                }
+            )
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            st.error(f"Gagal menyimpan master fee: {exc}")
+        else:
+            trigger_auto_supabase_backup("Master Fee SPG & Supervisi")
+            st.success("Master Fee SPG & Supervisi berhasil disimpan.")
+            st.rerun()
+
+    st.markdown("---")
+    if st.button("⬅️ Kembali ke Dashboard", key="btn_back_master_fee"):
         st.session_state["admin_view"] = "Dashboard"
         st.rerun()
     st.stop()
@@ -7994,6 +8063,7 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
             "brand_rokok": "Master brand",
             "target_brand": "Target brand",
             "harga_konsumen": "Harga konsumen",
+            "fee_master": "Master Fee SPG & Supervisi",
             "plat_kendaraan": "Plat kendaraan",
             "jadwal_detail": "Detail jadwal",
             "akses_user": "Akses user",
@@ -11051,6 +11121,12 @@ def render_admin_upload_data():
         render_admin_upload_supervisi()
 
 
+def _render_admin_budget_evaluation():
+    from pages.admin.evaluation_budget import render_evaluation_budget
+
+    render_evaluation_budget()
+
+
 ADMIN_PAGES = {
     "Master_Akses": lambda: render_admin_access(),
     "Hari_Ini": lambda: render_admin_today_schedule(),
@@ -11062,6 +11138,7 @@ ADMIN_PAGES = {
     "Master_SPG": lambda: render_admin_spgs(),
     "Master_Brand": lambda: render_admin_brands_targets(),
     "Master_Harga": lambda: render_admin_prices(),
+    "Master_Fee": lambda: render_admin_fee_master(),
     "Master_Lokasi": lambda: render_admin_locations(),
     "Master_Jadwal_Excel": lambda: render_admin_schedule(),
     "Analitik": lambda: render_admin_analytics(),
@@ -11072,6 +11149,7 @@ ADMIN_PAGES = {
     "Upload_Supervisi": lambda: render_admin_upload_supervisi(),
     "Upload_Data": lambda: render_admin_upload_data(),
     "Data_Backup": lambda: render_admin_data_backup(),
+    "Evaluasi_Budget": lambda: _render_admin_budget_evaluation(),
 }
 
 ADMIN_EVALUATION_CATEGORIES = {

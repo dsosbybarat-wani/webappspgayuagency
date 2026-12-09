@@ -55,6 +55,8 @@ flowchart TB
 | Filter Dashboard Utama | Admin → Dashboard | Rentang tanggal dan dropdown brand dengan Pilih Semua untuk ringkasan, tabel penjualan, dan grafik batang |
 | Pengaturan geotag | Admin → Pengaturan Geotag | Mengatur apakah laporan penjualan SPG wajib berada di dalam poligon |
 | Jadwal hari ini | Admin → Hari Ini | Menambah jadwal mendadak untuk sektor yang belum terisi serta mengedit team, personel, supervisi, dan brand |
+| Evaluasi Budget | Admin → Evaluasi Budget | Rekap biaya SPG dan Cost Ratio per bulan/team; omzet memakai jumlah bungkus × harga konsumen master |
+| Master Fee SPG & Supervisi | Admin → Master Data | Mengatur fee harian SPG dan Supervisi yang juga dipakai perhitungan tagihan |
 | Leaderboard SPG | Admin → Leaderboard SPG | Filter rentang tanggal dan dropdown Nama SPG dengan Pilih Semua; kartu capaian diikuti daftar lengkap penilaian, dengan pencapaian berdasarkan target SPG untuk brand yang terjual serta total omset dan konsumen sesuai rentang tanggal |
 | Success Rate LKK | Admin → Evaluasi → Success Rate LKK | Membandingkan transaksi pembelian dan total bungkus seluruh brand dengan kontak konsumen Supervisi per team dan titik LKK; tampilkan Top 10 serta tabel lengkap tersembunyi dengan filter kota/kabupaten dan kecamatan/sektor |
 | Penyimpanan operasional | `*.csv`, `*.xlsx`, `*.json` | Menyimpan rekap laporan, kontak supervisi, jadwal, master data, dan detail penugasan |
@@ -119,7 +121,8 @@ kontak; data disimpan ke `rekap_kontak_supervisi.csv`.
 ### Sinkronisasi Google Sheets
 
 1. Tombol backup mengirim snapshot lengkap melalui HTTP POST ke Google Apps Script:
-   empat dataset utama dan 16 data master (20 tab).
+   empat dataset utama dan 17 data master (21 tab), termasuk Master Fee SPG &
+   Supervisi.
 2. Tombol load menerima snapshot dari Sheet, menampilkan pratinjau, lalu menulisnya
    kembali ke CSV/Excel dan file master lokal. Bagian yang tidak ada pada snapshot
    lama dipertahankan.
@@ -134,6 +137,17 @@ kontak; data disimpan ke `rekap_kontak_supervisi.csv`.
    baru (execute as pemilik script; akses `Anyone`, token tetap divalidasi), lalu perbarui
    `WEB_APP_URL` aplikasi dengan URL deployment tersebut.
 
+### Evaluasi Budget dan Master Fee
+
+Menu **Admin → Master Data → Fee SPG & Supervisi** menyimpan nominal harian pada
+`master_fee_spg_supervisi.json` (default Fee SPG Rp350.000/orang/hari dan Fee
+Supervisi Rp200.000/unit/hari). Tagihan menghitung satu unit Supervisi untuk setiap
+dua SPG, sesuai rumus sebelumnya. Menu **Admin → Evaluasi → Evaluasi Budget**
+menghitung biaya SPG dari jumlah SPG unik yang memiliki transaksi pada setiap
+team/hari. Cost Ratio adalah biaya SPG dibagi omzet Rupiah (jumlah bungkus ×
+harga konsumen di Master Harga); bila omzet nol, rasio ditampilkan sebagai “—”.
+Filter Bulan dan Nama Team berlaku untuk kedua tab.
+
 ### Password Admin
 
 Atur `ADMIN_PASSWORD` pada Streamlit secrets atau environment sebelum menjalankan
@@ -147,7 +161,9 @@ ADMIN_PASSWORD = "<strong-random-password>"
 
 1. Tombol **Backup ke Supabase** menyimpan snapshot ke tabel
    `public.app_backups` melalui Supabase REST API. Snapshot mencakup rekap laporan,
-   rekap supervisi, jadwal, master warkop, dan file master JSON.
+   rekap supervisi, jadwal, dan file master JSON. Master daftar Warkop/LKK serta
+   status kunjungannya tidak disertakan; riwayat laporan dan titik GPS yang dikunci
+   Supervisi tetap dicadangkan.
 2. Buat tabel berikut di SQL Editor Supabase:
 
    ```sql
@@ -173,9 +189,10 @@ ADMIN_PASSWORD = "<strong-random-password>"
    ```
 
 4. Backup disimpan sebagai satu baris per operasi. Tombol **Load dari Supabase**
-   mengambil backup terbaru lalu mengganti seluruh data lokal yang tercakup dalam
-   snapshot, termasuk CSV, Excel, dan master JSON. Pemuatan Google Sheets tetap
-   tersedia secara terpisah.
+   mengambil backup terbaru lalu mengganti data lokal yang tercakup dalam snapshot.
+   Master Warkop/LKK dan status kunjungan lokal dipertahankan saat restore, termasuk
+   ketika snapshot lama masih memuat data tersebut. Pemuatan Google Sheets tetap
+   mencakup master Warkop/LKK dan tersedia secara terpisah.
 
 ### Sinkronisasi Entry SPG dan Supervisi
 

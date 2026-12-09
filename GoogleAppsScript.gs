@@ -12,6 +12,7 @@ const BACKUP_TABS = {
   brand_rokok: "Master_Brand_Rokok",
   target_brand: "Master_Target_Brand",
   harga_konsumen: "Master_Harga_Konsumen",
+  fee_master: "Master_Fee_SPG_Supervisi",
   plat_kendaraan: "Master_Plat_Kendaraan",
   jadwal_detail: "Jadwal_SPG_Detail",
   akses_user: "Master_Akses_User",
@@ -33,6 +34,7 @@ const DATASET_KEYS = [
 const MASTER_KEYS = Object.keys(BACKUP_TABS).filter(
   (key) => !DATASET_KEYS.includes(key),
 );
+const OPTIONAL_MASTER_KEYS_ON_LOAD = ["fee_master"];
 
 function doPost(e) {
   try {
@@ -128,9 +130,15 @@ function loadBackup_() {
   MASTER_KEYS.forEach((key) => {
     const sheet = getSheet_(spreadsheet, BACKUP_TABS[key], false);
     if (!sheet) {
+      if (OPTIONAL_MASTER_KEYS_ON_LOAD.includes(key)) {
+        return;
+      }
       throw new Error("Tab tidak ditemukan: " + BACKUP_TABS[key]);
     }
     const rawValue = sheet.getRange(1, 1).getDisplayValue();
+    if (rawValue === "" && OPTIONAL_MASTER_KEYS_ON_LOAD.includes(key)) {
+      return;
+    }
     try {
       masterData[key] = rawValue === "" ? null : JSON.parse(rawValue);
     } catch (error) {

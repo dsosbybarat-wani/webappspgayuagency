@@ -3,7 +3,7 @@ import hmac
 import json
 import os
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 
 import openpyxl
@@ -26,7 +26,7 @@ from shared_helpers import (
 from team_brand_sync import resolve_team_allowed_brands, sync_masters_from_schedule_upload
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycby7A1C1OTODiYcR228iWQAxqxApxge_BM7OhZBjTn2ZYcEtHKV3efFtDE0DkXVKE5amFw/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzD0lBuv13oROpI-4a5Ht6PKyFfDqms9WC8cLskDmmUYX3Wo-cU3YzRc6srQvfCVe7y_Q/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -679,6 +679,26 @@ def get_scheduled_slots_for_date(target_date: date | None = None) -> list[dict]:
 # Source: schedule_entry.py
 SCHEDULE_FILE = JADWAL_SPG_FILE
 SCHEDULE_DETAIL_FILE = "jadwal_spg_detail.json"
+
+
+def schedule_last_updated_label() -> str:
+    modified_times = []
+    for path in (SCHEDULE_FILE, SCHEDULE_DETAIL_FILE):
+        try:
+            modified_at = os.path.getmtime(path)
+        except FileNotFoundError:
+            continue
+        modified_times.append(
+            datetime.fromtimestamp(modified_at, timezone.utc).astimezone(
+                timezone(timedelta(hours=7))
+            )
+        )
+
+    if not modified_times:
+        return "Belum ada jadwal tersimpan."
+
+    latest_update = max(modified_times)
+    return f"Terakhir diperbarui: {latest_update:%d-%m-%Y %H:%M} WIB"
 TEAM_NAMES_FILE = "master_nama_team.json"
 TEAM_BRANDS_FILE = "master_team_brand.json"
 BRANDS_FILE = "master_brand_rokok.json"
@@ -2075,6 +2095,7 @@ def render_schedule_entry():
     with tab_manage:
         st.markdown("#### Jadwal aktif")
         st.caption("Master team, personel Supervisi/SPG, alokasi merek, dan kendaraan ditampilkan pada setiap penugasan.")
+        st.caption(schedule_last_updated_label())
         date_cols = [col for col in schedule.columns if col not in {city_col, district_col}]
         entries = []
         for row_index, row in schedule.iterrows():
