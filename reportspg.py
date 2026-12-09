@@ -5714,7 +5714,7 @@ def render_admin_map():
         with col_w_info:
             st.info(
                 f"🏪 **Titik Warkop Dipilih:** {escape(w_judul)} (`{w_coord}`)\n\n"
-            
+                f"🔗 **[Buka di Google Maps]({w_url})**"
             )
         with col_w_btn:
             st.link_button(
@@ -5903,7 +5903,7 @@ def render_admin_map():
                     with col_sel_info:
                         st.success(
                             f"📍 **Titik Kunjungan SPG Dipilih:** {escape(judul_titik)} (`{koordinat_titik}`)\n\n"
-                        
+                            f"🔗 **[Buka di Google Maps]({gmaps_url})**"
                         )
                     with col_sel_btn:
                         st.link_button(
@@ -5967,7 +5967,7 @@ def render_admin_map():
                     with col_sel_info:
                         st.info(
                             f"🏪 **Titik Warkop Dipilih:** {escape(judul_titik)} (`{koordinat_titik}`)\n\n"
-                            
+                            f"🔗 **[Buka di Google Maps]({gmaps_url})**"
                         )
                     with col_sel_btn:
                         st.link_button(
