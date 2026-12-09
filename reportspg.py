@@ -11529,7 +11529,7 @@ def _render_admin_budget_evaluation():
     total_cost = int(filtered["Total_Biaya"].sum()) if not filtered.empty else 0
     total_revenue = int(filtered["Omset_Rp"].sum()) if not filtered.empty else 0
     total_spg_days = int(filtered["SPG_Hari"].sum()) if not filtered.empty else 0
-    tabs = st.tabs(["Total Biaya SPG", "Cost Ratio"])
+    tabs = st.tabs(["Total Biaya Direct Selling", "Cost Ratio"])
 
     with tabs[0]:
         metric_cost, metric_spg_days = st.columns(2)
