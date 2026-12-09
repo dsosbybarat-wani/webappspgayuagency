@@ -25,8 +25,6 @@ from sqlparse.tokens import Comment
 from shared_helpers import (
     DEFAULT_BRAND_NAMES,
     file_mtime as _file_mtime,
-    format_date_for_display as _format_date_for_display,
-    format_date_for_storage as _format_date_for_storage,
     hash_pin as _hash_pin,
     is_same_team_reference as _is_same_team_reference,
     location_columns as _location_columns,
@@ -4826,11 +4824,30 @@ def _prepare_supervisi_lock_map_points(lock_history) -> pd.DataFrame:
 def _map_date_key(value) -> str:
     if value is None or pd.isna(value):
         return ""
-    normalized = _format_date_for_storage(value)
-    parsed = pd.to_datetime(normalized, errors="coerce")
-    if pd.isna(parsed):
-        return str(value).strip()
-    return parsed.strftime("%Y-%m-%d")
+    if isinstance(value, (date, datetime, pd.Timestamp)):
+        return value.strftime("%Y-%m-%d")
+
+    text = str(value).strip()
+    for pattern, date_format in (
+        (r"^(\d{4}-\d{2}-\d{2})(?=$|[ T])", "%Y-%m-%d"),
+        (r"^(\d{2}-\d{2}-\d{4})(?=$|[ T])", "%d-%m-%Y"),
+    ):
+        match = re.match(pattern, text)
+        if match:
+            try:
+                return datetime.strptime(match.group(1), date_format).strftime(
+                    "%Y-%m-%d"
+                )
+            except ValueError:
+                return text
+    return text
+
+
+def _map_date_label(value: str) -> str:
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").strftime("%d-%m-%Y")
+    except ValueError:
+        return value
 
 
 def _map_date_filter_labels(*date_series: pd.Series) -> dict[str, str]:
@@ -4841,7 +4858,7 @@ def _map_date_filter_labels(*date_series: pd.Series) -> dict[str, str]:
         if (key := _map_date_key(value))
     }
     return {
-        key: _format_date_for_display(key)
+        key: _map_date_label(key)
         for key in sorted(date_keys, reverse=True)
     }
 
