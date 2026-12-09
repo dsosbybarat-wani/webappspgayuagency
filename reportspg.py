@@ -858,7 +858,6 @@ def save_master_lokasi_excel(df_excel):
             MASTER_LOKASI_FILE,
             sheet_name="Data LKK Rapih",
         )
-        trigger_auto_supabase_backup("Master Warkop")
         return True
     except Exception as exc:
         st.error(f"Gagal menyimpan file Excel: {exc}")
@@ -1322,13 +1321,14 @@ def get_google_sheet_backup_token():
     return str(token or "").strip()
 
 
-def load_supabase_backup_data():
+def load_supabase_backup_data(include_warkop_data: bool = True):
     datasets = {
         "rekap_laporan": df_to_sheet_rows(load_database()),
         "rekap_supervisi": df_to_sheet_rows(load_supervisi_database()),
         "jadwal_spg": df_to_sheet_rows(load_jadwal_spg()),
-        "master_warkop": df_to_sheet_rows(load_master_lokasi_excel()),
     }
+    if include_warkop_data:
+        datasets["master_warkop"] = df_to_sheet_rows(load_master_lokasi_excel())
 
     master_bumo = None
     if os.path.exists(MASTER_BUMO_FILE):
@@ -1355,7 +1355,7 @@ def load_supabase_backup_data():
             for index in range(1, 21)
         }
 
-    return {
+    snapshot = {
         "backup_version": 1,
         "datasets": datasets,
         "master_data": {
@@ -1369,7 +1369,6 @@ def load_supabase_backup_data():
             "plat_kendaraan": load_master_plat_kendaraan(),
             "jadwal_detail": load_details(),
             "akses_user": _read_json_safe(MASTER_AKSES_FILE),
-            "status_warkop": _read_json_safe(WARKOP_VISIT_STATUS_FILE),
             "pengaturan_geotag": _read_json_safe(GEO_TAG_SETTINGS_FILE),
             "stok_supervisi": _read_json_safe(STOK_SUPERVISI_FILE),
             "titik_lkk_aktif": _read_json_safe(LOCKED_LKK_POINT_FILE),
@@ -1377,6 +1376,11 @@ def load_supabase_backup_data():
             "geojson_index": _read_json_safe(GEOJSON_INDEX_FILE),
         },
     }
+    if include_warkop_data:
+        snapshot["master_data"]["status_warkop"] = _read_json_safe(
+            WARKOP_VISIT_STATUS_FILE
+        )
+    return snapshot
 
 
 def df_to_sheet_rows(df: pd.DataFrame):
@@ -1656,14 +1660,14 @@ def post_supabase_backup(snapshot):
 
 def trigger_auto_supabase_backup(reason):
     try:
-        post_supabase_backup(load_supabase_backup_data())
+        post_supabase_backup(load_supabase_backup_data(include_warkop_data=False))
     except (OSError, RuntimeError, TypeError, ValueError, requests.RequestException) as exc:
         st.warning(f"Auto-backup Supabase ({reason}) tertunda: {exc}")
         return False
     return True
 
 
-def restore_supabase_backup(snapshot):
+def restore_supabase_backup(snapshot, include_warkop_data: bool = True):
     if not isinstance(snapshot, dict):
         raise RuntimeError("Format backup Supabase tidak valid.")
 
@@ -1680,8 +1684,9 @@ def restore_supabase_backup(snapshot):
         "rekap_laporan": (DB_FILE, EXPECTED_COLUMNS, "csv"),
         "rekap_supervisi": (DB_SUPERVISI_KONTAK_FILE, EXPECTED_SUPERVISI_COLUMNS, "csv"),
         "jadwal_spg": (JADWAL_SPG_FILE, None, "excel"),
-        "master_warkop": (MASTER_LOKASI_FILE, None, "excel"),
     }
+    if include_warkop_data:
+        dataset_specs["master_warkop"] = (MASTER_LOKASI_FILE, None, "excel")
 
     master_file_paths = {
         "nama_spg": MASTER_SPG_FILE,
@@ -1694,12 +1699,13 @@ def restore_supabase_backup(snapshot):
         "plat_kendaraan": MASTER_PLAT_FILE,
         "jadwal_detail": SCHEDULE_DETAIL_FILE,
         "akses_user": MASTER_AKSES_FILE,
-        "status_warkop": WARKOP_VISIT_STATUS_FILE,
         "pengaturan_geotag": GEO_TAG_SETTINGS_FILE,
         "stok_supervisi": STOK_SUPERVISI_FILE,
         "titik_lkk_aktif": LOCKED_LKK_POINT_FILE,
         "geojson_index": GEOJSON_INDEX_FILE,
     }
+    if include_warkop_data:
+        master_file_paths["status_warkop"] = WARKOP_VISIT_STATUS_FILE
     required_masters = {
         "nama_spg",
         "nama_supervisi",
@@ -1738,7 +1744,7 @@ def restore_supabase_backup(snapshot):
                 )
             continue
         master_value = master_data[master_name]
-        if master_name in {"akses_user", "status_warkop"} and master_value is None:
+        if master_name == "akses_user" and master_value is None:
             continue
         if master_value is None:
             files_to_remove.append(file_path)
@@ -1797,7 +1803,7 @@ def auto_restore_from_supabase_on_startup() -> dict:
         if not isinstance(snapshot, dict) or snapshot.get("backup_version") != 1:
             return {"status": "skipped", "message": "Format backup Supabase tidak valid."}
 
-        restore_supabase_backup(snapshot)
+        restore_supabase_backup(snapshot, include_warkop_data=False)
         st.cache_data.clear()
 
         with open(RESTORE_BOOT_FLAG_FILE, "w", encoding="utf-8") as flag_file:
@@ -7642,7 +7648,6 @@ def save_warkop_visit_status_map(status_map: dict) -> bool:
             else:
                 cleaned[str(k)] = VISIT_STATUS_WAJIB
         write_json_atomic(WARKOP_VISIT_STATUS_FILE, cleaned)
-        trigger_auto_supabase_backup("Status Kunjungan Warkop")
         return True
     except Exception as e:
         st.error(f"Gagal menyimpan status warkop wajib/tidak wajib: {e}")
@@ -7885,6 +7890,8 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
         if not isinstance(datasets, dict) or not isinstance(master_data, dict):
             raise RuntimeError("Struktur data backup tidak lengkap.")
         required_datasets = set(dataset_labels)
+        if source == "Supabase":
+            required_datasets.discard("master_warkop")
         required_masters = {
             "nama_spg",
             "nama_team",
@@ -7911,6 +7918,16 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
     preview_rows = []
     dataset_frames = {}
     for dataset_name, label in dataset_labels.items():
+        if source == "Supabase" and dataset_name == "master_warkop":
+            dataset_frames[dataset_name] = pd.DataFrame()
+            preview_rows.append(
+                {
+                    "Data": label,
+                    "Baris/item": 0,
+                    "Tindakan": "Dikecualikan; data lokal dipertahankan",
+                }
+            )
+            continue
         rows = datasets.get(dataset_name)
         if rows is None:
             if is_full_snapshot:
@@ -7938,34 +7955,35 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
             {"Data": label, "Baris/item": row_count, "Tindakan": action}
         )
 
-    warkop_frame = dataset_frames["master_warkop"]
-    latitude_column = next(
-        (column for column in warkop_frame.columns if str(column).strip().casefold() == "latitude"),
-        None,
-    )
-    longitude_column = next(
-        (column for column in warkop_frame.columns if str(column).strip().casefold() == "longitude"),
-        None,
-    )
-    if latitude_column is not None and longitude_column is not None:
-        latitude = pd.to_numeric(warkop_frame[latitude_column], errors="coerce")
-        longitude = pd.to_numeric(warkop_frame[longitude_column], errors="coerce")
-        geotag_count = int((latitude.notna() & longitude.notna()).sum())
-        geotag_action = (
-            "Koordinat lengkap"
-            if geotag_count == len(warkop_frame)
-            else f"Geotag tersedia pada {geotag_count} dari {len(warkop_frame)} titik"
+    if source != "Supabase":
+        warkop_frame = dataset_frames["master_warkop"]
+        latitude_column = next(
+            (column for column in warkop_frame.columns if str(column).strip().casefold() == "latitude"),
+            None,
         )
-    else:
-        geotag_count = 0
-        geotag_action = "Kolom koordinat tidak tersedia pada backup"
-    preview_rows.append(
-        {
-            "Data": "Titik Warkop/LKK dengan geotag",
-            "Baris/item": geotag_count,
-            "Tindakan": geotag_action,
-        }
-    )
+        longitude_column = next(
+            (column for column in warkop_frame.columns if str(column).strip().casefold() == "longitude"),
+            None,
+        )
+        if latitude_column is not None and longitude_column is not None:
+            latitude = pd.to_numeric(warkop_frame[latitude_column], errors="coerce")
+            longitude = pd.to_numeric(warkop_frame[longitude_column], errors="coerce")
+            geotag_count = int((latitude.notna() & longitude.notna()).sum())
+            geotag_action = (
+                "Koordinat lengkap"
+                if geotag_count == len(warkop_frame)
+                else f"Geotag tersedia pada {geotag_count} dari {len(warkop_frame)} titik"
+            )
+        else:
+            geotag_count = 0
+            geotag_action = "Kolom koordinat tidak tersedia pada backup"
+        preview_rows.append(
+            {
+                "Data": "Titik Warkop/LKK dengan geotag",
+                "Baris/item": geotag_count,
+                "Tindakan": geotag_action,
+            }
+        )
 
     if has_master_snapshot:
         master_labels = {
@@ -7979,13 +7997,14 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
             "plat_kendaraan": "Plat kendaraan",
             "jadwal_detail": "Detail jadwal",
             "akses_user": "Akses user",
-            "status_warkop": "Status kunjungan Warkop",
             "pengaturan_geotag": "Pengaturan geotag",
             "stok_supervisi": "Stok Supervisi",
             "titik_lkk_aktif": "Titik LKK aktif",
             "master_bumo": "Master BUMO",
             "geojson_index": "Indeks GeoJSON",
         }
+        if source != "Supabase":
+            master_labels["status_warkop"] = "Status kunjungan Warkop"
         for master_name, label in master_labels.items():
             value = master_data.get(master_name)
             count = len(value) if isinstance(value, (dict, list)) else int(value is not None)
@@ -7999,6 +8018,14 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
                 action = "Akan diganti"
             preview_rows.append(
                 {"Data": label, "Baris/item": count, "Tindakan": action}
+            )
+        if source == "Supabase":
+            preview_rows.append(
+                {
+                    "Data": "Status kunjungan Warkop",
+                    "Baris/item": 0,
+                    "Tindakan": "Dikecualikan; data lokal dipertahankan",
+                }
             )
     return pd.DataFrame(preview_rows)
 
@@ -8067,7 +8094,10 @@ def _restore_google_sheet_data(data_gs: dict):
 def render_google_sheet_backup_controls():
     pending_restore_key = "admin_pending_data_restore"
     with st.expander("☁️ Backup & Load Data", expanded=True):
-        st.caption("Backup data aplikasi ke Google Spreadsheet atau Supabase.")
+        st.caption(
+            "Google Sheets mencadangkan snapshot lengkap. Backup/restore Supabase "
+            "tidak menyertakan master Warkop/LKK atau status kunjungan."
+        )
 
         try:
             pending_entries = pending_supabase_entry_count()
@@ -8136,7 +8166,7 @@ def render_google_sheet_backup_controls():
         if btn_backup_supabase:
             try:
                 with st.spinner("Mem-backup data ke Supabase..."):
-                    snapshot = load_supabase_backup_data()
+                    snapshot = load_supabase_backup_data(include_warkop_data=False)
                     post_supabase_backup(snapshot)
                     st.success("✅ Backup berhasil disimpan ke Supabase.")
             except Exception as e:
@@ -8210,10 +8240,17 @@ def render_google_sheet_backup_controls():
                 st.markdown("#### Pratinjau pemulihan")
                 if is_full_backup_source:
                     created_at = pending_restore.get("created_at") or "tidak tersedia"
-                    st.warning(
-                        f"Backup {source} ({created_at}) akan mengganti data lokal, "
-                        "termasuk data master."
-                    )
+                    if source == "Supabase":
+                        st.warning(
+                            f"Backup {source} ({created_at}) akan mengganti data yang "
+                            "dicadangkan; Master Warkop/LKK dan status kunjungan tidak "
+                            "disertakan dan akan tetap lokal."
+                        )
+                    else:
+                        st.warning(
+                            f"Backup {source} ({created_at}) akan mengganti data lokal, "
+                            "termasuk data master."
+                        )
                 else:
                     st.warning(
                         "Dataset Google Sheet yang berisi data akan mengganti data lokal. "
@@ -8279,7 +8316,10 @@ def render_google_sheet_backup_controls():
                     try:
                         with st.spinner(f"Memulihkan data dari {source}..."):
                             if is_full_backup_source:
-                                restore_supabase_backup(payload)
+                                restore_supabase_backup(
+                                    payload,
+                                    include_warkop_data=source == "Google Sheet (Full)",
+                                )
                             else:
                                 _restore_google_sheet_data(payload)
                     except Exception as e:
@@ -10051,29 +10091,6 @@ def run_app():
                                         "master tidak dapat disimpan."
                                     )
                                     st.stop()
-                                try:
-                                    with st.spinner(
-                                        "Mencadangkan master LKK terbaru ke Supabase..."
-                                    ):
-                                        post_supabase_backup(load_supabase_backup_data())
-                                    st.session_state["sup_lkk_backup_status"] = {
-                                        "ok": True,
-                                        "message": (
-                                            "Master LKK terbaru berhasil dicadangkan ke Supabase."
-                                        ),
-                                    }
-                                except (
-                                    OSError,
-                                    RuntimeError,
-                                    TypeError,
-                                    ValueError,
-                                    requests.RequestException,
-                                ) as exc:
-                                    st.session_state["sup_lkk_backup_status"] = {
-                                        "ok": False,
-                                        "message": str(exc),
-                                    }
-
                             saved_lock = save_locked_lkk_point(
                                 team_name=st.session_state["user_spg"],
                                 point_info={
@@ -10168,16 +10185,6 @@ def run_app():
             st.success(st.session_state.pop("sup_last_saved_msg"))
         if st.session_state.get("sup_sync_warning"):
             st.warning(st.session_state.pop("sup_sync_warning"))
-        if st.session_state.get("sup_lkk_backup_status"):
-            backup_status = st.session_state.pop("sup_lkk_backup_status")
-            if backup_status["ok"]:
-                st.success(backup_status["message"])
-            else:
-                st.warning(
-                    "LKK tetap tersimpan lokal, tetapi backup otomatis ke Supabase gagal: "
-                    f"{backup_status['message']} Gunakan tombol Backup ke Supabase setelah koneksi pulih."
-                )
-
         # Tampilkan titik wajib yang belum selesai, lalu hitung ringkasan kinerja tim.
         # --- LIST WARKOP WAJIB KUNJUNG YANG BELUM DIKUNJUNGI DI BAWAH DASHBOARD SUPERVISI ---
         st.markdown("#### 📌 List Warkop Wajib Kunjung yang Belum Dikunjungi Hari Ini")
