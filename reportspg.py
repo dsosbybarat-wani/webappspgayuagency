@@ -4701,6 +4701,24 @@ def _prepare_warkop_quick_search_results(
     return results[columns].reset_index(drop=True)
 
 
+def _filter_warkop_map_points(
+    df_warkop: pd.DataFrame,
+    selected_sectors: list[str],
+    show_all: bool,
+) -> pd.DataFrame:
+    if df_warkop.empty or show_all or not selected_sectors:
+        return df_warkop.copy()
+
+    selected_sector_keys = {
+        str(sector).strip().casefold() for sector in selected_sectors
+    }
+    sectors = df_warkop.get(
+        "Sektor",
+        pd.Series("", index=df_warkop.index),
+    ).fillna("").astype(str).str.strip().str.casefold()
+    return df_warkop.loc[sectors.isin(selected_sector_keys)].copy()
+
+
 def _prepare_supervisi_lock_map_points(lock_history) -> pd.DataFrame:
     columns = [
         "Promotor",
@@ -5064,21 +5082,14 @@ def render_admin_map():
 
     tampilkan_semua_warkop = st.checkbox(
         "Tampilkan semua titik warkop (abaikan filter kecamatan)",
-        value=not bool(kecamatan_peta_terpilih),
-        key="chk_semua_warkop_peta",
+        value=True,
+        key="chk_semua_warkop_peta_v2",
     )
-
-    if (
-        not tampilkan_semua_warkop
-        and kecamatan_peta_terpilih
-        and not df_warkop_titik.empty
-    ):
-        sektor_set = {str(s).strip().casefold() for s in kecamatan_peta_terpilih}
-        df_warkop_titik = df_warkop_titik[
-            df_warkop_titik["Sektor"].str.strip().str.casefold().isin(sektor_set)
-        ].copy()
-    elif not df_warkop_titik.empty:
-        df_warkop_titik = df_warkop_titik.copy()
+    df_warkop_titik = _filter_warkop_map_points(
+        df_warkop_titik,
+        kecamatan_peta_terpilih,
+        tampilkan_semua_warkop,
+    )
 
     if not df_warkop_titik.empty:
         _wk_lat = pd.to_numeric(df_warkop_titik["Latitude"], errors="coerce")
