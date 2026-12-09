@@ -136,7 +136,12 @@ def _render_toggle_table(data, state_key: str, title: str, **kwargs) -> None:
             st.session_state[state_key] = not is_visible
             st.rerun()
     if st.session_state.get(state_key, False):
-        st.dataframe(data, **kwargs)
+        from reportspg import format_dataframe_dates_for_display
+
+        st.dataframe(
+            format_dataframe_dates_for_display(data),
+            **kwargs,
+        )
 
 
 def _prepare_period(df_sales: pd.DataFrame, start_date, end_date) -> pd.DataFrame:
@@ -506,6 +511,16 @@ def build_daily_team_target_report(
     if work.empty:
         return pd.DataFrame(), pd.DataFrame()
 
+    report_dates = pd.to_datetime(work["Tanggal_Date"], errors="coerce").dt.date
+    date_filter = report_dates.notna()
+    if start_date is not None:
+        date_filter &= report_dates >= pd.Timestamp(start_date).date()
+    if end_date is not None:
+        date_filter &= report_dates <= pd.Timestamp(end_date).date()
+    work = work.loc[date_filter].copy()
+    if work.empty:
+        return pd.DataFrame(), pd.DataFrame()
+
     work = _add_week_columns(work, date_col="Tanggal_Date", mode=week_mode)
 
     daily_spg = (
@@ -599,11 +614,11 @@ def build_daily_team_billing_df(harian_df: pd.DataFrame) -> pd.DataFrame:
     - Kolom dasar sama seperti tabel Rekap Pencapaian Target Harian per Team
     - Fee_SPG = Jumlah_SPG * fee harian Master Fee
     - Fee_Supervisi = ceil(Jumlah_SPG / 2) * fee harian Master Fee
-    - Management_Fee = 15% (capai target) atau 10% (tidak capai target) dari (Fee_SPG + Fee_Supervisi)
+    - Management_Fee mengikuti skema Master Management Fee dari (Fee_SPG + Fee_Supervisi)
     - Total_Tagihan_Harian = Fee_SPG + Fee_Supervisi + Management_Fee
     - Baris terakhir = GRAND TOTAL TAGIHAN
     """
-    from reportspg import load_fee_master
+    from reportspg import load_fee_master, load_management_fee_master
 
     base_cols = [
         "Minggu_Ke",
@@ -620,6 +635,7 @@ def build_daily_team_billing_df(harian_df: pd.DataFrame) -> pd.DataFrame:
     df_bill = harian_df[available_cols].copy()
 
     fees = load_fee_master()
+    management_fee_mode = load_management_fee_master()["mode"]
     jml_spg_series = pd.to_numeric(df_bill["Jumlah_SPG"], errors="coerce").fillna(0).astype(int)
     df_bill["Fee_SPG"] = jml_spg_series * fees["fee_spg_per_hari"]
 
@@ -631,7 +647,10 @@ def build_daily_team_billing_df(harian_df: pd.DataFrame) -> pd.DataFrame:
         pd.to_numeric(df_bill["Realisasi_Tim"], errors="coerce").fillna(0)
         >= pd.to_numeric(df_bill["Target_Tim"], errors="coerce").fillna(0)
     )
-    mgmt_rate = is_capai.map(lambda ok: 0.15 if ok else 0.10)
+    if management_fee_mode == "default_10":
+        mgmt_rate = pd.Series(0.10, index=df_bill.index)
+    else:
+        mgmt_rate = is_capai.map(lambda ok: 0.15 if ok else 0.10)
     df_bill["Management_Fee"] = (
         (df_bill["Fee_SPG"] + df_bill["Fee_Supervisi"]) * mgmt_rate
     ).round(0).astype(int)
@@ -663,12 +682,19 @@ def _format_idr(amount) -> str:
     return f"Rp {val:,}".replace(",", ".")
 
 
-def _billing_fee_rule_line(fees: dict[str, int]) -> str:
+def _billing_fee_rule_line(
+    fees: dict[str, int],
+    management_fee_mode: str,
+) -> str:
+    management_fee_rule = (
+        "Management Fee: Default 10% (semua kondisi)"
+        if management_fee_mode == "default_10"
+        else "Management Fee: 15% (capai target) / 10% (tidak capai)"
+    )
     return (
         f"Tarif: SPG {_format_idr(fees['fee_spg_per_hari'])}/org/hari  •  "
         f"Supervisi {_format_idr(fees['fee_supervisi_per_hari'])}/unit/hari "
-        "(1 SPV = 2 SPG)  •  "
-        "Mgmt Fee: 15% (Capai Target) / 10% (Tidak Capai)"
+        f"(1 SPV = 2 SPG)  •  {management_fee_rule}"
     )
 
 
@@ -684,10 +710,13 @@ def _build_billing_invoice_png_bytes(
     if df_bill is None or df_bill.empty:
         return b""
 
-    from reportspg import load_fee_master
+    from reportspg import load_fee_master, load_management_fee_master
 
-    fee_rule_line = _billing_fee_rule_line(load_fee_master())
-    generated_ts = (datetime.utcnow() + WIB_OFFSET).strftime("%Y-%m-%d %H:%M:%S WIB")
+    fee_rule_line = _billing_fee_rule_line(
+        load_fee_master(),
+        load_management_fee_master()["mode"],
+    )
+    generated_ts = (datetime.utcnow() + WIB_OFFSET).strftime("%d-%m-%Y %H:%M:%S WIB")
     data_rows = df_bill.iloc[:-1].copy() if len(df_bill) > 1 else df_bill.copy()
     grand_row = df_bill.iloc[-1] if len(df_bill) > 0 else None
 
@@ -968,7 +997,13 @@ def _open_billing_preview_modal(
                 )
             else:
                 st.warning("Gagal merender gambar PNG (library Pillow belum terpasang).")
-                st.dataframe(df_bill, use_container_width=True, hide_index=True)
+                from reportspg import format_dataframe_dates_for_display
+
+                st.dataframe(
+                    format_dataframe_dates_for_display(df_bill),
+                    use_container_width=True,
+                    hide_index=True,
+                )
 
         _billing_dialog()
     else:
@@ -1064,11 +1099,58 @@ def render_daily_team_target_report(
     st.markdown("### 📅 Laporan Harian per Team — Pencapaian Target")
     st.caption(
         "Menampilkan pencapaian target harian per team sesuai `master_target_brand.json` "
-        "dengan filter dropdown **Minggu Ke-** dan **Nama Team**."
+        "dengan filter rentang tanggal, **Minggu Ke-**, dan **Nama Team**."
     )
 
     if df_sales is None or df_sales.empty:
         st.info("Tidak ada data penjualan untuk menghitung target harian per team.")
+        return
+
+    available_dates = pd.to_datetime(
+        df_sales["Tanggal_Date"], errors="coerce"
+    ).dt.date.dropna()
+    if available_dates.empty:
+        st.info("Data tanggal tidak tersedia untuk laporan harian per team.")
+        return
+
+    min_date = min(available_dates)
+    max_date = max(available_dates)
+    date_filter_defaults = (
+        ("eval_adv_daily_team_date_start", min_date),
+        ("eval_adv_daily_team_date_end", max_date),
+    )
+    for state_key, default_date in date_filter_defaults:
+        if state_key in st.session_state:
+            current_date = pd.to_datetime(
+                st.session_state[state_key], errors="coerce"
+            )
+            if (
+                pd.isna(current_date)
+                or current_date.date() < min_date
+                or current_date.date() > max_date
+            ):
+                st.session_state[state_key] = default_date
+
+    date_col1, date_col2 = st.columns(2)
+    with date_col1:
+        selected_start_date = st.date_input(
+            "Tanggal Mulai",
+            value=min_date,
+            min_value=min_date,
+            max_value=max_date,
+            key="eval_adv_daily_team_date_start",
+        )
+    with date_col2:
+        selected_end_date = st.date_input(
+            "Tanggal Akhir",
+            value=max_date,
+            min_value=min_date,
+            max_value=max_date,
+            key="eval_adv_daily_team_date_end",
+        )
+
+    if selected_start_date > selected_end_date:
+        st.warning("Tanggal mulai harus sama dengan atau sebelum tanggal akhir.")
         return
 
     mode_label = st.selectbox(
@@ -1083,7 +1165,10 @@ def render_daily_team_target_report(
     week_mode = "block7" if "7 Hari" in mode_label else "calendar"
 
     rekap_harian, _ = build_daily_team_target_report(
-        df_sales, start_date=start_date, end_date=end_date, week_mode=week_mode
+        df_sales,
+        start_date=selected_start_date,
+        end_date=selected_end_date,
+        week_mode=week_mode,
     )
     if rekap_harian.empty:
         st.info("Data tanggal/tim/SPG tidak lengkap untuk laporan harian per team.")
