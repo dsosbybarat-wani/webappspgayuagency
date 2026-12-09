@@ -11199,7 +11199,6 @@ BUDGET_REPORT_COLUMNS = [
 
 def build_monthly_budget_report(
     sales_df: pd.DataFrame,
-    fees: dict[str, int] | None = None,
 ) -> pd.DataFrame:
     if sales_df is None or sales_df.empty:
         return pd.DataFrame(columns=BUDGET_REPORT_COLUMNS)
@@ -11287,8 +11286,6 @@ def build_monthly_budget_report(
     ].copy()
     if not spg_rows.empty:
         spg_rows["Promotor"] = spg_rows["_Team_Key"]
-        if fees is None:
-            fees = load_fee_master()
         from pages.admin.evaluation_advanced import (
             build_daily_team_billing_df,
             build_daily_team_target_report,
@@ -11296,7 +11293,7 @@ def build_monthly_budget_report(
 
         daily_targets, _ = build_daily_team_target_report(spg_rows)
         if not daily_targets.empty:
-            daily_billing = build_daily_team_billing_df(daily_targets, fees=fees)
+            daily_billing = build_daily_team_billing_df(daily_targets)
             daily_billing["Tanggal"] = pd.to_datetime(
                 daily_billing["Tanggal"],
                 errors="coerce",
@@ -11487,7 +11484,7 @@ def _render_admin_budget_evaluation():
             sales["Harga_Konsumen"] = sales["Brand_Rokok"].map(
                 lambda brand: get_harga_konsumen_brand(brand, price_map)
             )
-        report = build_monthly_budget_report(sales, fees=fees)
+        report = build_monthly_budget_report(sales)
     except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
         st.error(f"Gagal memuat evaluasi budget: {exc}")
         return
