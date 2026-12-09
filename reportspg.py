@@ -5718,7 +5718,7 @@ def render_admin_map():
             )
         with col_w_btn:
             st.link_button(
-                "🗺️ Buka di Google Maps",
+                "📍 Buka Google Maps",
                 url=w_url,
                 width="stretch",
             )
@@ -5907,7 +5907,7 @@ def render_admin_map():
                         )
                     with col_sel_btn:
                         st.link_button(
-                            "🗺️ Buka di Google Maps",
+                            "📍 Buka Google Maps",
                             url=gmaps_url,
                             width="stretch",
                         )
@@ -5971,7 +5971,7 @@ def render_admin_map():
                         )
                     with col_sel_btn:
                         st.link_button(
-                            "🗺️ Buka di Google Maps",
+                            "📍 Buka Google Maps",
                             url=gmaps_url,
                             width="stretch",
                         )
