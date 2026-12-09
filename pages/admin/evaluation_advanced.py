@@ -16,9 +16,6 @@ import streamlit as st
 WIB_OFFSET = timedelta(hours=7)
 MAX_MAP_POINTS = 2000
 
-FEE_SPG_PER_ORANG = 350_000
-FEE_SUPERVISI_PER_UNIT = 200_000  # 1 supervisi membawahi 2 SPG
-
 EMBEDDED_MASTER_TARGET_BRAND: dict = {
   "D.Super 12": {
     "target_spg": 40,
@@ -600,12 +597,14 @@ def build_daily_team_billing_df(harian_df: pd.DataFrame) -> pd.DataFrame:
     """
     Membangun DataFrame tagihan harian per team:
     - Kolom dasar sama seperti tabel Rekap Pencapaian Target Harian per Team
-    - Fee_SPG = Jumlah_SPG * 350.000
-    - Fee_Supervisi = ceil(Jumlah_SPG / 2) * 200.000 (1 supervisi membawahi 2 SPG)
+    - Fee_SPG = Jumlah_SPG * fee harian Master Fee
+    - Fee_Supervisi = ceil(Jumlah_SPG / 2) * fee harian Master Fee
     - Management_Fee = 15% (capai target) atau 10% (tidak capai target) dari (Fee_SPG + Fee_Supervisi)
     - Total_Tagihan_Harian = Fee_SPG + Fee_Supervisi + Management_Fee
     - Baris terakhir = GRAND TOTAL TAGIHAN
     """
+    from reportspg import load_fee_master
+
     base_cols = [
         "Minggu_Ke",
         "Tanggal",
@@ -620,12 +619,13 @@ def build_daily_team_billing_df(harian_df: pd.DataFrame) -> pd.DataFrame:
     available_cols = [c for c in base_cols if c in harian_df.columns]
     df_bill = harian_df[available_cols].copy()
 
+    fees = load_fee_master()
     jml_spg_series = pd.to_numeric(df_bill["Jumlah_SPG"], errors="coerce").fillna(0).astype(int)
-    df_bill["Fee_SPG"] = jml_spg_series * FEE_SPG_PER_ORANG
+    df_bill["Fee_SPG"] = jml_spg_series * fees["fee_spg_per_hari"]
 
-    # 1 supervisi membawahi 2 SPG -> ceil(Jumlah_SPG / 2) * 200.000
+    # 1 supervisi membawahi 2 SPG; nominal harian berasal dari Master Fee.
     jml_spv_series = jml_spg_series.map(lambda n: math.ceil(n / 2) if n > 0 else 0)
-    df_bill["Fee_Supervisi"] = jml_spv_series * FEE_SUPERVISI_PER_UNIT
+    df_bill["Fee_Supervisi"] = jml_spv_series * fees["fee_supervisi_per_hari"]
 
     is_capai = (
         pd.to_numeric(df_bill["Realisasi_Tim"], errors="coerce").fillna(0)
@@ -663,6 +663,15 @@ def _format_idr(amount) -> str:
     return f"Rp {val:,}".replace(",", ".")
 
 
+def _billing_fee_rule_line(fees: dict[str, int]) -> str:
+    return (
+        f"Tarif: SPG {_format_idr(fees['fee_spg_per_hari'])}/org/hari  •  "
+        f"Supervisi {_format_idr(fees['fee_supervisi_per_hari'])}/unit/hari "
+        "(1 SPV = 2 SPG)  •  "
+        "Mgmt Fee: 15% (Capai Target) / 10% (Tidak Capai)"
+    )
+
+
 def _build_billing_invoice_png_bytes(
     df_bill: pd.DataFrame,
     selected_team: str = "Semua Team",
@@ -675,6 +684,9 @@ def _build_billing_invoice_png_bytes(
     if df_bill is None or df_bill.empty:
         return b""
 
+    from reportspg import load_fee_master
+
+    fee_rule_line = _billing_fee_rule_line(load_fee_master())
     generated_ts = (datetime.utcnow() + WIB_OFFSET).strftime("%Y-%m-%d %H:%M:%S WIB")
     data_rows = df_bill.iloc[:-1].copy() if len(df_bill) > 1 else df_bill.copy()
     grand_row = df_bill.iloc[-1] if len(df_bill) > 0 else None
@@ -770,11 +782,7 @@ def _build_billing_invoice_png_bytes(
             f"Dicetak: {generated_ts}"
         )
         draw.text((pad_x, 66), meta_line, fill="#CBD5E1", font=f_sub)
-        rule_line = (
-            "Tarif: SPG Rp 350.000/org  •  Supervisi Rp 200.000/unit (1 SPV = 2 SPG)  •  "
-            "Mgmt Fee: 15% (Capai Target) / 10% (Tidak Capai)"
-        )
-        draw.text((pad_x, 92), rule_line, fill="#FDE68A", font=f_foot)
+        draw.text((pad_x, 92), fee_rule_line, fill="#FDE68A", font=f_foot)
 
         # Summary KPI Cards (4 kartu)
         card_y0 = header_banner_h + 16
