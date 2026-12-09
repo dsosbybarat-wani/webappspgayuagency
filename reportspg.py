@@ -25,6 +25,8 @@ from sqlparse.tokens import Comment
 from shared_helpers import (
     DEFAULT_BRAND_NAMES,
     file_mtime as _file_mtime,
+    format_date_for_display as _format_date_for_display,
+    format_date_for_storage as _format_date_for_storage,
     hash_pin as _hash_pin,
     is_same_team_reference as _is_same_team_reference,
     location_columns as _location_columns,
@@ -4821,6 +4823,39 @@ def _prepare_supervisi_lock_map_points(lock_history) -> pd.DataFrame:
     return pd.DataFrame(records, columns=columns)
 
 
+def _map_date_key(value) -> str:
+    if value is None or pd.isna(value):
+        return ""
+    normalized = _format_date_for_storage(value)
+    parsed = pd.to_datetime(normalized, errors="coerce")
+    if pd.isna(parsed):
+        return str(value).strip()
+    return parsed.strftime("%Y-%m-%d")
+
+
+def _map_date_filter_labels(*date_series: pd.Series) -> dict[str, str]:
+    date_keys = {
+        key
+        for series in date_series
+        for value in series.dropna()
+        if (key := _map_date_key(value))
+    }
+    return {
+        key: _format_date_for_display(key)
+        for key in sorted(date_keys, reverse=True)
+    }
+
+
+def _filter_map_points_by_date(
+    dataframe: pd.DataFrame,
+    selected_date: str,
+) -> pd.DataFrame:
+    if selected_date == "Semua Tanggal" or "Tanggal" not in dataframe.columns:
+        return dataframe.copy()
+    date_keys = dataframe["Tanggal"].map(_map_date_key)
+    return dataframe.loc[date_keys.eq(selected_date)].copy()
+
+
 def render_admin_map():
     import pydeck as pdk
 
@@ -4897,19 +4932,20 @@ def render_admin_map():
                 "Filter Nama SPG", list_spg_filter, key="peta_filter_spg"
             )
         with col_p3:
-            tanggal_options = set(
-                df_peta_all["Tanggal"].dropna().astype(str).tolist()
+            tanggal_labels = _map_date_filter_labels(
+                df_peta_all["Tanggal"],
+                df_supervisi_all["Tanggal"],
             )
-            if not df_supervisi_all.empty:
-                tanggal_options.update(
-                    df_supervisi_all["Tanggal"].dropna().astype(str).tolist()
-                )
-            list_tgl_filter = ["Semua Tanggal"] + sorted(
-                tanggal_options,
-                reverse=True,
-            )
+            list_tgl_filter = ["Semua Tanggal", *tanggal_labels]
             pilih_tgl = st.selectbox(
-                "Filter Tanggal", list_tgl_filter, key="peta_filter_tgl"
+                "Filter Tanggal",
+                list_tgl_filter,
+                format_func=lambda value: (
+                    value
+                    if value == "Semua Tanggal"
+                    else tanggal_labels[value]
+                ),
+                key="peta_filter_tgl",
             )
 
         df_filtered_map = df_peta_all.copy()
@@ -4922,18 +4958,20 @@ def render_admin_map():
                 df_filtered_map["Nama_SPG"].astype(str) == pilih_spg
             ]
         if pilih_tgl != "Semua Tanggal":
-            df_filtered_map = df_filtered_map[
-                df_filtered_map["Tanggal"].astype(str) == pilih_tgl
-            ]
+            df_filtered_map = _filter_map_points_by_date(
+                df_filtered_map,
+                pilih_tgl,
+            )
 
         if pilih_team != "Semua Team":
             df_supervisi_map = df_supervisi_map[
                 df_supervisi_map["Promotor"].astype(str) == pilih_team
             ]
         if pilih_tgl != "Semua Tanggal":
-            df_supervisi_map = df_supervisi_map[
-                df_supervisi_map["Tanggal"].astype(str) == pilih_tgl
-            ]
+            df_supervisi_map = _filter_map_points_by_date(
+                df_supervisi_map,
+                pilih_tgl,
+            )
 
         if "peta_toggle_label" not in st.session_state:
             st.session_state["peta_toggle_label"] = len(df_filtered_map) <= 100
