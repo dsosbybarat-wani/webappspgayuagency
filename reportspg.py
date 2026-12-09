@@ -25,10 +25,6 @@ from sqlparse.tokens import Comment
 from shared_helpers import (
     DEFAULT_BRAND_NAMES,
     file_mtime as _file_mtime,
-    format_date_for_display as _format_date_for_display,
-    format_dataframe_dates_for_display as _format_dataframe_dates_for_display,
-    format_dataframe_dates_for_storage as _format_dataframe_dates_for_storage,
-    format_date_for_storage as _format_date_for_storage,
     hash_pin as _hash_pin,
     is_same_team_reference as _is_same_team_reference,
     location_columns as _location_columns,
@@ -87,7 +83,7 @@ from team_brand_sync import resolve_team_allowed_brands
 # KONFIGURASI APLIKASI, NAMA FILE, DAN SKEMA DATA
 # ====================================================
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbzD0lBuv13oROpI-4a5Ht6PKyFfDqms9WC8cLskDmmUYX3Wo-cU3YzRc6srQvfCVe7y_Q/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbwF5mjcLr4YQ_F5onegsv6C72ykL-4J3aZduF4srMn6v88sIrHb1vrVVF4lUCeMycQF3w/exec"
 LOCAL_ENV_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "config", ".env"
 )
@@ -316,23 +312,7 @@ def render_toggleable_dataframe(
             st.session_state[state_key] = not is_visible
             st.rerun()
     if st.session_state.get(state_key, default_visible):
-        display_data = paginate_dataframe(data, state_key)
-        if isinstance(display_data, pd.DataFrame):
-            display_data = _format_dataframe_dates_for_display(display_data)
-        elif isinstance(display_data, pd.io.formats.style.Styler):
-            date_columns = [
-                column
-                for column in display_data.data.columns
-                if "tanggal" in str(column).casefold()
-                or str(column).casefold().endswith("_date")
-                or str(column).casefold()
-                in {"waktu", "created_at", "updated_at", "timestamp", "dibuat pada"}
-            ]
-            if date_columns:
-                display_data = display_data.format(
-                    {column: _format_date_for_display for column in date_columns}
-                )
-        st.dataframe(display_data, **dataframe_kwargs)
+        st.dataframe(paginate_dataframe(data, state_key), **dataframe_kwargs)
 
 
 def paginate_dataframe(data, state_key: str, page_size: int = 100):
@@ -609,11 +589,7 @@ def render_admin_upload_sales():
     col2.metric("Total Bungkus", f"{int(df_incoming['Jumlah_Bungkus'].sum()):,}")
     col3.metric("Jumlah Brand Unik", f"{df_incoming['Brand_Rokok'].nunique():,}")
 
-    st.dataframe(
-        _format_dataframe_dates_for_display(df_incoming.head(20)),
-        width="stretch",
-        hide_index=True,
-    )
+    st.dataframe(df_incoming.head(20), width="stretch", hide_index=True)
 
     import_mode = st.radio(
         "Mode penyimpanan ke database lokal (`rekap_laporan_spg.csv`)",
@@ -764,11 +740,7 @@ def render_admin_upload_supervisi():
         "Total Kontak Konsumen",
         f"{int(incoming['Jumlah_Kontak_Manual'].sum()):,}",
     )
-    st.dataframe(
-        _format_dataframe_dates_for_display(incoming.head(20)),
-        width="stretch",
-        hide_index=True,
-    )
+    st.dataframe(incoming.head(20), width="stretch", hide_index=True)
 
     import_mode = st.radio(
         f"Mode penyimpanan ke database lokal (`{DB_SUPERVISI_KONTAK_FILE}`)",
@@ -2946,16 +2918,7 @@ def format_sales_table(data, columns=None):
     else:
         columns = [column for column in columns if column in dataframe.columns]
 
-    formatters = {column: format_indonesian_number for column in columns}
-    for column in dataframe.columns:
-        normalized = str(column).strip().casefold().replace(" ", "_")
-        if (
-            "tanggal" in normalized
-            or normalized.endswith("_date")
-            or normalized in {"waktu", "created_at", "updated_at", "timestamp", "dibuat_pada"}
-        ):
-            formatters[column] = _format_date_for_display
-    return styler.format(formatters)
+    return styler.format({column: format_indonesian_number for column in columns})
 
 
 def render_dashboard_card(content_html: str, label: str):
@@ -4662,11 +4625,7 @@ def render_admin_locations():
                 df_up_wrk = normalize_location_master_columns(
                     pd.read_excel(uploaded_wrk_file)
                 )
-                st.dataframe(
-                    _format_dataframe_dates_for_display(df_up_wrk.head(20)),
-                    width="stretch",
-                    hide_index=True,
-                )
+                st.dataframe(df_up_wrk.head(20), width="stretch", hide_index=True)
                 if st.button("Ganti Master Warkop dengan File Excel Ini", type="primary", key="btn_confirm_up_wrk"):
                     c_k = next((c for c in df_up_wrk.columns if "kota" in c.lower()), None) or "Kota"
                     c_kc = next((c for c in df_up_wrk.columns if "kec" in c.lower() or "wilayah" in c.lower()), None) or "Kecamatan"
@@ -4862,39 +4821,6 @@ def _prepare_supervisi_lock_map_points(lock_history) -> pd.DataFrame:
     return pd.DataFrame(records, columns=columns)
 
 
-def _map_date_key(value) -> str:
-    if value is None or pd.isna(value):
-        return ""
-    normalized = _format_date_for_storage(value)
-    parsed = pd.to_datetime(normalized, errors="coerce")
-    if pd.isna(parsed):
-        return str(value).strip()
-    return parsed.strftime("%Y-%m-%d")
-
-
-def _map_date_filter_labels(*date_series: pd.Series) -> dict[str, str]:
-    date_keys = {
-        key
-        for series in date_series
-        for value in series.dropna()
-        if (key := _map_date_key(value))
-    }
-    return {
-        key: _format_date_for_display(key)
-        for key in sorted(date_keys, reverse=True)
-    }
-
-
-def _filter_map_points_by_date(
-    dataframe: pd.DataFrame,
-    selected_date: str,
-) -> pd.DataFrame:
-    if selected_date == "Semua Tanggal" or "Tanggal" not in dataframe.columns:
-        return dataframe.copy()
-    date_keys = dataframe["Tanggal"].map(_map_date_key)
-    return dataframe.loc[date_keys.eq(selected_date)].copy()
-
-
 def render_admin_map():
     import pydeck as pdk
 
@@ -4971,20 +4897,19 @@ def render_admin_map():
                 "Filter Nama SPG", list_spg_filter, key="peta_filter_spg"
             )
         with col_p3:
-            tanggal_labels = _map_date_filter_labels(
-                df_peta_all["Tanggal"],
-                df_supervisi_all["Tanggal"],
+            tanggal_options = set(
+                df_peta_all["Tanggal"].dropna().astype(str).tolist()
             )
-            list_tgl_filter = ["Semua Tanggal", *tanggal_labels]
+            if not df_supervisi_all.empty:
+                tanggal_options.update(
+                    df_supervisi_all["Tanggal"].dropna().astype(str).tolist()
+                )
+            list_tgl_filter = ["Semua Tanggal"] + sorted(
+                tanggal_options,
+                reverse=True,
+            )
             pilih_tgl = st.selectbox(
-                "Filter Tanggal",
-                list_tgl_filter,
-                format_func=lambda value: (
-                    value
-                    if value == "Semua Tanggal"
-                    else tanggal_labels[value]
-                ),
-                key="peta_filter_tgl",
+                "Filter Tanggal", list_tgl_filter, key="peta_filter_tgl"
             )
 
         df_filtered_map = df_peta_all.copy()
@@ -4997,20 +4922,18 @@ def render_admin_map():
                 df_filtered_map["Nama_SPG"].astype(str) == pilih_spg
             ]
         if pilih_tgl != "Semua Tanggal":
-            df_filtered_map = _filter_map_points_by_date(
-                df_filtered_map,
-                pilih_tgl,
-            )
+            df_filtered_map = df_filtered_map[
+                df_filtered_map["Tanggal"].astype(str) == pilih_tgl
+            ]
 
         if pilih_team != "Semua Team":
             df_supervisi_map = df_supervisi_map[
                 df_supervisi_map["Promotor"].astype(str) == pilih_team
             ]
         if pilih_tgl != "Semua Tanggal":
-            df_supervisi_map = _filter_map_points_by_date(
-                df_supervisi_map,
-                pilih_tgl,
-            )
+            df_supervisi_map = df_supervisi_map[
+                df_supervisi_map["Tanggal"].astype(str) == pilih_tgl
+            ]
 
         if "peta_toggle_label" not in st.session_state:
             st.session_state["peta_toggle_label"] = len(df_filtered_map) <= 100
@@ -5867,7 +5790,7 @@ def render_admin_map():
             else:
                 st.caption(f"Ditemukan {len(search_results)} Warkop/LKK.")
                 st.dataframe(
-                    _format_dataframe_dates_for_display(search_results),
+                    search_results,
                     width="stretch",
                     hide_index=True,
                     column_config={
@@ -6279,21 +6202,14 @@ def _render_record_manager(
         format_func=lambda index: _record_label(records, index, label_columns),
         key=selection_key,
     )
-    st.dataframe(
-        _format_dataframe_dates_for_display(paged_records),
-        width="stretch",
-        hide_index=True,
-    )
+    st.dataframe(paged_records, width="stretch", hide_index=True)
 
     pending_key = f"{key}_pending_delete"
     selected_row = records.loc[selected_index]
     selected_snapshot = _row_snapshot(selected_row)
-    editor_data = _format_dataframe_dates_for_display(
-        records.loc[[selected_index], records.columns]
-    )
     with st.form(key=f"{key}_edit_form_{selected_index}"):
         edited = st.data_editor(
-            editor_data,
+            records.loc[[selected_index], records.columns],
             hide_index=True,
             num_rows="fixed",
             width="stretch",
@@ -6305,8 +6221,7 @@ def _render_record_manager(
         if len(edited) != 1:
             st.error("Perubahan tidak disimpan karena baris yang diedit tidak valid.")
         else:
-            normalized_edit = _format_dataframe_dates_for_storage(edited).iloc[0]
-            updated = _apply_record_edit(records, selected_index, normalized_edit)
+            updated = _apply_record_edit(records, selected_index, edited.iloc[0])
             save_records(updated)
             st.success(f"Perubahan pada {title.lower()} berhasil disimpan.")
             st.rerun()
@@ -7102,9 +7017,7 @@ def _render_today_team_sales(today: date) -> None:
     )
     st.markdown("#### Ringkasan Penjualan per Team")
     st.dataframe(
-        _format_dataframe_dates_for_display(
-            team_summary[["Team", "Jumlah_Bungkus", "Transaksi"]]
-        ),
+        team_summary[["Team", "Jumlah_Bungkus", "Transaksi"]],
         width="stretch",
         hide_index=True,
     )
@@ -7426,10 +7339,7 @@ def render_admin_sql_editor():
         st.markdown(f"#### Hasil statement {index}")
         if result["columns"]:
             result_frame = pd.DataFrame(result["rows"], columns=result["columns"])
-            st.dataframe(
-                _format_dataframe_dates_for_display(result_frame),
-                width="stretch",
-            )
+            st.dataframe(result_frame, width="stretch")
             st.download_button(
                 "⬇️ Unduh hasil sebagai CSV",
                 data=result_frame.to_csv(index=False).encode("utf-8-sig"),
@@ -7528,10 +7438,7 @@ def render_admin_team_brands():
             "Brand Diizinkan": ", ".join(b_list) if b_list else "(Belum ada brand)",
         })
 
-    st.dataframe(
-        _format_dataframe_dates_for_display(pd.DataFrame(summary_list)),
-        width="stretch",
-    )
+    st.dataframe(pd.DataFrame(summary_list), width="stretch")
 
     st.markdown("---")
     if st.button("⬅️ Kembali ke Dashboard", key="btn_back_master_team"):
@@ -8689,11 +8596,7 @@ def render_google_sheet_backup_controls():
                         "Dataset yang tidak tersedia dilewati; dataset header-only akan "
                         "mengosongkan data lokal."
                     )
-                st.dataframe(
-                    _format_dataframe_dates_for_display(preview),
-                    hide_index=True,
-                    width="stretch",
-                )
+                st.dataframe(preview, hide_index=True, width="stretch")
 
                 warkop_rows = preview.loc[
                     preview["Data"] == "Master Warkop/LKK",
@@ -9266,7 +9169,6 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
         parsed_target_date = datetime.strptime(str(target_date_str).strip(), "%Y-%m-%d").date()
     except ValueError:
         parsed_target_date = (datetime.utcnow() + timedelta(hours=7)).date()
-    target_date_display = _format_date_for_display(target_date_str)
 
     locked_point_today = get_active_locked_lkk_point_today(team_name=team_name)
     sched_spg_today = get_scheduled_personnel_for_team(
@@ -9291,7 +9193,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
     st.caption("Dashboard Monitoring")
 
     st.info(
-        f"💵 **Jumlah Uang Terkumpul ({target_date_display}) — Penjualan 2 SPG:** "
+        f"💵 **Jumlah Uang Terkumpul ({target_date_str}) — Penjualan 2 SPG:** "
         f"**Rp {total_uang_2spg_today:,}** ({total_bks_2spg_today:,} bungkus • "
         f"SPG: {', '.join(tx_spg_today) if tx_spg_today else 'Belum ada penjualan'})"
     )
@@ -9313,7 +9215,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
             with st.form(f"form_input_stok_supervisi_{team_name}_{target_date_str}"):
                 st.markdown("#### 📥 Input Jumlah Stok Rokok yang Dibawa (Per Merk)")
                 st.caption(
-                    f"Tanggal: **{target_date_display}** • Team: **{team_name}** — "
+                    f"Tanggal: **{target_date_str}** • Team: **{team_name}** — "
                     "diisi satu kali per hari. Gunakan tombol koreksi jika ada kesalahan."
                 )
                 stok_input_dict = {}
@@ -9348,7 +9250,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
                 # Mode tampilan + tombol koreksi
                 st.markdown("#### 📥 Stok Rokok yang Dibawa (Sudah Diisi)")
                 st.caption(
-                    f"Tanggal: **{target_date_display}** • Team: **{team_name}** — "
+                    f"Tanggal: **{target_date_str}** • Team: **{team_name}** — "
                     "stok sudah disimpan. Klik **✏️ Koreksi Stok** jika ada kesalahan input."
                 )
                 ringkasan_stok = [
@@ -9378,7 +9280,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
                 with st.form(f"form_edit_stok_supervisi_{team_name}_{target_date_str}"):
                     st.markdown("#### ✏️ Koreksi Stok Rokok yang Dibawa")
                     st.caption(
-                        f"Tanggal: **{target_date_display}** • Team: **{team_name}** — "
+                        f"Tanggal: **{target_date_str}** • Team: **{team_name}** — "
                         "ubah nilai yang salah, lalu simpan."
                     )
                     stok_input_dict = {}
@@ -9513,7 +9415,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
         total_terjual_all = int(df_stok_rekap["Total_Terjual_SPG"].sum())
         total_sisa_stok_all = int(df_stok_rekap["Sisa_Stok"].sum())
         st.info(
-            f"📦 **Ringkasan Stok ({target_date_display}):** Stok Dibawa: **{total_stok_dibawa_all:,} bks** • "
+            f"📦 **Ringkasan Stok ({target_date_str}):** Stok Dibawa: **{total_stok_dibawa_all:,} bks** • "
             f"Terjual 2 SPG: **{total_terjual_all:,} bks** • "
             f"**Sisa Stok: {total_sisa_stok_all:,} bks**"
         )
@@ -9543,7 +9445,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
             else 0
         )
         st.success(
-            f"**{escape(str(team_name))}** • 💵 **GRAND TOTAL UANG ({target_date_display}):** "
+            f"**{escape(str(team_name))}** • 💵 **GRAND TOTAL UANG ({target_date_str}):** "
             f"**Rp {format_indonesian_number(grand_total_uang)}**"
         )
         if rows_stok_rekap:
@@ -9561,7 +9463,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
 
     st.markdown("---")
     # --- 4. REKAP KUNJUNGAN WARKOP / LKK HARI INI ---
-    st.markdown(f"### 4️⃣ Rekap Kunjungan Warkop / LKK ({target_date_display})")
+    st.markdown(f"### 4️⃣ Rekap Kunjungan Warkop / LKK ({target_date_str})")
 
     # Kumpulkan data kunjungan dari log Supervisi dan transaksi SPG pada tanggal tersebut
     visited_records_map = {}
@@ -9679,9 +9581,9 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
             width="stretch",
             hide_index=True,
         )
-        st.warning(f"⚠️ Terdapat **{len(df_4a)}** warkop **Wajib Kunjung** yang belum dikunjungi pada {target_date_display}.")
+        st.warning(f"⚠️ Terdapat **{len(df_4a)}** warkop **Wajib Kunjung** yang belum dikunjungi pada {target_date_str}.")
     else:
-        st.success(f"✅ Seluruh warkop **Wajib Kunjung** pada wilayah aktif ({target_date_display}) sudah dikunjungi!")
+        st.success(f"✅ Seluruh warkop **Wajib Kunjung** pada wilayah aktif ({target_date_str}) sudah dikunjungi!")
 
     # --- 4B. SEMUA WARKOP YANG DIKUNJUNGI HARI INI ---
     st.markdown("#### 4B. Semua Warkop yang Dikunjungi Hari Ini")
@@ -9698,13 +9600,13 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
             hide_index=True,
         )
         st.info(
-            f"📍 **Ringkasan Kunjungan ({target_date_display}):** **{len(df_4b)}** warkop dikunjungi • "
+            f"📍 **Ringkasan Kunjungan ({target_date_str}):** **{len(df_4b)}** warkop dikunjungi • "
             f"Total Kontak Tim: **{int(df_4b['Jumlah_Kontak_Tim'].sum()):,}** • "
             f"Konsumen Beli: **{int(df_4b['Jumlah_Konsumen_Beli'].sum()):,}** • "
             f"Terjual: **{int(df_4b['Total_Bungkus_Terjual'].sum()):,} bks**"
         )
     else:
-        st.info(f"Belum ada warkop yang tercatat dikunjungi pada tanggal {target_date_display}.")
+        st.info(f"Belum ada warkop yang tercatat dikunjungi pada tanggal {target_date_str}.")
 
 
 # ====================================================
@@ -10716,7 +10618,7 @@ def run_app():
         )
 
         st.info(
-            f"💵 **Jumlah Uang Terkumpul Hari Ini ({_format_date_for_display(today_str_sup)}) — Penjualan 2 SPG:** "
+            f"💵 **Jumlah Uang Terkumpul Hari Ini ({today_str_sup}) — Penjualan 2 SPG:** "
             f"**Rp {total_uang_2spg_today:,}** ({total_bks_2spg_today:,} bungkus • "
             f"SPG: {', '.join(spg_2spg_today_list) if spg_2spg_today_list else 'Belum ada penjualan'})"
         )
