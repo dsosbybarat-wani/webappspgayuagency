@@ -95,10 +95,20 @@ MASTER_BRAND_FILE = "master_brand_rokok.json"
 MASTER_TARGET_FILE = "master_target_brand.json"
 MASTER_HARGA_FILE = "master_harga_konsumen.json"
 MASTER_FEE_FILE = "master_fee_spg_supervisi.json"
+MASTER_MANAGEMENT_FEE_FILE = "master_management_fee.json"
 DEFAULT_FEE_MASTER = {
     "fee_spg_per_hari": 350_000,
     "fee_supervisi_per_hari": 200_000,
 }
+FEE_MASTER_MODE_OLD = "lama"
+FEE_MASTER_MODE_NEW = "baru"
+DEFAULT_FEE_MASTER_NEW = {
+    "fee_spg_per_hari": 450_000,
+    "fee_supervisi_per_hari": 250_000,
+}
+MANAGEMENT_FEE_MODE_TARGET_BASED = "target_based"
+MANAGEMENT_FEE_MODE_DEFAULT_10 = "default_10"
+DEFAULT_MANAGEMENT_FEE_MASTER = {"mode": MANAGEMENT_FEE_MODE_TARGET_BASED}
 STOK_SUPERVISI_FILE = "stok_rokok_supervisi.json"
 MASTER_AKSES_FILE = "master_akses_user.json"
 MASTER_LOKASI_FILE = "WarkopLKK_Sudah_Validasi_Geotag.xlsx"
@@ -1305,6 +1315,7 @@ GOOGLE_SHEET_BACKUP_TABS = {
     "target_brand": "Master_Target_Brand",
     "harga_konsumen": "Master_Harga_Konsumen",
     "fee_master": "Master_Fee_SPG_Supervisi",
+    "management_fee_master": "Master_Management_Fee",
     "plat_kendaraan": "Master_Plat_Kendaraan",
     "jadwal_detail": "Jadwal_SPG_Detail",
     "akses_user": "Master_Akses_User",
@@ -1373,7 +1384,8 @@ def load_supabase_backup_data(include_warkop_data: bool = True):
             "brand_rokok": load_master_brands(),
             "target_brand": load_target_rules(),
             "harga_konsumen": load_harga_konsumen(),
-            "fee_master": load_fee_master(),
+            "fee_master": load_fee_master_config(),
+            "management_fee_master": load_management_fee_master(),
             "plat_kendaraan": load_master_plat_kendaraan(),
             "jadwal_detail": load_details(),
             "akses_user": _read_json_safe(MASTER_AKSES_FILE),
@@ -1526,6 +1538,9 @@ def validate_google_sheet_load_response(snapshot):
         str(sheet) for sheet in loaded_sheets
     }
     missing_sheets.discard(GOOGLE_SHEET_BACKUP_TABS["fee_master"])
+    missing_sheets.discard(
+        GOOGLE_SHEET_BACKUP_TABS["management_fee_master"]
+    )
     if missing_sheets:
         raise RuntimeError(
             "Data Google Sheet tidak lengkap; tab berikut belum dimuat: "
@@ -1706,6 +1721,7 @@ def restore_supabase_backup(snapshot, include_warkop_data: bool = True):
         "target_brand": MASTER_TARGET_FILE,
         "harga_konsumen": MASTER_HARGA_FILE,
         "fee_master": MASTER_FEE_FILE,
+        "management_fee_master": MASTER_MANAGEMENT_FEE_FILE,
         "plat_kendaraan": MASTER_PLAT_FILE,
         "jadwal_detail": SCHEDULE_DETAIL_FILE,
         "akses_user": MASTER_AKSES_FILE,
@@ -7138,7 +7154,7 @@ def render_admin_sidebar():
                 ),
                 (
                     "⚙️ Master Data",
-                    {"Master_Akses", "Pengaturan_Geotag", "Master_Nama_Team", "Master_Team", "Master_SPG", "Master_Brand", "Master_Harga", "Master_Fee", "Master_Plat", "Master_Lokasi"},
+                    {"Master_Akses", "Pengaturan_Geotag", "Master_Nama_Team", "Master_Team", "Master_SPG", "Master_Brand", "Master_Harga", "Master_Fee", "Master_Management_Fee", "Master_Plat", "Master_Lokasi"},
                     [
                         ("🔑 PIN & Hak Akses", "Master_Akses", "admin_nav_access"),
                         ("📍 Pengaturan Geotag", "Pengaturan_Geotag", "admin_nav_geotag"),
@@ -7148,6 +7164,7 @@ def render_admin_sidebar():
                         ("🚬 Merek Rokok & Target", "Master_Brand", "admin_nav_brands"),
                         ("💰 Harga Rokok", "Master_Harga", "admin_nav_prices"),
                         ("💸 Fee SPG & Supervisi", "Master_Fee", "admin_nav_fees"),
+                        ("💼 Management Fee", "Master_Management_Fee", "admin_nav_management_fee"),
                         ("🚗 Plat Kendaraan", "Master_Plat", "admin_nav_vehicles"),
                         ("📍 Lokasi Warkop", "Master_Lokasi", "admin_nav_locations"),
                     ],
@@ -7562,39 +7579,78 @@ def render_admin_prices():
 def render_admin_fee_master():
     st.markdown("## 💸 Master Data: Fee SPG & Supervisi")
     st.caption(
-        "Atur nominal fee harian. Fee Supervisi mengikuti rumus tagihan yang "
-        "sudah digunakan: 1 unit Supervisi untuk setiap 2 SPG."
+        "Pilih tarif yang digunakan untuk perhitungan Budget dan tagihan. "
+        "Tarif baru adalah contoh awal dan dapat diubah di master ini. "
+        "Rumus Supervisi tetap 1 unit untuk setiap 2 SPG."
     )
 
     try:
-        current_fees = load_fee_master()
+        current_master = load_fee_master_config()
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
         st.error(f"Gagal membaca master fee: {exc}")
         return
 
+    fee_modes = [FEE_MASTER_MODE_OLD, FEE_MASTER_MODE_NEW]
+    fee_mode_labels = {
+        FEE_MASTER_MODE_OLD: "Fee Lama",
+        FEE_MASTER_MODE_NEW: "Fee Baru",
+    }
     with st.form("form_master_fee"):
-        fee_spg = st.number_input(
-            "Fee SPG (Rp/orang/hari)",
-            min_value=0,
-            step=10_000,
-            value=current_fees["fee_spg_per_hari"],
-            key="master_fee_spg_per_hari",
+        selected_mode = st.radio(
+            "Pilih tarif yang digunakan",
+            options=fee_modes,
+            index=fee_modes.index(current_master["mode"]),
+            format_func=lambda mode: fee_mode_labels[mode],
+            key="master_fee_mode",
         )
-        fee_supervisi = st.number_input(
-            "Fee Supervisi (Rp/unit/hari)",
-            min_value=0,
-            step=10_000,
-            value=current_fees["fee_supervisi_per_hari"],
-            key="master_fee_supervisi_per_hari",
-        )
+        old_col, new_col = st.columns(2)
+        with old_col:
+            st.markdown("**Fee Lama**")
+            old_fee_spg = st.number_input(
+                "Fee SPG Lama (Rp/orang/hari)",
+                min_value=0,
+                step=10_000,
+                value=current_master["fee_lama"]["fee_spg_per_hari"],
+                key="master_fee_lama_spg",
+            )
+            old_fee_supervisi = st.number_input(
+                "Fee Supervisi Lama (Rp/unit/hari)",
+                min_value=0,
+                step=10_000,
+                value=current_master["fee_lama"]["fee_supervisi_per_hari"],
+                key="master_fee_lama_supervisi",
+            )
+        with new_col:
+            st.markdown("**Fee Baru**")
+            new_fee_spg = st.number_input(
+                "Fee SPG Baru (Rp/orang/hari)",
+                min_value=0,
+                step=10_000,
+                value=current_master["fee_baru"]["fee_spg_per_hari"],
+                key="master_fee_baru_spg",
+            )
+            new_fee_supervisi = st.number_input(
+                "Fee Supervisi Baru (Rp/unit/hari)",
+                min_value=0,
+                step=10_000,
+                value=current_master["fee_baru"]["fee_supervisi_per_hari"],
+                key="master_fee_baru_supervisi",
+            )
         save_clicked = st.form_submit_button("💾 Simpan Master Fee", type="primary")
 
     if save_clicked:
         try:
             save_fee_master(
                 {
-                    "fee_spg_per_hari": int(fee_spg),
-                    "fee_supervisi_per_hari": int(fee_supervisi),
+                    "mode": selected_mode,
+                    "fee_lama": {
+                        "fee_spg_per_hari": int(old_fee_spg),
+                        "fee_supervisi_per_hari": int(old_fee_supervisi),
+                    },
+                    "fee_baru": {
+                        "fee_spg_per_hari": int(new_fee_spg),
+                        "fee_supervisi_per_hari": int(new_fee_supervisi),
+                    },
                 }
             )
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
@@ -7606,6 +7662,62 @@ def render_admin_fee_master():
 
     st.markdown("---")
     if st.button("⬅️ Kembali ke Dashboard", key="btn_back_master_fee"):
+        st.session_state["admin_view"] = "Dashboard"
+        st.rerun()
+    st.stop()
+
+
+def render_admin_management_fee_master():
+    st.markdown("## 💼 Master Data: Management Fee")
+    st.caption(
+        "Pilih satu skema. Skema yang tersimpan digunakan pada perhitungan "
+        "tagihan dan tetap berlaku setelah refresh atau aplikasi reboot."
+    )
+
+    try:
+        current_master = load_management_fee_master()
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        st.error(f"Gagal membaca Master Management Fee: {exc}")
+        return
+
+    fee_modes = [
+        MANAGEMENT_FEE_MODE_TARGET_BASED,
+        MANAGEMENT_FEE_MODE_DEFAULT_10,
+    ]
+    mode_labels = {
+        MANAGEMENT_FEE_MODE_TARGET_BASED:
+            "Capai target 15% • Tidak capai target 10%",
+        MANAGEMENT_FEE_MODE_DEFAULT_10:
+            "Default Management Fee 10% (semua kondisi)",
+    }
+    with st.form("form_master_management_fee"):
+        selected_mode = st.radio(
+            "Pilih skema Management Fee",
+            options=fee_modes,
+            index=fee_modes.index(current_master["mode"]),
+            format_func=lambda mode: mode_labels[mode],
+            key="master_management_fee_mode",
+        )
+        save_clicked = st.form_submit_button(
+            "💾 Simpan Master Management Fee",
+            type="primary",
+        )
+
+    if save_clicked:
+        try:
+            save_management_fee_master({"mode": selected_mode})
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            st.error(f"Gagal menyimpan Master Management Fee: {exc}")
+        else:
+            trigger_auto_supabase_backup("Master Management Fee")
+            st.success("Master Management Fee berhasil disimpan.")
+            st.rerun()
+
+    st.markdown("---")
+    if st.button(
+        "⬅️ Kembali ke Dashboard",
+        key="btn_back_master_management_fee",
+    ):
         st.session_state["admin_view"] = "Dashboard"
         st.rerun()
     st.stop()
@@ -7684,31 +7796,140 @@ def _validate_master_fee(value, key: str) -> int:
 
 
 def load_fee_master(path=None) -> dict[str, int]:
+    master = load_fee_master_config(path)
+    return dict(master[f"fee_{master['mode']}"])
+
+
+def load_fee_master_config(path=None) -> dict:
     file_path = MASTER_FEE_FILE if path is None else path
     try:
         with open(file_path, encoding="utf-8") as fee_file:
             data = json.load(fee_file)
     except FileNotFoundError:
-        return dict(DEFAULT_FEE_MASTER)
+        return {
+            "mode": FEE_MASTER_MODE_OLD,
+            "fee_lama": dict(DEFAULT_FEE_MASTER),
+            "fee_baru": dict(DEFAULT_FEE_MASTER_NEW),
+        }
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"File master fee tidak dapat dibaca: {file_path}") from exc
 
     if not isinstance(data, dict):
         raise ValueError("Format master fee harus berupa object JSON.")
-    return {
-        key: _validate_master_fee(data.get(key, default), key)
-        for key, default in DEFAULT_FEE_MASTER.items()
+
+    if "fee_lama" not in data and "fee_baru" not in data:
+        old_rates = {
+            key: _validate_master_fee(data.get(key, default), key)
+            for key, default in DEFAULT_FEE_MASTER.items()
+        }
+        return {
+            "mode": FEE_MASTER_MODE_OLD,
+            "fee_lama": old_rates,
+            "fee_baru": dict(DEFAULT_FEE_MASTER_NEW),
+        }
+
+    mode = data.get("mode", FEE_MASTER_MODE_OLD)
+    if not isinstance(mode, str) or mode not in {
+        FEE_MASTER_MODE_OLD,
+        FEE_MASTER_MODE_NEW,
+    }:
+        raise ValueError("Pilihan tarif Master Fee tidak dikenal.")
+
+    defaults = {
+        "fee_lama": DEFAULT_FEE_MASTER,
+        "fee_baru": DEFAULT_FEE_MASTER_NEW,
     }
+    cleaned = {"mode": mode}
+    for fee_key, default_rates in defaults.items():
+        rates = data.get(fee_key, default_rates)
+        if not isinstance(rates, dict):
+            raise ValueError(f"Data `{fee_key}` harus berupa object.")
+        cleaned[fee_key] = {
+            key: _validate_master_fee(rates.get(key, default), key)
+            for key, default in default_rates.items()
+        }
+    return cleaned
 
 
 def save_fee_master(fees: dict, path=None) -> dict[str, int]:
     if not isinstance(fees, dict):
         raise ValueError("Data master fee harus berupa object.")
-    cleaned = {
-        key: _validate_master_fee(fees.get(key, default), key)
-        for key, default in DEFAULT_FEE_MASTER.items()
-    }
-    write_json_atomic(MASTER_FEE_FILE if path is None else path, cleaned)
+    file_path = MASTER_FEE_FILE if path is None else path
+    if "fee_lama" in fees or "fee_baru" in fees or "mode" in fees:
+        current_master = load_fee_master_config(file_path)
+        mode = fees.get("mode", current_master["mode"])
+        if not isinstance(mode, str) or mode not in {
+            FEE_MASTER_MODE_OLD,
+            FEE_MASTER_MODE_NEW,
+        }:
+            raise ValueError("Pilihan tarif Master Fee tidak dikenal.")
+        cleaned = {"mode": mode}
+        defaults = {
+            "fee_lama": DEFAULT_FEE_MASTER,
+            "fee_baru": DEFAULT_FEE_MASTER_NEW,
+        }
+        for fee_key, default_rates in defaults.items():
+            rates = fees.get(fee_key, current_master[fee_key])
+            if not isinstance(rates, dict):
+                raise ValueError(f"Data `{fee_key}` harus berupa object.")
+            cleaned[fee_key] = {
+                key: _validate_master_fee(rates.get(key, default), key)
+                for key, default in default_rates.items()
+            }
+    else:
+        old_rates = {
+            key: _validate_master_fee(fees.get(key, default), key)
+            for key, default in DEFAULT_FEE_MASTER.items()
+        }
+        current_master = load_fee_master_config(file_path)
+        cleaned = {
+            "mode": FEE_MASTER_MODE_OLD,
+            "fee_lama": old_rates,
+            "fee_baru": current_master["fee_baru"],
+        }
+    write_json_atomic(file_path, cleaned)
+    return dict(cleaned[f"fee_{cleaned['mode']}"])
+
+
+def load_management_fee_master(path=None) -> dict[str, str]:
+    file_path = (
+        MASTER_MANAGEMENT_FEE_FILE if path is None else path
+    )
+    try:
+        with open(file_path, encoding="utf-8") as fee_file:
+            data = json.load(fee_file)
+    except FileNotFoundError:
+        return dict(DEFAULT_MANAGEMENT_FEE_MASTER)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"File Master Management Fee tidak dapat dibaca: {file_path}"
+        ) from exc
+
+    if not isinstance(data, dict):
+        raise ValueError("Format Master Management Fee harus berupa object JSON.")
+    mode = data.get("mode", DEFAULT_MANAGEMENT_FEE_MASTER["mode"])
+    if not isinstance(mode, str) or mode not in {
+        MANAGEMENT_FEE_MODE_TARGET_BASED,
+        MANAGEMENT_FEE_MODE_DEFAULT_10,
+    }:
+        raise ValueError("Skema Master Management Fee tidak dikenal.")
+    return {"mode": mode}
+
+
+def save_management_fee_master(master: dict, path=None) -> dict[str, str]:
+    if not isinstance(master, dict):
+        raise ValueError("Data Master Management Fee harus berupa object.")
+    mode = master.get("mode", DEFAULT_MANAGEMENT_FEE_MASTER["mode"])
+    if not isinstance(mode, str) or mode not in {
+        MANAGEMENT_FEE_MODE_TARGET_BASED,
+        MANAGEMENT_FEE_MODE_DEFAULT_10,
+    }:
+        raise ValueError("Skema Master Management Fee tidak dikenal.")
+    cleaned = {"mode": mode}
+    write_json_atomic(
+        MASTER_MANAGEMENT_FEE_FILE if path is None else path,
+        cleaned,
+    )
     return cleaned
 
 
@@ -8111,6 +8332,7 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
             "target_brand": "Target brand",
             "harga_konsumen": "Harga konsumen",
             "fee_master": "Master Fee SPG & Supervisi",
+            "management_fee_master": "Master Management Fee",
             "plat_kendaraan": "Plat kendaraan",
             "jadwal_detail": "Detail jadwal",
             "akses_user": "Akses user",
@@ -11467,16 +11689,23 @@ def _render_admin_budget_evaluation():
     st.markdown("## 📊 Evaluasi Budget")
     st.caption(
         "Total biaya mencakup Fee SPG, Fee Supervisi (1 unit per 2 SPG), dan "
-        "Management Fee (15% jika target tercapai, 10% jika belum). Omzet "
+        "Management Fee sesuai skema Master Management Fee aktif. Omzet "
         "dihitung dari jumlah bungkus × harga konsumen pada Master Harga."
     )
 
     try:
         fees = load_fee_master()
+        management_fee_mode = load_management_fee_master()["mode"]
+        management_fee_description = (
+            "Management Fee memakai Default 10% untuk semua kondisi."
+            if management_fee_mode == MANAGEMENT_FEE_MODE_DEFAULT_10
+            else "Management Fee 15% jika target tercapai dan 10% jika belum."
+        )
         st.caption(
             "Tarif Master Fee yang digunakan: "
             f"SPG {_format_budget_rupiah(fees['fee_spg_per_hari'])}/orang/hari • "
-            f"Supervisi {_format_budget_rupiah(fees['fee_supervisi_per_hari'])}/unit/hari."
+            f"Supervisi {_format_budget_rupiah(fees['fee_supervisi_per_hari'])}/unit/hari. "
+            f"{management_fee_description}"
         )
         sales = load_admin_dashboard_sales()
         if not sales.empty:
@@ -11529,7 +11758,7 @@ def _render_admin_budget_evaluation():
     total_cost = int(filtered["Total_Biaya"].sum()) if not filtered.empty else 0
     total_revenue = int(filtered["Omset_Rp"].sum()) if not filtered.empty else 0
     total_spg_days = int(filtered["SPG_Hari"].sum()) if not filtered.empty else 0
-    tabs = st.tabs(["Total Biaya Direct Selling", "Cost Ratio"])
+    tabs = st.tabs(["Total Biaya SPG", "Cost Ratio"])
 
     with tabs[0]:
         metric_cost, metric_spg_days = st.columns(2)
@@ -11581,6 +11810,7 @@ ADMIN_PAGES = {
     "Master_Brand": lambda: render_admin_brands_targets(),
     "Master_Harga": lambda: render_admin_prices(),
     "Master_Fee": lambda: render_admin_fee_master(),
+    "Master_Management_Fee": lambda: render_admin_management_fee_master(),
     "Master_Lokasi": lambda: render_admin_locations(),
     "Master_Jadwal_Excel": lambda: render_admin_schedule(),
     "Analitik": lambda: render_admin_analytics(),

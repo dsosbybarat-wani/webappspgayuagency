@@ -57,6 +57,7 @@ flowchart TB
 | Jadwal hari ini | Admin → Hari Ini | Menambah jadwal mendadak untuk sektor yang belum terisi serta mengedit team, personel, supervisi, dan brand |
 | Evaluasi Budget | Admin → Evaluasi Budget | Rekap fee SPG, Supervisi, Management, dan Cost Ratio dengan filter tahun/bulan/team; omzet memakai jumlah bungkus × harga konsumen master |
 | Master Fee SPG & Supervisi | Admin → Master Data | Mengatur fee harian SPG dan Supervisi yang juga dipakai perhitungan tagihan |
+| Master Management Fee | Admin → Master Data | Memilih skema 15%/10% berdasarkan target atau default 10%; pilihan tersimpan di JSON dan dicadangkan |
 | Leaderboard SPG | Admin → Leaderboard SPG | Filter rentang tanggal dan dropdown Nama SPG dengan Pilih Semua; kartu capaian diikuti daftar lengkap penilaian, dengan pencapaian berdasarkan target SPG untuk brand yang terjual serta total omset dan konsumen sesuai rentang tanggal |
 | Success Rate LKK | Admin → Evaluasi → Success Rate LKK | Membandingkan transaksi pembelian dan total bungkus seluruh brand dengan kontak konsumen Supervisi per team dan titik LKK; tampilkan Top 10 serta tabel lengkap tersembunyi dengan filter kota/kabupaten dan kecamatan/sektor |
 | Penyimpanan operasional | `*.csv`, `*.xlsx`, `*.json` | Menyimpan rekap laporan, kontak supervisi, jadwal, master data, dan detail penugasan |
@@ -121,8 +122,8 @@ kontak; data disimpan ke `rekap_kontak_supervisi.csv`.
 ### Sinkronisasi Google Sheets
 
 1. Tombol backup mengirim snapshot lengkap melalui HTTP POST ke Google Apps Script:
-   empat dataset utama dan 17 data master (21 tab), termasuk Master Fee SPG &
-   Supervisi.
+   empat dataset utama dan 18 data master (22 tab), termasuk Master Fee SPG &
+   Supervisi serta Master Management Fee.
 2. Tombol load menerima snapshot dari Sheet, menampilkan pratinjau, lalu menulisnya
    kembali ke CSV/Excel dan file master lokal. Bagian yang tidak ada pada snapshot
    lama dipertahankan.
@@ -140,15 +141,24 @@ kontak; data disimpan ke `rekap_kontak_supervisi.csv`.
 ### Evaluasi Budget dan Master Fee
 
 Menu **Admin → Master Data → Fee SPG & Supervisi** menyimpan nominal harian pada
-`master_fee_spg_supervisi.json` (default Fee SPG Rp350.000/orang/hari dan Fee
-Supervisi Rp200.000/unit/hari). Tagihan menghitung satu unit Supervisi untuk setiap
-dua SPG, sesuai rumus tagihan. Menu **Admin → Evaluasi → Evaluasi Budget**
+`master_fee_spg_supervisi.json`. Master menyediakan pilihan tarif Lama (SPG
+Rp350.000/orang/hari dan Supervisi Rp200.000/unit/hari) atau tarif Baru
+(contoh awal: SPG Rp450.000/orang/hari dan Supervisi Rp250.000/unit/hari);
+keduanya dapat disunting dan tarif Lama aktif secara default. Tarif yang dipilih
+digunakan dalam perhitungan Budget/tagihan. Tagihan menghitung satu unit Supervisi
+untuk setiap dua SPG, sesuai rumus tagihan. Menu **Admin → Evaluasi → Evaluasi Budget**
 menghitung biaya harian dari jumlah SPG unik yang memiliki transaksi pada
-setiap team/hari, ditambah Fee Supervisi dan Management Fee sesuai capaian
-target (15% jika tercapai, 10% jika belum). Cost Ratio adalah total ketiga
-biaya tersebut dibagi omzet Rupiah (jumlah bungkus × harga konsumen di Master
-Harga); bila omzet nol, rasio ditampilkan sebagai “—”. Filter Tahun, Bulan,
-dan Nama Team berlaku untuk kedua tab.
+setiap team/hari, ditambah Fee Supervisi dan Management Fee sesuai skema master
+yang dipilih. Cost Ratio adalah total biaya tersebut dibagi omzet Rupiah
+(jumlah bungkus × harga konsumen di Master Harga); bila omzet nol, rasio
+ditampilkan sebagai “—”. Filter Tahun, Bulan, dan Nama Team berlaku untuk kedua
+tab.
+
+Menu **Admin → Master Data → Management Fee** menyediakan dua pilihan yang
+saling eksklusif: 15% jika target tercapai dan 10% jika tidak tercapai, atau
+Default Management Fee 10% untuk semua kondisi. Pilihan disimpan di
+`master_management_fee.json`, dimasukkan ke backup/restore Google Sheets dan
+Supabase, dan digunakan kembali setelah refresh atau reboot.
 
 ### Password Admin
 
