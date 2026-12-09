@@ -858,6 +858,7 @@ def save_master_lokasi_excel(df_excel):
             MASTER_LOKASI_FILE,
             sheet_name="Data LKK Rapih",
         )
+        trigger_auto_supabase_backup("Master Warkop")
         return True
     except Exception as exc:
         st.error(f"Gagal menyimpan file Excel: {exc}")
@@ -9181,7 +9182,13 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
 def run_app():
     # Terapkan tema dan jalankan pemulihan data saat aplikasi mulai.
     render_global_styles()
-    auto_restore_from_supabase_on_startup()
+    restore_status = auto_restore_from_supabase_on_startup()
+    if restore_status.get("status") == "error":
+        st.warning(
+            "Pemulihan data otomatis dari Supabase gagal. Data yang hanya tersimpan "
+            "di penyimpanan sementara Streamlit dapat hilang setelah restart. "
+            "Periksa konfigurasi/koneksi Supabase dan jalankan restore dari menu Backup & Restore."
+        )
 
 
     # ====================================================
