@@ -1699,6 +1699,32 @@ def trigger_auto_supabase_backup(reason):
 _schedule_entry.set_schedule_backup_callback(trigger_auto_supabase_backup)
 
 
+def _merge_startup_spg_names(snapshot: dict) -> dict:
+    master_data = snapshot.get("master_data")
+    repo_names = _read_json_safe(MASTER_SPG_FILE)
+    if not isinstance(master_data, dict) or not isinstance(repo_names, list):
+        return snapshot
+
+    backup_names = master_data.get("nama_spg")
+    if not isinstance(backup_names, list):
+        return snapshot
+
+    merged_names = []
+    seen_names = set()
+    for source in (backup_names, repo_names):
+        for value in source:
+            name = str(value or "").strip()
+            normalized = name.casefold()
+            if name and normalized not in seen_names:
+                seen_names.add(normalized)
+                merged_names.append(name)
+
+    return {
+        **snapshot,
+        "master_data": {**master_data, "nama_spg": merged_names},
+    }
+
+
 def restore_supabase_backup(snapshot, include_warkop_data: bool = True):
     if not isinstance(snapshot, dict):
         raise RuntimeError("Format backup Supabase tidak valid.")
@@ -1837,6 +1863,7 @@ def auto_restore_from_supabase_on_startup() -> dict:
         if not isinstance(snapshot, dict) or snapshot.get("backup_version") != 1:
             return {"status": "skipped", "message": "Format backup Supabase tidak valid."}
 
+        snapshot = _merge_startup_spg_names(snapshot)
         restore_supabase_backup(snapshot, include_warkop_data=False)
         st.cache_data.clear()
 

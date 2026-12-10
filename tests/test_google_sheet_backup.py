@@ -8,6 +8,38 @@ import reportspg
 
 
 class GoogleSheetBackupTests(unittest.TestCase):
+    @patch("reportspg.st.cache_data.clear")
+    @patch("reportspg._read_json_safe", return_value=["Repo SPG", "Ayu", "Repo SPG"])
+    @patch("reportspg.get_latest_supabase_backup")
+    @patch("reportspg.restore_supabase_backup")
+    def test_startup_restore_merges_repo_spgs_with_supabase_names(
+        self, mock_restore, mock_latest_backup, _mock_repo_names, _mock_cache_clear
+    ):
+        snapshot = {
+            "backup_version": 1,
+            "master_data": {"nama_spg": ["Ayu", "Supabase SPG"]},
+        }
+        mock_latest_backup.return_value = {"data": snapshot}
+
+        with tempfile.TemporaryDirectory() as directory:
+            flag_path = os.path.join(directory, "restored.flag")
+            with patch("reportspg.RESTORE_BOOT_FLAG_FILE", flag_path):
+                reportspg.auto_restore_from_supabase_on_startup.clear()
+                result = reportspg.auto_restore_from_supabase_on_startup()
+                reportspg.auto_restore_from_supabase_on_startup.clear()
+
+        self.assertEqual(result["status"], "restored")
+        restored_snapshot = mock_restore.call_args.args[0]
+        self.assertEqual(
+            restored_snapshot["master_data"]["nama_spg"],
+            ["Ayu", "Supabase SPG", "Repo SPG"],
+        )
+        self.assertEqual(snapshot["master_data"]["nama_spg"], ["Ayu", "Supabase SPG"])
+        mock_restore.assert_called_once_with(
+            restored_snapshot,
+            include_warkop_data=False,
+        )
+
     @patch("reportspg.get_google_sheet_backup_token", return_value="secret-token")
     @patch("reportspg.requests.post")
     def test_post_google_sheet_adds_configured_token(self, mock_post, _mock_token):
