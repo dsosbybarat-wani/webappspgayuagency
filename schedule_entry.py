@@ -113,7 +113,7 @@ VISIT_STATUS_OPTIONS = [VISIT_STATUS_WAJIB, VISIT_STATUS_TIDAK_WAJIB]
 
 KECAMATAN_BY_KOTA = {
     "Surabaya": [
-        "Asem Rowo", "Benowo", "Bubutan", "Dukuh Pakis", "Genteng",
+        "Asemrowo", "Benowo", "Bubutan", "Dukuh Pakis", "Genteng",
         "Karang Pilang", "Krembangan", "Lakarsantri", "Pabean Cantian",
         "Pakal", "Sambikerep", "Sawahan", "Sukomanunggal", "Tandes",
         "Tegalsari", "Wiyung",
