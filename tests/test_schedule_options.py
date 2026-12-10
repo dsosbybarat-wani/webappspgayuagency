@@ -15,6 +15,20 @@ class ScheduleOptionTests(unittest.TestCase):
 
             self.assertEqual(schedule_entry._today_wib(), date(2026, 12, 11))
 
+    def test_schedule_week_50_is_december_7_through_11(self):
+        week_50_label, week_50_sort = schedule_entry.week_info(date(2026, 12, 7))
+
+        self.assertEqual(
+            week_50_label,
+            "Minggu ke-50 · 07-12-2026 s.d. 11-12-2026",
+        )
+        self.assertEqual(week_50_sort, (2026, 50))
+        self.assertEqual(
+            schedule_entry.week_info(date(2026, 12, 11)),
+            (week_50_label, week_50_sort),
+        )
+        self.assertEqual(schedule_entry.week_info(date(2026, 12, 12))[1], (2026, 51))
+
     def test_schedule_saves_trigger_backup_after_persistence(self):
         backup_callback = Mock()
         previous_callback = schedule_entry._schedule_backup_callback

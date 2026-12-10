@@ -1684,8 +1684,17 @@ def build_schedule_preview(frame, details, city_col, district_col, date_cols, up
 
 
 def week_info(value):
-    iso = pd.Timestamp(value).isocalendar()
-    return f"Minggu ke-{iso.week} · {iso.year}", (iso.year, iso.week)
+    work_date = pd.Timestamp(value).date()
+    weekday = work_date.weekday()
+    days_until_friday = 4 - weekday if weekday < 5 else 11 - weekday
+    week_end = work_date + timedelta(days=days_until_friday)
+    week_start = week_end - timedelta(days=4)
+    iso = week_end.isocalendar()
+    label = (
+        f"Minggu ke-{iso.week} · {week_start:%d-%m-%Y} "
+        f"s.d. {week_end:%d-%m-%Y}"
+    )
+    return label, (iso.year, iso.week)
 
 
 def find_meta_columns(frame):
