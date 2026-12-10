@@ -486,6 +486,10 @@ def save_jadwal_spg(df):
         return False
 
 
+def _today_wib():
+    return (datetime.now(timezone.utc) + timedelta(hours=7)).date()
+
+
 def get_schedule_info_for_team(team_name, target_date=None):
     df_jadwal = load_jadwal_spg()
     if df_jadwal.empty:
@@ -495,7 +499,7 @@ def get_schedule_info_for_team(team_name, target_date=None):
     if not city_column or not district_column:
         return False, "Tidak Ada Jadwal Team Tersebut Untuk Hari Ini", "Surabaya", [], pd.DataFrame()
 
-    reference_date = target_date or (datetime.utcnow() + timedelta(hours=7)).date()
+    reference_date = target_date or _today_wib()
     date_column = _named_column(df_jadwal, "tanggal")
     team_column = _named_column(df_jadwal, "nama team", "nama tim", "team", "tim")
 
@@ -594,7 +598,7 @@ def get_scheduled_slots_for_date(target_date: date | None = None) -> list[dict]:
     if not city_column or not district_column:
         return []
 
-    reference_date = target_date or (datetime.utcnow() + timedelta(hours=7)).date()
+    reference_date = target_date or _today_wib()
     flat_date_column = _named_column(df_jadwal, "tanggal")
     flat_team_column = _named_column(df_jadwal, "nama team", "nama tim", "team", "tim")
     if flat_date_column and flat_team_column:
@@ -2066,7 +2070,7 @@ def render_schedule_entry():
         st.caption("Data team, personel SPG/Supervisi, merek rokok, dan kendaraan tersimpan otomatis.")
         col_date, col_city, col_team = st.columns(3)
         with col_date:
-            work_date = st.date_input("Tanggal kerja", value=date.today(), key="new_workday_date")
+            work_date = st.date_input("Tanggal kerja", value=_today_wib(), key="new_workday_date")
         with col_city:
             city = st.selectbox("Kota / Kabupaten", CITIES, key="new_workday_city")
         with col_team:
@@ -2354,7 +2358,7 @@ def render_schedule_entry():
 
         template_anchor = st.date_input(
             "Tanggal acuan minggu template",
-            value=date.today(),
+            value=_today_wib(),
             key="schedule_template_week",
         )
         st.download_button(

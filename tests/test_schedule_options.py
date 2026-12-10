@@ -1,4 +1,5 @@
 import unittest
+from datetime import date, datetime, timezone
 from unittest.mock import Mock, call, patch
 
 import schedule_entry
@@ -6,6 +7,14 @@ from schedule_entry import brands_for_team, supervisi_choices
 
 
 class ScheduleOptionTests(unittest.TestCase):
+    def test_schedule_date_default_uses_wib_day_near_utc_midnight(self):
+        with patch("schedule_entry.datetime") as mocked_datetime:
+            mocked_datetime.now.return_value = datetime(
+                2026, 12, 10, 23, 30, tzinfo=timezone.utc
+            )
+
+            self.assertEqual(schedule_entry._today_wib(), date(2026, 12, 11))
+
     def test_schedule_saves_trigger_backup_after_persistence(self):
         backup_callback = Mock()
         previous_callback = schedule_entry._schedule_backup_callback
