@@ -168,14 +168,84 @@ def _compliance_jam_kerja(df_sales: pd.DataFrame) -> pd.DataFrame:
                     "Jam_Selesai", "Durasi_Jam", "Jumlah_Entry", "Flag"]]
 
 
-def _compliance_durasi_kunjungan(df_sales: pd.DataFrame) -> pd.DataFrame:
+def _build_lkk_save_time_lookup(
+    lock_data,
+    history_key: str,
+) -> dict[tuple[str, str, str, str, str], pd.Timestamp]:
+    if isinstance(lock_data, list):
+        entries = list(lock_data)
+    elif isinstance(lock_data, dict):
+        entries = list(lock_data.get(history_key, []))
+        entries.extend(
+            {**payload, "team": payload.get("team") or key}
+            for key, payload in lock_data.items()
+            if key != history_key and isinstance(payload, dict)
+        )
+    else:
+        return {}
+
+    lookup = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        raw_time = str(entry.get("locked_at") or "").replace("(WIB)", "").strip()
+        save_time = pd.to_datetime(raw_time, errors="coerce")
+        if pd.isna(save_time):
+            continue
+        raw_date = entry.get("tanggal") or save_time.strftime("%Y-%m-%d")
+        parsed_date = pd.to_datetime(raw_date, errors="coerce")
+        date_key = (
+            parsed_date.strftime("%Y-%m-%d")
+            if pd.notna(parsed_date)
+            else save_time.strftime("%Y-%m-%d")
+        )
+        key = (
+            date_key,
+            _normalize_name(entry.get("team")),
+            _normalize_name(entry.get("kota")),
+            _normalize_name(entry.get("kecamatan")),
+            _normalize_name(entry.get("warkop")),
+        )
+        if not all(key[1:]):
+            continue
+        if key not in lookup or save_time > lookup[key]:
+            lookup[key] = save_time
+    return lookup
+
+
+def _compliance_durasi_kunjungan(
+    df_sales: pd.DataFrame,
+    lock_data=None,
+    lock_history_key: str = "_riwayat_lock_titik_supervisi",
+) -> pd.DataFrame:
     if df_sales is None or df_sales.empty:
         return pd.DataFrame()
-    work = df_sales.dropna(subset=["Waktu_Dt"])
+    required_columns = {
+        "Tanggal_Date",
+        "Nama_SPG",
+        "Warkop_LKK",
+        "Waktu_Dt",
+    }
+    if not required_columns.issubset(df_sales.columns):
+        return pd.DataFrame()
+    work = df_sales.dropna(subset=["Waktu_Dt"]).copy()
     if work.empty:
         return pd.DataFrame()
+    for column in ("Promotor", "Kota_Kab", "Kecamatan"):
+        if column not in work.columns:
+            work[column] = ""
+        work[column] = work[column].fillna("").astype(str).str.strip()
+
+    group_columns = [
+        "Tanggal_Date",
+        "Promotor",
+        "Kota_Kab",
+        "Kecamatan",
+        "Nama_SPG",
+        "Warkop_LKK",
+    ]
     grouped = (
-        work.groupby(["Tanggal_Date", "Nama_SPG", "Warkop_LKK"], dropna=False)
+        work.groupby(group_columns, dropna=False)
         .agg(
             Waktu_Pertama=("Waktu_Dt", "min"),
             Waktu_Terakhir=("Waktu_Dt", "max"),
@@ -186,6 +256,34 @@ def _compliance_durasi_kunjungan(df_sales: pd.DataFrame) -> pd.DataFrame:
     grouped["Durasi_Menit"] = (
         (grouped["Waktu_Terakhir"] - grouped["Waktu_Pertama"]).dt.total_seconds() / 60
     ).round(1)
+    save_time_lookup = _build_lkk_save_time_lookup(lock_data, lock_history_key)
+    save_times = []
+    for _, row in grouped.iterrows():
+        date_value = pd.to_datetime(row["Tanggal_Date"], errors="coerce")
+        date_key = (
+            date_value.strftime("%Y-%m-%d") if pd.notna(date_value) else ""
+        )
+        lookup_key = (
+            date_key,
+            _normalize_name(row["Promotor"]),
+            _normalize_name(row["Kota_Kab"]),
+            _normalize_name(row["Kecamatan"]),
+            _normalize_name(row["Warkop_LKK"]),
+        )
+        save_times.append(save_time_lookup.get(lookup_key, pd.NaT))
+    grouped["Waktu_Save_Titik"] = pd.to_datetime(save_times)
+    grouped["Selisih_Save_ke_Input_Pertama_Menit"] = (
+        (grouped["Waktu_Pertama"] - grouped["Waktu_Save_Titik"])
+        .dt.total_seconds()
+        .div(60)
+        .round(1)
+    )
+    grouped["Selisih_Save_ke_Input_Terakhir_Menit"] = (
+        (grouped["Waktu_Terakhir"] - grouped["Waktu_Save_Titik"])
+        .dt.total_seconds()
+        .div(60)
+        .round(1)
+    )
 
     def _flag(row):
         flags = []
@@ -193,14 +291,50 @@ def _compliance_durasi_kunjungan(df_sales: pd.DataFrame) -> pd.DataFrame:
             flags.append("Entry bertumpuk < 2 menit")
         if row["Jumlah_Entry"] > 1 and row["Durasi_Menit"] > 240:
             flags.append("Durasi > 4 jam di 1 warkop")
+        if row["Jumlah_Entry"] > 4 and row["Durasi_Menit"] < 5:
+            flags.append("Lebih dari 4 transaksi dalam < 5 menit")
+        if (
+            pd.notna(row["Waktu_Save_Titik"])
+            and row["Selisih_Save_ke_Input_Pertama_Menit"] < 0
+        ):
+            flags.append("Transaksi SPG mendahului Save Titik")
         return "; ".join(flags)
 
     grouped["Flag"] = grouped.apply(_flag, axis=1)
-    grouped["Waktu_Pertama"] = grouped["Waktu_Pertama"].dt.strftime("%H:%M")
-    grouped["Waktu_Terakhir"] = grouped["Waktu_Terakhir"].dt.strftime("%H:%M")
+    grouped["Status_Kewajaran"] = grouped.apply(
+        lambda row: (
+            "Perlu dicek"
+            if row["Flag"]
+            else "Waktu Save Titik tidak ditemukan"
+            if pd.isna(row["Waktu_Save_Titik"])
+            else "Urutan waktu masuk akal"
+        ),
+        axis=1,
+    )
+    grouped["Jam_Save_Titik"] = grouped["Waktu_Save_Titik"].dt.strftime("%H:%M:%S")
+    grouped["Jam_Save_Titik"] = grouped["Jam_Save_Titik"].fillna("-")
+    grouped["Waktu_Pertama"] = grouped["Waktu_Pertama"].dt.strftime("%H:%M:%S")
+    grouped["Waktu_Terakhir"] = grouped["Waktu_Terakhir"].dt.strftime("%H:%M:%S")
     grouped = grouped.rename(columns={"Tanggal_Date": "Tanggal"})
-    return grouped[["Tanggal", "Nama_SPG", "Warkop_LKK", "Waktu_Pertama",
-                    "Waktu_Terakhir", "Jumlah_Entry", "Durasi_Menit", "Flag"]]
+    return grouped[
+        [
+            "Tanggal",
+            "Promotor",
+            "Kota_Kab",
+            "Kecamatan",
+            "Nama_SPG",
+            "Warkop_LKK",
+            "Jam_Save_Titik",
+            "Waktu_Pertama",
+            "Waktu_Terakhir",
+            "Jumlah_Entry",
+            "Durasi_Menit",
+            "Selisih_Save_ke_Input_Pertama_Menit",
+            "Selisih_Save_ke_Input_Terakhir_Menit",
+            "Status_Kewajaran",
+            "Flag",
+        ]
+    ]
 
 
 def _compliance_batas_lkk(df_supervisi: pd.DataFrame) -> pd.DataFrame:
@@ -784,7 +918,18 @@ def render_compliance_report(
 
     # 3. Durasi Kunjungan
     st.markdown("#### 3️⃣ Durasi Kunjungan per Warkop")
-    df_durasi = _compliance_durasi_kunjungan(df_sales)
+    from reportspg import LOCKED_LKK_HISTORY_KEY, load_locked_lkk_points
+
+    st.caption(
+        "Bandingkan waktu Save Titik Supervisi dengan transaksi SPG pertama/terakhir. "
+        "Lebih dari 4 transaksi dalam kurang dari 5 menit, atau transaksi yang "
+        "tercatat sebelum Save Titik, ditandai untuk dicek."
+    )
+    df_durasi = _compliance_durasi_kunjungan(
+        df_sales,
+        load_locked_lkk_points(),
+        LOCKED_LKK_HISTORY_KEY,
+    )
     if df_durasi.empty:
         st.info("Tidak ada data durasi kunjungan.")
     else:
