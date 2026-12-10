@@ -45,9 +45,16 @@ def _render_toggle_table(data, state_key: str, title: str, **kwargs) -> None:
             st.session_state[state_key] = not is_visible
             st.rerun()
     if st.session_state.get(state_key, False):
-        from reportspg import paginate_dataframe
+        from reportspg import (
+            format_dataframe_dates_for_display,
+            paginate_dataframe,
+        )
 
-        st.dataframe(paginate_dataframe(data, state_key), **kwargs)
+        display_data = paginate_dataframe(data, state_key)
+        st.dataframe(
+            format_dataframe_dates_for_display(display_data),
+            **kwargs,
+        )
 
 
 def _prepare_period(df_sales: pd.DataFrame, start_date, end_date) -> pd.DataFrame:
@@ -456,7 +463,7 @@ def render_lkk_success_rate(
 # ---------------------------------------------------------------------------
 # JAM EFEKTIF — builder & render
 # ---------------------------------------------------------------------------
-JAM_EFEKTIF_START = 16
+JAM_EFEKTIF_START = 6
 JAM_EFEKTIF_END = 24
 
 
@@ -568,7 +575,7 @@ def _render_jam_efektif_block(
 
     summary = _compute_jam_efektif_summary(df_scope)
     if summary["Total_Bungkus"].sum() == 0:
-        st.info("Belum ada transaksi pada rentang 16:00–24:00 untuk data ini.")
+        st.info("Belum ada transaksi pada rentang 06:00–24:00 untuk data ini.")
         return
 
     peak = summary.loc[summary["Total_Bungkus"].idxmax()]
@@ -584,7 +591,7 @@ def _render_jam_efektif_block(
         f"{best_avg['Rata2_Bungkus_per_Transaksi']:.2f} bungkus",
     )
     c3.metric(
-        "Total Bungkus 16:00–24:00",
+        "Total Bungkus 06:00–24:00",
         f"{int(summary['Total_Bungkus'].sum()):,}".replace(",", "."),
     )
 
@@ -632,9 +639,9 @@ def _render_jam_efektif_block(
 
 
 def render_jam_efektif_spg(df_sales: pd.DataFrame) -> None:
-    st.markdown("### ⏰ Evaluasi Jam Efektif SPG (16:00–24:00)")
+    st.markdown("### ⏰ Evaluasi Jam Efektif SPG (06:00–24:00)")
     st.caption(
-        "Analisis produktivitas per interval 1 jam pada rentang 16:00–24:00 WIB, "
+        "Analisis produktivitas per interval 1 jam pada rentang 06:00–24:00 WIB, "
         "berdasarkan kolom `Waktu` pada rekap penjualan."
     )
 
@@ -645,7 +652,7 @@ def render_jam_efektif_spg(df_sales: pd.DataFrame) -> None:
     overall = _compute_jam_efektif_summary(df_sales)
     if overall["Total_Bungkus"].sum() == 0:
         st.warning(
-            "Tidak ditemukan transaksi pada 16:00–24:00. "
+            "Tidak ditemukan transaksi pada 06:00–24:00. "
             "Pastikan kolom `Waktu` berformat `YYYY-MM-DD HH:MM:SS (WIB)`."
         )
         return
@@ -836,7 +843,7 @@ def _integrity_gps_kosong(df_sales: pd.DataFrame) -> pd.DataFrame:
 
 
 def _integrity_entry_luar_jam(df_sales: pd.DataFrame,
-                              jam_mulai: int = 5,
+                              jam_mulai: int = 6,
                               jam_selesai: int = 24) -> pd.DataFrame:
     if df_sales is None or df_sales.empty:
         return pd.DataFrame()
@@ -1130,7 +1137,7 @@ def render_data_integrity_report(df_sales: pd.DataFrame, start_date, end_date) -
         )
 
     # 2. Entry luar jam
-    st.markdown("#### 2️⃣ Entry di Luar Jam Kerja (05:00–24:00)")
+    st.markdown("#### 2️⃣ Entry di Luar Jam Kerja (06:00–24:00)")
     df_jam = _integrity_entry_luar_jam(df_sales)
     if df_jam.empty:
         st.success("✅ Semua entry dalam jam wajar.")
@@ -1251,7 +1258,7 @@ def render_evaluation(
         st.markdown("## 🧪 Evaluasi")
         st.caption(
             "Laporan kepatuhan kerja, success rate penjualan vs kontak konsumen per titik "
-            "LKK, evaluasi jam efektif SPG (16:00–24:00), dan integritas data."
+            "LKK, evaluasi jam efektif SPG (06:00–24:00), dan integritas data."
         )
     elif tab_containers is None:
         st.markdown("### Evaluasi operasional")
