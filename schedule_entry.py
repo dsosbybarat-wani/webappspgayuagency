@@ -5,6 +5,7 @@ import os
 import re
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
+from typing import Callable
 
 import openpyxl
 import pandas as pd
@@ -697,6 +698,23 @@ FLAT_SCHEDULE_REQUIRED_COLS = {
     "sektor",
 }
 
+_schedule_backup_callback: Callable[[str], object] | None = None
+
+
+def set_schedule_backup_callback(
+    callback: Callable[[str], object] | None,
+) -> None:
+    global _schedule_backup_callback
+    _schedule_backup_callback = callback
+
+
+def _backup_schedule_change(reason: str) -> None:
+    if _schedule_backup_callback is not None:
+        try:
+            _schedule_backup_callback(reason)
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            st.warning(f"Jadwal tersimpan, tetapi backup tertunda: {exc}")
+
 
 def schedule_last_updated_label() -> str:
     mtimes = []
@@ -745,10 +763,11 @@ def load_schedule():
 def save_schedule(frame):
     try:
         write_dataframe_atomic(frame, SCHEDULE_FILE)
-        return True
     except Exception as exc:
         st.error(f"Gagal menyimpan {SCHEDULE_FILE}: {exc}")
         return False
+    _backup_schedule_change("Jadwal SPG")
+    return True
 
 
 def read_json(path, fallback):
@@ -788,10 +807,11 @@ def load_details():
 def save_details(details):
     try:
         write_json_atomic(SCHEDULE_DETAIL_FILE, details)
-        return True
     except (OSError, TypeError, ValueError) as exc:
         st.error(f"Gagal menyimpan detail jadwal: {exc}")
         return False
+    _backup_schedule_change("Detail Jadwal SPG")
+    return True
 
 
 def team_mapping():

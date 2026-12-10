@@ -22,6 +22,7 @@ import requests
 import sqlparse
 import streamlit as st
 from sqlparse.tokens import Comment
+import schedule_entry as _schedule_entry
 from shared_helpers import (
     DEFAULT_BRAND_NAMES,
     file_mtime as _file_mtime,
@@ -1693,6 +1694,9 @@ def trigger_auto_supabase_backup(reason):
         st.warning(f"Auto-backup Supabase ({reason}) tertunda: {exc}")
         return False
     return True
+
+
+_schedule_entry.set_schedule_backup_callback(trigger_auto_supabase_backup)
 
 
 def restore_supabase_backup(snapshot, include_warkop_data: bool = True):

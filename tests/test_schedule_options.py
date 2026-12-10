@@ -1,10 +1,34 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
+import schedule_entry
 from schedule_entry import brands_for_team, supervisi_choices
 
 
 class ScheduleOptionTests(unittest.TestCase):
+    def test_schedule_saves_trigger_backup_after_persistence(self):
+        backup_callback = Mock()
+        previous_callback = schedule_entry._schedule_backup_callback
+        schedule_entry.set_schedule_backup_callback(backup_callback)
+        try:
+            with patch("schedule_entry.write_dataframe_atomic") as write_schedule:
+                self.assertTrue(schedule_entry.save_schedule(None))
+                write_schedule.assert_called_once()
+
+            with patch("schedule_entry.write_json_atomic") as write_details:
+                self.assertTrue(schedule_entry.save_details({}))
+                write_details.assert_called_once()
+        finally:
+            schedule_entry.set_schedule_backup_callback(previous_callback)
+
+        self.assertEqual(
+            backup_callback.call_args_list,
+            [
+                call("Jadwal SPG"),
+                call("Detail Jadwal SPG"),
+            ],
+        )
+
     def test_brand_choices_follow_team_name(self):
         brands = [
             "Black Matcha K12",
