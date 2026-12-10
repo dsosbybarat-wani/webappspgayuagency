@@ -15,6 +15,7 @@ import streamlit as st
 
 WIB_OFFSET = timedelta(hours=7)
 MAX_MAP_POINTS = 2000
+GEOTAG_DISTANCE_TOLERANCE_METERS = 100
 
 EMBEDDED_MASTER_TARGET_BRAND: dict = {
   "D.Super 12": {
@@ -162,6 +163,615 @@ def _prepare_period(df_sales: pd.DataFrame, start_date, end_date) -> pd.DataFram
             work["Jumlah_Bungkus"], errors="coerce"
         ).fillna(0)
     return work
+
+
+def _geo_text(value, *, compact: bool = False) -> str:
+    if value is None or pd.isna(value):
+        return ""
+    text = " ".join(str(value).strip().casefold().split())
+    return "".join(text.split()) if compact else text
+
+
+def _geo_display(value) -> str:
+    if value is None or pd.isna(value):
+        return "-"
+    text = str(value).strip()
+    return text if text else "-"
+
+
+def _parse_geotag_timestamp(value):
+    if value is None or pd.isna(value):
+        return pd.NaT
+    text = str(value).strip()
+    if text.casefold().endswith("(wib)"):
+        text = text[:-5].strip()
+    iso_date = len(text) >= 10 and text[:4].isdigit() and text[4] == "-"
+    return pd.to_datetime(text, errors="coerce", dayfirst=not iso_date)
+
+
+def _geo_coordinate(value, axis: str) -> float | None:
+    try:
+        coordinate = float(value)
+    except (TypeError, ValueError):
+        return None
+    limit = 90 if axis == "latitude" else 180
+    if not math.isfinite(coordinate) or abs(coordinate) > limit:
+        return None
+    return coordinate
+
+
+def _haversine_distance_meters(
+    lat1: float,
+    lon1: float,
+    lat2: float,
+    lon2: float,
+) -> float:
+    lat1_rad, lat2_rad = math.radians(lat1), math.radians(lat2)
+    lat_delta = math.radians(lat2 - lat1)
+    lon_delta = math.radians(lon2 - lon1)
+    haversine = (
+        math.sin(lat_delta / 2) ** 2
+        + math.cos(lat1_rad) * math.cos(lat2_rad) * math.sin(lon_delta / 2) ** 2
+    )
+    return 6_371_000 * 2 * math.atan2(
+        math.sqrt(haversine),
+        math.sqrt(max(0, 1 - haversine)),
+    )
+
+
+def _build_geotag_master_index(df_master: pd.DataFrame) -> dict:
+    if df_master is None or df_master.empty:
+        return {}
+    columns = {str(column).strip().casefold(): column for column in df_master.columns}
+    city_col = columns.get("kota")
+    district_col = columns.get("kecamatan")
+    name_col = columns.get("nama warkop / lkk") or columns.get("nama")
+    latitude_col = columns.get("latitude")
+    longitude_col = columns.get("longitude")
+    if not all((city_col, district_col, name_col)):
+        return {}
+
+    buckets = {}
+    for _, row in df_master.iterrows():
+        key = (
+            _geo_text(row.get(city_col)),
+            _geo_text(row.get(district_col), compact=True),
+            _geo_text(row.get(name_col)),
+        )
+        if not all(key):
+            continue
+        latitude = (
+            _geo_coordinate(row.get(latitude_col), "latitude")
+            if latitude_col
+            else None
+        )
+        longitude = (
+            _geo_coordinate(row.get(longitude_col), "longitude")
+            if longitude_col
+            else None
+        )
+        point = (
+            (latitude, longitude)
+            if latitude is not None
+            and longitude is not None
+            and (latitude != 0 or longitude != 0)
+            else None
+        )
+        buckets.setdefault(key, set()).add(point)
+
+    index = {}
+    for key, points in buckets.items():
+        valid_points = {point for point in points if point is not None}
+        if len(valid_points) > 1:
+            index[key] = {"status": "Titik master ambigu", "point": None}
+        elif valid_points:
+            index[key] = {"status": "", "point": next(iter(valid_points))}
+        else:
+            index[key] = {"status": "Koordinat master tidak tersedia", "point": None}
+    return index
+
+
+def _measure_geotag_compliance(
+    source_latitude,
+    source_longitude,
+    city,
+    district,
+    warkop,
+    master_index: dict,
+    *,
+    map_falls_back_to_master: bool = False,
+) -> dict:
+    latitude = _geo_coordinate(source_latitude, "latitude")
+    longitude = _geo_coordinate(source_longitude, "longitude")
+    result = {
+        "Koordinat Aktual": (
+            f"{latitude:.6f}, {longitude:.6f}"
+            if latitude is not None
+            and longitude is not None
+            and (latitude != 0 or longitude != 0)
+            else "-"
+        ),
+        "Koordinat Master": "-",
+        "Sumber Koordinat Peta": "GPS perangkat",
+        "Jarak (meter)": None,
+    }
+    key = (
+        _geo_text(city),
+        _geo_text(district, compact=True),
+        _geo_text(warkop),
+    )
+    master = master_index.get(key) if all(key) else None
+    if master is not None and master["point"] is not None:
+        master_latitude, master_longitude = master["point"]
+        result["Koordinat Master"] = (
+            f"{master_latitude:.6f}, {master_longitude:.6f}"
+        )
+
+    has_actual_gps = (
+        latitude is not None
+        and longitude is not None
+        and (latitude != 0 or longitude != 0)
+    )
+    if not has_actual_gps:
+        if map_falls_back_to_master and master is not None and master["point"] is not None:
+            result["Sumber Koordinat Peta"] = "Geotag master (fallback peta)"
+            result["Status"] = (
+                "GPS aktual tidak tersimpan; peta memakai geotag master"
+            )
+        else:
+            result["Sumber Koordinat Peta"] = "GPS aktual tidak tersedia"
+            result["Status"] = "Koordinat GPS tidak tersedia atau tidak valid"
+        return result
+
+    if not all(key):
+        result["Status"] = "Data lokasi laporan tidak lengkap"
+        return result
+    if master is None:
+        result["Status"] = "Titik tidak ditemukan di master"
+        return result
+    if master["point"] is None:
+        result["Status"] = master["status"]
+        return result
+
+    master_latitude, master_longitude = master["point"]
+    distance = _haversine_distance_meters(
+        latitude,
+        longitude,
+        master_latitude,
+        master_longitude,
+    )
+    result["Jarak (meter)"] = distance
+    result["Status"] = "Patuh" if distance <= GEOTAG_DISTANCE_TOLERANCE_METERS else "Tidak Patuh"
+    return result
+
+
+def _build_spg_geotag_compliance(
+    df_sales: pd.DataFrame,
+    master_index: dict,
+) -> pd.DataFrame:
+    columns = [
+        "Tanggal",
+        "Nama SPG",
+        "Team",
+        "Warkop / LKK",
+        "Jarak (meter)",
+        "Status",
+        "Koordinat Aktual",
+        "Koordinat Master",
+        "Sumber Koordinat Peta",
+    ]
+    if df_sales is None or df_sales.empty:
+        return pd.DataFrame(columns=columns)
+
+    rows = []
+    for _, sale in df_sales.iterrows():
+        timestamp = _parse_geotag_timestamp(sale.get("Waktu", ""))
+        compliance = _measure_geotag_compliance(
+            sale.get("Latitude"),
+            sale.get("Longitude"),
+            sale.get("Kota_Kab"),
+            sale.get("Kecamatan"),
+            sale.get("Warkop_LKK"),
+            master_index,
+        )
+        rows.append(
+            {
+                "Tanggal": timestamp.strftime("%Y-%m-%d")
+                if pd.notna(timestamp)
+                else str(sale.get("Waktu", "")),
+                "Nama SPG": _geo_display(sale.get("Nama_SPG")),
+                "Team": _geo_display(sale.get("Promotor")),
+                "Warkop / LKK": _geo_display(sale.get("Warkop_LKK")),
+                **compliance,
+            }
+        )
+    return pd.DataFrame(rows, columns=columns).sort_values(
+        ["Status", "Tanggal"],
+        ascending=[True, False],
+    ).reset_index(drop=True)
+
+
+def _build_supervisi_geotag_compliance(
+    locked_points,
+    master_index: dict,
+    start_date,
+    end_date,
+    history_key: str,
+    supervisor_reports: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    columns = [
+        "Tanggal",
+        "Nama Supervisi",
+        "Team",
+        "Warkop / LKK",
+        "Jarak (meter)",
+        "Status",
+        "Koordinat Aktual",
+        "Koordinat Master",
+        "Sumber Koordinat Peta",
+    ]
+    if isinstance(locked_points, dict):
+        history = locked_points.get(history_key)
+        if isinstance(history, dict):
+            entries = list(history.values())
+        elif isinstance(history, list):
+            entries = list(history)
+        else:
+            entries = []
+
+        seen_points = {
+            _locked_point_signature(entry)
+            for entry in entries
+            if isinstance(entry, dict)
+        }
+        for key, value in locked_points.items():
+            if key == history_key or not isinstance(value, dict):
+                continue
+            active_entry = dict(value, team=value.get("team") or key)
+            signature = _locked_point_signature(active_entry)
+            if signature not in seen_points:
+                entries.append(active_entry)
+                seen_points.add(signature)
+    elif isinstance(locked_points, list):
+        entries = locked_points
+    else:
+        entries = []
+
+    entries_by_location = {}
+    for entry in entries:
+        if isinstance(entry, dict):
+            entries_by_location.setdefault(
+                _locked_point_location_signature(entry),
+                entry,
+            )
+
+    if isinstance(supervisor_reports, pd.DataFrame):
+        for _, report_row in supervisor_reports.iterrows():
+            timestamp = _parse_geotag_timestamp(report_row.get("Waktu", ""))
+            if pd.isna(timestamp):
+                continue
+            report_entry = {
+                "tanggal": timestamp.strftime("%Y-%m-%d"),
+                "team": report_row.get("Promotor"),
+                "nama_supervisi": report_row.get("Nama_Supervisi"),
+                "kota": report_row.get("Kota_Kab"),
+                "kecamatan": report_row.get("Kecamatan"),
+                "warkop": report_row.get("Warkop_LKK"),
+                "latitude": report_row.get("Latitude"),
+                "longitude": report_row.get("Longitude"),
+            }
+            location_signature = _locked_point_location_signature(report_entry)
+            existing_entry = entries_by_location.get(location_signature)
+            if existing_entry is None:
+                entries.append(report_entry)
+                entries_by_location[location_signature] = report_entry
+                continue
+
+            if not _has_geotag_point(existing_entry):
+                existing_entry["latitude"] = report_entry["latitude"]
+                existing_entry["longitude"] = report_entry["longitude"]
+            if _geo_text(existing_entry.get("nama_supervisi")) in {"", "-", "nan", "none"}:
+                existing_entry["nama_supervisi"] = report_entry["nama_supervisi"]
+
+    rows = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        raw_date = entry.get("tanggal") or entry.get("locked_at", "")
+        timestamp = _parse_geotag_timestamp(raw_date)
+        if pd.isna(timestamp):
+            continue
+        if not (
+            pd.Timestamp(start_date)
+            <= timestamp.normalize()
+            <= pd.Timestamp(end_date)
+        ):
+            continue
+        compliance = _measure_geotag_compliance(
+            entry.get("latitude"),
+            entry.get("longitude"),
+            entry.get("kota"),
+            entry.get("kecamatan"),
+            entry.get("warkop"),
+            master_index,
+            map_falls_back_to_master=True,
+        )
+        rows.append(
+            {
+                "Tanggal": timestamp.strftime("%Y-%m-%d"),
+                "Nama Supervisi": _geo_display(entry.get("nama_supervisi")),
+                "Team": _geo_display(entry.get("team")),
+                "Warkop / LKK": _geo_display(entry.get("warkop")),
+                **compliance,
+            }
+        )
+    if not rows:
+        return pd.DataFrame(columns=columns)
+    return pd.DataFrame(rows, columns=columns).sort_values(
+        ["Status", "Tanggal"],
+        ascending=[True, False],
+    ).reset_index(drop=True)
+
+
+def _locked_point_signature(entry: dict) -> tuple[str, ...]:
+    return (
+        _geo_text(entry.get("team")),
+        _geo_text(entry.get("tanggal") or entry.get("locked_at", ""))[:10],
+        _geo_text(entry.get("kota")),
+        _geo_text(entry.get("kecamatan"), compact=True),
+        _geo_text(entry.get("warkop")),
+        _geo_text(entry.get("latitude")),
+        _geo_text(entry.get("longitude")),
+    )
+
+
+def _locked_point_location_signature(entry: dict) -> tuple[str, ...]:
+    raw_date = entry.get("tanggal") or entry.get("locked_at", "")
+    timestamp = _parse_geotag_timestamp(raw_date)
+    date_key = timestamp.strftime("%Y-%m-%d") if pd.notna(timestamp) else ""
+    return (
+        _geo_text(entry.get("team")),
+        date_key,
+        _geo_text(entry.get("kota")),
+        _geo_text(entry.get("kecamatan"), compact=True),
+        _geo_text(entry.get("warkop")),
+    )
+
+
+def _has_geotag_point(entry: dict) -> bool:
+    latitude = _geo_coordinate(entry.get("latitude"), "latitude")
+    longitude = _geo_coordinate(entry.get("longitude"), "longitude")
+    return (
+        latitude is not None
+        and longitude is not None
+        and (latitude != 0 or longitude != 0)
+    )
+
+
+def _render_geotag_compliance_table(
+    dataframe: pd.DataFrame,
+    *,
+    entity_label: str,
+    help_text: str,
+    filter_key: str,
+    summary_person_column: str,
+    summary_state_key: str,
+    summary_title: str,
+    summary_filter_key: str | None = None,
+) -> None:
+    st.caption(
+        f"{help_text} Toleransi jarak: ≤ {GEOTAG_DISTANCE_TOLERANCE_METERS} meter "
+        "dinilai patuh; jarak di atasnya dinilai tidak patuh."
+    )
+    if dataframe.empty:
+        st.info(f"Belum ada data {entity_label} pada rentang tanggal ini.")
+        return
+
+    status_filter = st.radio(
+        "Filter kepatuhan",
+        options=["Semua", "Patuh", "Tidak Patuh", "Tidak Terverifikasi"],
+        horizontal=True,
+        key=filter_key,
+    )
+    if status_filter == "Semua":
+        filtered = dataframe
+    elif status_filter == "Tidak Terverifikasi":
+        filtered = dataframe.loc[
+            ~dataframe["Status"].isin(["Patuh", "Tidak Patuh"])
+        ]
+    else:
+        filtered = dataframe.loc[dataframe["Status"].eq(status_filter)]
+    st.caption(f"Menampilkan {len(filtered):,} dari {len(dataframe):,} catatan.")
+
+    compliant = int(filtered["Status"].eq("Patuh").sum())
+    noncompliant = int(filtered["Status"].eq("Tidak Patuh").sum())
+    unverified = len(filtered) - compliant - noncompliant
+    metric_columns = st.columns(3)
+    metric_columns[0].metric("Patuh", f"{compliant:,}")
+    metric_columns[1].metric("Tidak Patuh", f"{noncompliant:,}")
+    metric_columns[2].metric("Tidak Terverifikasi", f"{unverified:,}")
+
+    display = filtered.copy()
+    display["Tanggal"] = pd.to_datetime(
+        display["Tanggal"], errors="coerce"
+    ).dt.strftime("%d-%m-%Y").fillna(display["Tanggal"])
+    display["Jarak (meter)"] = display["Jarak (meter)"].map(
+        lambda value: f"{value:.1f}" if pd.notna(value) else "-"
+    )
+    st.dataframe(display, width="stretch", hide_index=True)
+    summary = _build_noncompliance_summary(
+        dataframe,
+        summary_person_column,
+    )
+    st.subheader(summary_title)
+    if summary_filter_key:
+        summary_status_filter = st.radio(
+            "Filter kepatuhan ringkasan",
+            options=["Semua", "Patuh", "Tidak Patuh", "Tidak Terverifikasi"],
+            horizontal=True,
+            key=summary_filter_key,
+        )
+        summary = _filter_noncompliance_summary(summary, summary_status_filter)
+        st.caption(
+            "Filter memilih SPG yang memiliki catatan dengan status tersebut; "
+            "jumlah tiap status tetap dihitung dari seluruh data pada rentang tanggal terpilih."
+        )
+    else:
+        st.caption(
+            "Ringkasan dihitung dari seluruh data pada rentang tanggal terpilih, "
+            "tidak terpengaruh filter status di atas."
+        )
+    if summary_filter_key:
+        if summary_status_filter == "Semua":
+            summary_columns = summary.columns.tolist()
+        else:
+            status_column = {
+                "Patuh": "Jumlah Patuh",
+                "Tidak Patuh": "Jumlah Tidak Patuh",
+                "Tidak Terverifikasi": "Jumlah Tidak Terverifikasi",
+            }[summary_status_filter]
+            summary_columns = [summary_person_column, "Team", status_column]
+        st.dataframe(
+            summary[summary_columns],
+            width="stretch",
+            hide_index=True,
+        )
+    else:
+        _render_toggle_table(
+            summary,
+            state_key=summary_state_key,
+            title=summary_title,
+            width="stretch",
+            hide_index=True,
+        )
+
+
+def _build_noncompliance_summary(
+    dataframe: pd.DataFrame,
+    person_column: str,
+) -> pd.DataFrame:
+    columns = [
+        person_column,
+        "Team",
+        "Jumlah Patuh",
+        "Jumlah Tidak Patuh",
+        "Jumlah Tidak Terverifikasi",
+    ]
+    if dataframe is None or dataframe.empty:
+        return pd.DataFrame(columns=columns)
+
+    work = dataframe.copy()
+    work[person_column] = work[person_column].fillna("-").astype(str).str.strip()
+    work["Team"] = work["Team"].fillna("-").astype(str).str.strip()
+    work.loc[work[person_column].eq(""), person_column] = "-"
+    work.loc[work["Team"].eq(""), "Team"] = "-"
+    unverified = ~work["Status"].isin(["Patuh", "Tidak Patuh"])
+    work["_Patuh"] = work["Status"].eq("Patuh").astype(int)
+    work["_Tidak_Patuh"] = work["Status"].eq("Tidak Patuh").astype(int)
+    work["_Tidak_Terverifikasi"] = unverified.astype(int)
+    summary = (
+        work.groupby([person_column, "Team"], dropna=False, as_index=False)[
+            ["_Patuh", "_Tidak_Patuh", "_Tidak_Terverifikasi"]
+        ]
+        .sum()
+        .rename(
+            columns={
+                "_Patuh": "Jumlah Patuh",
+                "_Tidak_Patuh": "Jumlah Tidak Patuh",
+                "_Tidak_Terverifikasi": "Jumlah Tidak Terverifikasi",
+            }
+        )
+    )
+    return summary.sort_values(
+        [
+            "Jumlah Tidak Patuh",
+            "Jumlah Patuh",
+            "Jumlah Tidak Terverifikasi",
+            person_column,
+            "Team",
+        ],
+        ascending=[False, False, False, True, True],
+    ).reset_index(drop=True)
+
+
+def _filter_noncompliance_summary(
+    summary: pd.DataFrame,
+    status_filter: str,
+) -> pd.DataFrame:
+    status_columns = {
+        "Patuh": "Jumlah Patuh",
+        "Tidak Patuh": "Jumlah Tidak Patuh",
+        "Tidak Terverifikasi": "Jumlah Tidak Terverifikasi",
+    }
+    status_column = status_columns.get(status_filter)
+    if status_column is None or summary.empty:
+        return summary
+    filtered = summary.loc[summary[status_column].gt(0)].copy()
+    for column in status_columns.values():
+        if column != status_column:
+            filtered[column] = 0
+    return filtered.reset_index(drop=True)
+
+
+def _render_spg_geotag_compliance(
+    df_sales: pd.DataFrame,
+) -> None:
+    from reportspg import load_master_lokasi_excel
+
+    master_locations = load_master_lokasi_excel()
+    master_index = _build_geotag_master_index(master_locations)
+    report = _build_spg_geotag_compliance(df_sales, master_index)
+    _render_geotag_compliance_table(
+        report,
+        entity_label="penjualan SPG",
+        filter_key="eval_geotag_spg_status_filter",
+        summary_person_column="Nama SPG",
+        summary_state_key="eval_geotag_spg_noncompliance_summary",
+        summary_title="Ringkasan ketidakpatuhan per SPG",
+        summary_filter_key="eval_geotag_spg_summary_status_filter",
+        help_text=(
+            "Mengukur jarak GPS saat transaksi penjualan terhadap koordinat "
+            "geotag Warkop/LKK pada master."
+        ),
+    )
+
+
+def _render_supervisi_geotag_compliance(
+    start_date,
+    end_date,
+) -> None:
+    from reportspg import (
+        LOCKED_LKK_HISTORY_KEY,
+        load_locked_lkk_points,
+        load_master_lokasi_excel,
+        load_supervisi_database,
+    )
+
+    master_locations = load_master_lokasi_excel()
+    master_index = _build_geotag_master_index(master_locations)
+    report = _build_supervisi_geotag_compliance(
+        load_locked_lkk_points(),
+        master_index,
+        start_date,
+        end_date,
+        LOCKED_LKK_HISTORY_KEY,
+        supervisor_reports=load_supervisi_database(),
+    )
+    _render_geotag_compliance_table(
+        report,
+        entity_label="titik Supervisi",
+        filter_key="eval_geotag_supervisi_status_filter",
+        summary_person_column="Nama Supervisi",
+        summary_state_key="eval_geotag_supervisi_noncompliance_summary",
+        summary_title="Ringkasan ketidakpatuhan per Supervisi",
+        summary_filter_key="eval_geotag_supervisi_summary_status_filter",
+        help_text=(
+            "Mengukur GPS saat Supervisi mengunci/memilih Warkop/LKK terhadap "
+            "koordinat geotag Warkop/LKK pada master. Jika GPS perangkat tidak "
+            "tersimpan, titik peta dapat berasal dari geotag master dan tidak "
+            "dihitung patuh/tidak patuh."
+        ),
+    )
 
 
 def _try_import_reportspg():
@@ -1768,6 +2378,8 @@ EVALUATION_ADVANCED_TAB_CATEGORIES = {
     "Productivity": "personal",
     "Target per SPG": "personal",
     "Target Harian per Team": "team",
+    "Kesesuaian Lokasi SPG": "team",
+    "Kesesuaian Lokasi Supervisi": "team",
     "Heatmap": "market",
     "Tren": "team",
     "Demografi × Brand": "market",
@@ -1797,7 +2409,8 @@ def render_evaluation_advanced(
         st.markdown("## 📊 Evaluasi Lanjutan")
         st.caption(
             "Report lanjutan: Productivity, Target per SPG, Target Harian per Team, "
-            "Heatmap, Tren, Cross-tab Demografi, Brand Performance, dan Export Excel."
+            "Kesesuaian Lokasi SPG/Supervisi, Heatmap, Tren, Cross-tab Demografi, "
+            "Brand Performance, dan Export Excel."
         )
     elif tab_containers is None:
         st.markdown("### Evaluasi lanjutan")
@@ -1825,22 +2438,17 @@ def render_evaluation_advanced(
         st.error(f"Gagal memuat database: {exc}")
         return
 
-    if df_raw is None or df_raw.empty:
-        message = "Belum ada data penjualan di database."
-        if tab_containers is None:
-            st.info(message)
-        else:
-            for tab_name, _ in selected_tabs:
-                with tab_containers[tab_name]:
-                    st.info(message)
-        return
-
+    no_sales_database = df_raw is None or df_raw.empty
+    if no_sales_database:
+        df_raw = pd.DataFrame()
     df_sales = _prepare_period(df_raw, start_date, end_date)
 
     tab_labels = {
         "Productivity": "⚡ Productivity",
         "Target per SPG": "🎯 Target per SPG",
         "Target Harian per Team": "📅 Target Harian per Team",
+        "Kesesuaian Lokasi SPG": "📍 Kesesuaian Lokasi SPG",
+        "Kesesuaian Lokasi Supervisi": "📍 Kesesuaian Lokasi Supervisi",
         "Heatmap": "🗺️ Heatmap",
         "Tren": "📈 Tren",
         "Demografi × Brand": "👥 Demografi × Brand",
@@ -1854,7 +2462,13 @@ def render_evaluation_advanced(
     )
     for (tab_name, _), tab in zip(selected_tabs, tabs):
         with tab:
-            if tab_name == "Productivity":
+            if tab_name == "Kesesuaian Lokasi SPG":
+                _render_spg_geotag_compliance(df_sales)
+            elif tab_name == "Kesesuaian Lokasi Supervisi":
+                _render_supervisi_geotag_compliance(start_date, end_date)
+            elif no_sales_database:
+                st.info("Belum ada data penjualan di database untuk laporan ini.")
+            elif tab_name == "Productivity":
                 render_productivity_report(df_sales)
             elif tab_name == "Target per SPG":
                 render_target_per_spg(df_sales, start_date, end_date)
