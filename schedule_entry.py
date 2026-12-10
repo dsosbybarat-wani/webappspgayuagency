@@ -13,6 +13,7 @@ import streamlit as st
 from shared_helpers import (
     DEFAULT_BRAND_NAMES,
     file_mtime as _file_mtime,
+    format_date_for_display,
     hash_pin as _hash_pin,
     is_same_team_reference as _is_same_team_reference,
     location_columns as _location_columns,
@@ -26,7 +27,7 @@ from shared_helpers import (
 from team_brand_sync import resolve_team_allowed_brands, sync_masters_from_schedule_upload
 
 # Source: config/constants.py
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbwF5mjcLr4YQ_F5onegsv6C72ykL-4J3aZduF4srMn6v88sIrHb1vrVVF4lUCeMycQF3w/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxQiaMNN_tc7YvgO8J0jyFVwIh84TNQ35-oZpJoTTmP5YCfHlbmJN0vKr4P7VLVTIk38g/exec"
 
 DB_FILE = "rekap_laporan_spg.csv"
 DB_SUPERVISI_KONTAK_FILE = "rekap_kontak_supervisi.csv"
@@ -916,7 +917,9 @@ def is_active(value):
 def parse_schedule_date(value):
     if pd.isna(value):
         return None
-    parsed = pd.to_datetime(value, errors="coerce")
+    text = str(value).strip()
+    dayfirst = not bool(re.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}", text))
+    parsed = pd.to_datetime(value, dayfirst=dayfirst, errors="coerce")
     if pd.isna(parsed):
         return None
     return parsed.date()
@@ -1486,7 +1489,7 @@ def _cached_build_schedule_excel(
             saved = details.get(assignment_key(work_date, city, district), {})
             saved = saved if isinstance(saved, dict) else {}
             export_rows.append({
-                "Tanggal": work_date.isoformat(),
+                "Tanggal": work_date.strftime("%d-%m-%Y"),
                 "Nama Team": str(team).strip(),
                 "Nama SPG 1": saved.get("spg_1", ""),
                 "Nama SPG 2": saved.get("spg_2", ""),
@@ -1538,7 +1541,7 @@ def _cached_build_schedule_template_excel(
     for workday in workdays:
         for team in teams[:4]:
             sample_rows.append({
-                "Tanggal": workday.isoformat(),
+                "Tanggal": workday.strftime("%d-%m-%Y"),
                 "Nama Team": team,
                 "Nama SPG 1": "",
                 "Nama SPG 2": "",
@@ -1612,7 +1615,7 @@ def build_schedule_preview(frame, details, city_col, district_col, date_cols, up
         preview_rows = []
         for _, item in flat_details.items():
             preview_rows.append({
-                "Tanggal": item.get("tanggal", ""),
+                "Tanggal": format_date_for_display(item.get("tanggal", "")),
                 "Nama Team": item.get("team", ""),
                 "Nama SPG 1": item.get("spg_1", "") or "-",
                 "Nama SPG 2": item.get("spg_2", "") or "-",
@@ -1631,7 +1634,7 @@ def build_schedule_preview(frame, details, city_col, district_col, date_cols, up
     preview_columns = [city_col, district_col]
     for date_col in date_cols:
         work_date = parse_schedule_date(date_col)
-        date_label = work_date.strftime("%Y-%m-%d") if work_date else str(date_col)
+        date_label = work_date.strftime("%d-%m-%Y") if work_date else str(date_col)
         preview_columns.extend(
             [f"{date_label} - Nama Team", f"{date_label} - Kendaraan / Plat Nomor"]
         )
@@ -1648,7 +1651,7 @@ def build_schedule_preview(frame, details, city_col, district_col, date_cols, up
             vehicle = uploaded_vehicles.get(key) if key in uploaded_vehicles else (
                 saved.get("vehicle", "") if isinstance(saved, dict) else ""
             )
-            date_label = work_date.strftime("%Y-%m-%d") if work_date else str(date_col)
+            date_label = work_date.strftime("%d-%m-%Y") if work_date else str(date_col)
             preview_row[f"{date_label} - Nama Team"] = team
             preview_row[f"{date_label} - Kendaraan / Plat Nomor"] = vehicle
         preview_rows.append(preview_row)
@@ -1855,7 +1858,10 @@ def render_today_add_schedule_form(schedule, city_col, district_col, work_date, 
             st.rerun()
 
 
-def render_today_schedule_editor(work_date: date) -> None:
+def render_today_schedule_editor(
+    work_date: date,
+    show_add_form: bool = True,
+) -> None:
     schedule = load_schedule()
     city_col, district_col = find_meta_columns(schedule)
     if schedule.empty or not city_col or not district_col:
@@ -1888,9 +1894,15 @@ def render_today_schedule_editor(work_date: date) -> None:
         )
 
     if not entries:
-        st.info("Tidak ada jadwal team yang tercatat untuk hari ini.")
+        st.info(
+            "Tidak ada jadwal team yang tercatat pada "
+            f"{work_date.strftime('%d-%m-%Y')}."
+        )
     else:
-        st.caption(f"{len(entries)} penugasan wilayah hari ini.")
+        st.caption(
+            f"{len(entries)} penugasan wilayah pada "
+            f"{work_date.strftime('%d-%m-%Y')}."
+        )
     for entry in entries:
         entry_id = f"{entry['row']}_{entry['date_col']}"
         spg_caption = " & ".join(
@@ -1982,13 +1994,14 @@ def render_today_schedule_editor(work_date: date) -> None:
                     "brands": list(edited_brands),
                 }
                 if save_schedule(schedule) and save_details(details):
-                    st.success("Jadwal hari ini berhasil diperbarui.")
+                    st.success("Jadwal berhasil diperbarui.")
                     st.rerun()
 
-    st.divider()
-    render_today_add_schedule_form(
-        schedule, city_col, district_col, work_date, details
-    )
+    if show_add_form:
+        st.divider()
+        render_today_add_schedule_form(
+            schedule, city_col, district_col, work_date, details
+        )
 
 
 def render_schedule_entry():
