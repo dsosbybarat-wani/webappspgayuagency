@@ -679,6 +679,117 @@ def _chart_jam_efektif(summary: pd.DataFrame, value_column: str):
     )
 
 
+def _compute_jam_efektif_quarter_summary(
+    df_sales: pd.DataFrame,
+    hour_start: int,
+) -> pd.DataFrame:
+    interval_starts = range(hour_start * 60, hour_start * 60 + 60, 15)
+    labels = [
+        f"{minute // 60:02d}:{minute % 60:02d} - "
+        f"{(minute + 15) // 60:02d}:{(minute + 15) % 60:02d}"
+        for minute in interval_starts
+    ]
+    result = pd.DataFrame(
+        {
+            "Interval": labels,
+            "Total_Bungkus": [0] * 4,
+            "Jumlah_Transaksi": [0] * 4,
+            "Jumlah_Konsumen_Unik": [0] * 4,
+            "Rata2_Bungkus_per_Transaksi": [0.0] * 4,
+            "Persentase_Kontribusi": [0.0] * 4,
+        }
+    )
+    if (
+        df_sales is None
+        or df_sales.empty
+        or "Waktu_Dt" not in df_sales.columns
+        or not JAM_EFEKTIF_START <= hour_start < JAM_EFEKTIF_END
+    ):
+        return result
+
+    work = df_sales.dropna(subset=["Waktu_Dt"]).copy()
+    if work.empty:
+        return result
+    work = work[work["Waktu_Dt"].dt.hour == hour_start].copy()
+    if work.empty:
+        return result
+    work["Jumlah_Bungkus"] = pd.to_numeric(
+        work.get("Jumlah_Bungkus", 0), errors="coerce"
+    ).fillna(0)
+    if "Nama_Konsumen" not in work.columns:
+        work["Nama_Konsumen"] = ""
+    work["_Interval_Start"] = work["Waktu_Dt"].dt.floor("15min")
+    agg = (
+        work.groupby("_Interval_Start", dropna=False)
+        .agg(
+            Total_Bungkus=("Jumlah_Bungkus", "sum"),
+            Jumlah_Transaksi=("Jumlah_Bungkus", "size"),
+            Jumlah_Konsumen_Unik=("Nama_Konsumen", "nunique"),
+        )
+        .reset_index()
+    )
+    labels_by_start = {
+        f"{minute // 60:02d}:{minute % 60:02d}": label
+        for minute, label in zip(interval_starts, labels)
+    }
+    agg["Interval"] = agg["_Interval_Start"].dt.strftime("%H:%M").map(
+        labels_by_start
+    )
+    agg["Rata2_Bungkus_per_Transaksi"] = (
+        agg["Total_Bungkus"] / agg["Jumlah_Transaksi"].replace(0, pd.NA)
+    ).fillna(0.0).round(2)
+    total = agg["Total_Bungkus"].sum()
+    agg["Persentase_Kontribusi"] = (
+        (agg["Total_Bungkus"] / total * 100).round(2) if total > 0 else 0.0
+    )
+    return result[["Interval"]].merge(
+        agg[
+            [
+                "Interval",
+                "Total_Bungkus",
+                "Jumlah_Transaksi",
+                "Jumlah_Konsumen_Unik",
+                "Rata2_Bungkus_per_Transaksi",
+                "Persentase_Kontribusi",
+            ]
+        ],
+        on="Interval",
+        how="left",
+    ).fillna(0)
+
+
+def _build_selectable_hourly_chart(summary: pd.DataFrame, state_prefix: str):
+    import altair as alt
+
+    chart_data = summary[["Interval", "Total_Bungkus"]].copy()
+    selection = alt.selection_point(
+        fields=["Interval"],
+        name="jam_dipilih",
+        on="click",
+        clear="dblclick",
+    )
+    labels = [bucket["label"] for bucket in _build_jam_efektif_buckets()]
+    chart = (
+        alt.Chart(chart_data)
+        .mark_bar()
+        .encode(
+            x=alt.X("Interval:N", sort=labels, title="Interval Jam"),
+            y=alt.Y("Total_Bungkus:Q", title="Total Bungkus"),
+            opacity=alt.condition(selection, alt.value(1), alt.value(0.65)),
+            tooltip=["Interval:N", "Total_Bungkus:Q"],
+        )
+        .add_params(selection)
+        .properties(height=280)
+    )
+    return st.altair_chart(
+        chart,
+        width="stretch",
+        key=f"{state_prefix}_hourly_chart",
+        on_select="rerun",
+        selection_mode="jam_dipilih",
+    )
+
+
 def _render_jam_efektif_block(
     df_sales: pd.DataFrame,
     title: str,
@@ -733,10 +844,48 @@ def _render_jam_efektif_block(
         ["Total Bungkus per Jam", "Jumlah Transaksi", "Rata2 Bungkus/Transaksi"]
     )
     with tab1:
-        st.bar_chart(
-            _chart_jam_efektif(summary, "Total_Bungkus"),
-            color="#ad3540", use_container_width=True,
+        st.caption("Klik batang interval jam untuk melihat rincian per 15 menit; klik dua kali untuk menghapus pilihan.")
+        chart_event = _build_selectable_hourly_chart(summary, state_prefix)
+        chart_selection = getattr(chart_event, "selection", {})
+        selected_intervals = (
+            chart_selection.get("jam_dipilih", [])
+            if hasattr(chart_selection, "get")
+            else []
         )
+        selected_hour = None
+        if selected_intervals and isinstance(selected_intervals[0], dict):
+            selected_label = str(selected_intervals[0].get("Interval", ""))
+            try:
+                selected_hour = int(selected_label.split(":", 1)[0])
+            except (ValueError, IndexError):
+                selected_hour = None
+        if selected_hour is not None:
+            quarter_summary = _compute_jam_efektif_quarter_summary(
+                df_scope,
+                selected_hour,
+            )
+            st.markdown(
+                f"##### Rincian 15 menit · {selected_hour:02d}:00–{selected_hour + 1:02d}:00"
+            )
+            if quarter_summary["Jumlah_Transaksi"].sum() == 0:
+                st.info("Tidak ada transaksi pada interval jam yang dipilih.")
+            else:
+                st.bar_chart(
+                    quarter_summary.set_index("Interval")["Total_Bungkus"],
+                    color="#ad3540",
+                    use_container_width=True,
+                )
+                quarter_display = quarter_summary.copy()
+                quarter_display["Persentase_Kontribusi"] = (
+                    quarter_display["Persentase_Kontribusi"].map(
+                        lambda value: f"{value:.2f}%".replace(".", ",")
+                    )
+                )
+                st.dataframe(
+                    quarter_display,
+                    width="stretch",
+                    hide_index=True,
+                )
     with tab2:
         st.bar_chart(
             _chart_jam_efektif(summary, "Jumlah_Transaksi"),
