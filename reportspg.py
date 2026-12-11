@@ -12788,6 +12788,70 @@ def filter_budget_report(
     return filtered.reset_index(drop=True)
 
 
+def _normalize_cost_ratio_team_name(name) -> str:
+    team_name = "" if pd.isna(name) else str(name).strip()
+    team_name = re.sub(
+        r"(?:\s+(?:AA(?:\s*-\s*|\s*)\d*|[A-Z](?:(?:\s*-\s*|\s*)\d+)?|\d+)|[-_/]\s*(?:AA(?:\s*-\s*|\s*)\d*|[A-Z](?:(?:\s*-\s*|\s*)\d+)?|\d+))$",
+        "",
+        team_name,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r"\s*[-_/]\s*$", "", team_name).strip()
+
+
+def build_team_cost_ratio_report(
+    report: pd.DataFrame,
+    year: int | None = None,
+    month: int | None = None,
+    team: str | None = None,
+) -> pd.DataFrame:
+    if report is None or report.empty:
+        return pd.DataFrame(columns=BUDGET_REPORT_COLUMNS)
+
+    filtered = report.copy()
+    if year is not None:
+        filtered = filtered[filtered["Tahun"] == year]
+    if month is not None:
+        filtered = filtered[filtered["Bulan"] == month]
+    filtered["_Nama_Team_Canonical"] = filtered["Nama_Team"].map(
+        _normalize_cost_ratio_team_name
+    )
+    if team is not None:
+        canonical_team = _normalize_cost_ratio_team_name(team).casefold()
+        filtered = filtered[
+            filtered["_Nama_Team_Canonical"].str.casefold() == canonical_team
+        ]
+    if filtered.empty:
+        return pd.DataFrame(columns=BUDGET_REPORT_COLUMNS)
+
+    additive_columns = [
+        "Hari_Team_Aktif",
+        "SPG_Hari",
+        "Fee_SPG",
+        "Fee_Supervisi",
+        "Management_Fee",
+        "Total_Biaya",
+        "Omset_Rp",
+    ]
+    grouped = (
+        filtered.groupby(
+            ["Tahun", "Bulan", "_Nama_Team_Canonical"],
+            as_index=False,
+            sort=False,
+        )[additive_columns]
+        .sum()
+        .rename(columns={"_Nama_Team_Canonical": "Nama_Team"})
+    )
+    grouped["Cost_Ratio"] = (
+        grouped["Total_Biaya"] / grouped["Omset_Rp"]
+    ).where(grouped["Omset_Rp"] > 0)
+    return (
+        grouped[BUDGET_REPORT_COLUMNS]
+        .sort_values(["Tahun", "Bulan", "Nama_Team"])
+        .reset_index(drop=True)
+    )
+
+
 def _format_budget_month(month: int) -> str:
     return BUDGET_MONTH_NAMES[int(month) - 1]
 
@@ -12965,8 +13029,18 @@ def _render_admin_budget_evaluation():
             key="budget_filter_team",
         )
 
-    st.caption("Filter Tahun, Bulan, dan Nama Team berlaku untuk kedua tab.")
+    st.caption(
+        "Filter Tahun, Bulan, dan Nama Team berlaku untuk semua tab. "
+        "Pada Cost Ratio Team, pilihan team mencakup varian suffix dalam "
+        "keluarga brand yang sama."
+    )
     filtered = filter_budget_report(
+        report,
+        year=selected_year,
+        month=selected_month,
+        team=selected_team,
+    )
+    team_cost_ratio = build_team_cost_ratio_report(
         report,
         year=selected_year,
         month=selected_month,
@@ -12980,7 +13054,6 @@ def _render_admin_budget_evaluation():
         team=selected_team,
     )
     total_cost = int(filtered["Total_Biaya"].sum()) if not filtered.empty else 0
-    total_revenue = int(filtered["Omset_Rp"].sum()) if not filtered.empty else 0
     total_spg_days = int(filtered["SPG_Hari"].sum()) if not filtered.empty else 0
     tabs = st.tabs(list(BUDGET_EVALUATION_TABS))
 
@@ -13001,22 +13074,43 @@ def _render_admin_budget_evaluation():
             )
 
     with tabs[1]:
+        st.caption(
+            "Team dengan nama brand yang sama digabungkan meskipun memiliki "
+            "akhiran kode varian seperti AA1, AA 1, atau nomor team."
+        )
         metric_cost, metric_revenue, metric_ratio = st.columns(3)
-        metric_cost.metric("Total Biaya", _format_budget_rupiah(total_cost))
+        team_total_cost = (
+            int(team_cost_ratio["Total_Biaya"].sum())
+            if not team_cost_ratio.empty
+            else 0
+        )
+        team_total_revenue = (
+            int(team_cost_ratio["Omset_Rp"].sum())
+            if not team_cost_ratio.empty
+            else 0
+        )
+        metric_cost.metric("Total Biaya", _format_budget_rupiah(team_total_cost))
         metric_revenue.metric(
             "Omzet Penjualan",
-            _format_budget_rupiah(total_revenue),
+            _format_budget_rupiah(team_total_revenue),
         )
-        ratio = total_cost / total_revenue if total_revenue > 0 else None
+        ratio = (
+            team_total_cost / team_total_revenue
+            if team_total_revenue > 0
+            else None
+        )
         metric_ratio.metric(
             "Cost Ratio",
             "—" if ratio is None else f"{ratio * 100:.2f}%",
         )
-        if filtered.empty:
+        if team_cost_ratio.empty:
             st.info("Belum ada data penjualan untuk filter yang dipilih.")
         else:
             st.dataframe(
-                _prepare_budget_display_table(filtered, include_ratio=True),
+                _prepare_budget_display_table(
+                    team_cost_ratio,
+                    include_ratio=True,
+                ),
                 width="stretch",
                 hide_index=True,
             )
