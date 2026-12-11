@@ -1,3 +1,4 @@
+import base64
 import copy
 from difflib import SequenceMatcher
 import hmac
@@ -115,6 +116,8 @@ STOK_SUPERVISI_FILE = "stok_rokok_supervisi.json"
 MASTER_AKSES_FILE = "master_akses_user.json"
 MASTER_LOKASI_FILE = "WarkopLKK_Sudah_Validasi_Geotag.xlsx"
 MASTER_SPG_FILE = "master_nama_spg.json"
+MASTER_SPG_PHOTOS_FILE = "master_foto_spg.json"
+SPG_OF_MONTH_FILE = "spg_of_the_month.json"
 MASTER_SUPERVISI_FILE = "master_nama_supervisi.json"
 MASTER_TEAM_BRAND_FILE = "master_team_brand.json"
 MASTER_PLAT_FILE = "master_plat_kendaraan.json"
@@ -1383,6 +1386,8 @@ def load_supabase_backup_data(include_warkop_data: bool = True):
         "datasets": datasets,
         "master_data": {
             "nama_spg": load_master_spgs(),
+            "foto_spg": _read_json_safe(MASTER_SPG_PHOTOS_FILE) or {},
+            "spg_of_the_month": _read_json_safe(SPG_OF_MONTH_FILE),
             "nama_supervisi": load_master_supervisors(),
             "nama_team": team_names,
             "team_brand": load_master_team_brands(),
@@ -1748,6 +1753,8 @@ def restore_supabase_backup(snapshot, include_warkop_data: bool = True):
 
     master_file_paths = {
         "nama_spg": MASTER_SPG_FILE,
+        "foto_spg": MASTER_SPG_PHOTOS_FILE,
+        "spg_of_the_month": SPG_OF_MONTH_FILE,
         "nama_supervisi": MASTER_SUPERVISI_FILE,
         "nama_team": MASTER_TEAM_NAME_FILE,
         "team_brand": MASTER_TEAM_BRAND_FILE,
@@ -5312,7 +5319,6 @@ def render_admin_map():
     view_state = None
     df_filtered_map = pd.DataFrame()
     mode_warna_titik = "Per Tanggal"
-    tampilkan_label = False
     scheduled_slots = []
     kecamatan_peta_terpilih = []
     pilih_tgl = "Semua Tanggal"
@@ -5456,22 +5462,11 @@ def render_admin_map():
                 pilih_tgl,
             )
 
-        if "peta_toggle_label" not in st.session_state:
-            st.session_state["peta_toggle_label"] = len(df_filtered_map) <= 100
-
-        col_opt1, col_opt2 = st.columns([0.65, 0.35])
-        with col_opt1:
-            mode_warna_titik = st.selectbox(
-                "Warna Titik Kunjungan",
-                options=["Per Tanggal", "Per Nama SPG", "Seragam (Oranye)"],
-                key="peta_warna_titik",
-            )
-        with col_opt2:
-            st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-            tampilkan_label = st.checkbox(
-                "Tampilkan label urutan & jam",
-                key="peta_toggle_label",
-            )
+        mode_warna_titik = st.selectbox(
+            "Warna Titik Kunjungan",
+            options=["Per Tanggal", "Per Nama SPG", "Seragam (Oranye)"],
+            key="peta_warna_titik",
+        )
 
     else:
         st.info(
@@ -5760,23 +5755,6 @@ def render_admin_map():
                 auto_highlight=True,
             )
         )
-
-        if tampilkan_label:
-            layers_list.append(
-                pdk.Layer(
-                    "TextLayer",
-                    id="layer_label_spg",
-                    data=map_point_records,
-                    get_position=["Longitude", "Latitude"],
-                    get_text="Indikator_Titik",
-                    get_size=12,
-                    get_color=[15, 23, 42, 255],
-                    get_background_color=[255, 255, 255, 225],
-                    get_background_padding=[4, 2, 4, 2],
-                    get_pixel_offset=[0, -18],
-                    pickable=False,
-                )
-            )
 
         # Layer warkop putih diletakkan paling akhir
         if not df_warkop_titik.empty:
@@ -7358,13 +7336,41 @@ def render_admin_spg_sales_schedule_crosscheck() -> None:
     )
 
 
+def _build_spg_podium_entries(ranking, photos: dict | None = None) -> list[dict]:
+    if ranking is None or ranking.empty:
+        return []
+    photo_map = photos if isinstance(photos, dict) else load_spg_photos()
+    entries = []
+    for position, (_, row) in enumerate(ranking.head(3).iterrows(), start=1):
+        name = str(row.get("Nama_SPG", "") or "").strip()
+        entries.append(
+            {
+                "position": position,
+                "name": name,
+                "photo": get_spg_photo_bytes(name, photo_map),
+            }
+        )
+    return entries
+
+
+def _qualify_spgs_by_shift_average(ranking: pd.DataFrame) -> tuple[pd.DataFrame, float]:
+    if ranking is None or ranking.empty or "Hari_Berjadwal" not in ranking.columns:
+        return pd.DataFrame() if ranking is None else ranking.copy(), 0.0
+    shifts = pd.to_numeric(ranking["Hari_Berjadwal"], errors="coerce").fillna(0)
+    average_shifts = float(shifts.mean()) if not shifts.empty else 0.0
+    qualified = ranking.loc[shifts > average_shifts].copy().reset_index(drop=True)
+    if not qualified.empty:
+        qualified["Peringkat"] = range(1, len(qualified) + 1)
+    return qualified, average_shifts
+
+
 def _render_spg_leaderboard_podium(ranking):
     st.markdown(
         """
         <style>
         .spg-podium-card {
-            min-height: 218px;
-            padding: 1rem;
+            min-height: 100%;
+            padding: 0.75rem;
             border: 1px solid;
             border-radius: 17px;
             box-shadow: 0 8px 20px rgba(22, 34, 51, 0.07);
@@ -7383,52 +7389,50 @@ def _render_spg_leaderboard_podium(ranking):
         }
         .spg-podium-badge {
             display: inline-block;
-            margin-bottom: 0.65rem;
-            padding: 0.22rem 0.62rem;
+            margin-bottom: 0.45rem;
+            padding: 0.2rem 0.5rem;
             border-radius: 999px;
             background: #182033;
             color: #fff;
-            font-size: 0.7rem;
+            font-size: 0.65rem;
             font-weight: 750;
         }
         .spg-podium-name {
-            margin: 0 0 0.8rem;
+            margin: 0 0 0.55rem;
             color: #172033;
-            font-size: 1rem;
+            font-size: 0.9rem;
             font-weight: 750;
             overflow-wrap: anywhere;
         }
         .spg-podium-metrics {
             display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 0.7rem 0.8rem;
+            grid-template-columns: minmax(0, 1fr);
+            gap: 0.45rem;
         }
         .spg-podium-metric span {
             display: block;
             color: #667085;
-            font-size: 0.7rem;
+            font-size: 0.65rem;
             line-height: 1.25;
         }
         .spg-podium-metric strong {
             display: block;
-            margin-top: 0.2rem;
+            margin-top: 0.1rem;
             color: #101828;
-            font-size: 0.94rem;
-        }
-        .spg-podium-metric:last-child {
-            grid-column: 1 / -1;
+            font-size: 0.82rem;
         }
         </style>
         """,
         unsafe_allow_html=True,
     )
     medals = ["🥇", "🥈", "🥉"]
-    columns = st.columns(3)
-    for position, column in enumerate(columns):
-        if position >= len(ranking):
-            continue
+    podium_entries = _build_spg_podium_entries(ranking)
+    rank_columns = st.columns(3)
+    for position, (rank_column, podium_entry) in enumerate(
+        zip(rank_columns, podium_entries)
+    ):
         entry = ranking.iloc[position]
-        name = escape(str(entry["Nama_SPG"]))
+        name = escape(podium_entry["name"])
         metrics = [
             (
                 "Pencapaian",
@@ -7455,8 +7459,138 @@ def _render_spg_leaderboard_podium(ranking):
             f"<div class='spg-podium-metrics'>{metric_markup}</div>"
             "</div>"
         )
-        with column:
-            st.markdown(card, unsafe_allow_html=True)
+        with rank_column:
+            photo_column, details_column = st.columns([0.65, 1.35])
+            with photo_column:
+                if podium_entry["photo"]:
+                    st.image(
+                        podium_entry["photo"],
+                        width=95,
+                    )
+                else:
+                    st.markdown("👤 **Foto belum diunggah**")
+            with details_column:
+                st.markdown(card, unsafe_allow_html=True)
+
+
+def _prepare_spg_leaderboard_sales(sales: pd.DataFrame) -> pd.DataFrame:
+    if sales is None or sales.empty:
+        return pd.DataFrame(
+            columns=[
+                "Minggu_Akhir",
+                "Tanggal",
+                "Nama_SPG",
+                "SPG_Key",
+                "Jumlah_Bungkus",
+                "Omset_Rp",
+                "Nama_Konsumen",
+            ]
+        )
+    prepared = sales.copy()
+    prepared["Nama_SPG"] = prepared["_Nama_SPG_Clean"]
+    prepared["Tanggal"] = prepared["Tanggal_Date"]
+    harga_map = load_harga_konsumen()
+    prepared["Harga_Konsumen"] = prepared["Brand_Rokok"].apply(
+        lambda brand: get_harga_konsumen_brand(brand, harga_map)
+    )
+    prepared["Omset_Rp"] = (
+        prepared["Jumlah_Bungkus"] * prepared["Harga_Konsumen"]
+    ).astype(int)
+    return prepared[
+        prepared["Minggu_Akhir"].notna()
+        & ~prepared["SPG_Key"].isin({"", "-", "nan", "none"})
+    ].copy()
+
+
+def _previous_calendar_month_range(reference_date: date) -> tuple[date, date]:
+    this_month_start = reference_date.replace(day=1)
+    previous_month_end = this_month_start - timedelta(days=1)
+    previous_month_start = previous_month_end.replace(day=1)
+    return previous_month_start, previous_month_end
+
+
+def _derive_spg_of_the_month_winner(
+    sales: pd.DataFrame,
+    scheduled_days: pd.DataFrame,
+    reference_date: date,
+) -> dict | None:
+    period_start, period_end = _previous_calendar_month_range(reference_date)
+    ranking, _ = _build_spg_date_range_leaderboard(
+        sales,
+        scheduled_days,
+        period_start,
+        period_end,
+    )
+    qualified, average_shifts = _qualify_spgs_by_shift_average(ranking)
+    if qualified.empty:
+        return None
+    winner = qualified.iloc[0]
+    return {
+        "name": str(winner["Nama_SPG"]),
+        "spg_key": str(winner["SPG_Key"]),
+        "rank": 1,
+        "previous_period_start": period_start.isoformat(),
+        "previous_period_end": period_end.isoformat(),
+        "shift_days": int(winner["Hari_Berjadwal"]),
+        "average_shift_days": average_shifts,
+        "achievement_percent": float(winner["Pencapaian_Target_Persen"]),
+        "omset_bungkus": float(winner["Omset_Bungkus"]),
+        "consumer_count": int(winner["Konsumen_Beli"]),
+    }
+
+
+def get_spg_of_the_month_winner(reference_date: date | None = None) -> dict | None:
+    today = reference_date or (datetime.utcnow() + timedelta(hours=7)).date()
+    current_month = today.strftime("%Y-%m")
+    saved = _read_json_safe(SPG_OF_MONTH_FILE)
+    if isinstance(saved, dict) and saved.get("month") == current_month:
+        winner = saved.get("winner")
+        return winner if isinstance(winner, dict) else None
+
+    sales = _prepare_spg_leaderboard_sales(load_admin_dashboard_sales())
+    scheduled_days, _ = _get_spg_schedule_data()
+    winner = _derive_spg_of_the_month_winner(sales, scheduled_days, today)
+    if winner is None:
+        return None
+    write_json_atomic(
+        SPG_OF_MONTH_FILE,
+        {"month": current_month, "winner": winner},
+    )
+    trigger_auto_supabase_backup("SPG of The Month")
+    return winner
+
+
+def render_spg_of_the_month_banner() -> None:
+    today = (datetime.utcnow() + timedelta(hours=7)).date()
+    winner = get_spg_of_the_month_winner(today)
+    if not winner:
+        st.info(
+            "SPG of The Month belum tersedia: belum ada hasil leaderboard "
+            "yang memenuhi syarat untuk bulan sebelumnya."
+        )
+        return
+
+    month_label = BUDGET_MONTH_NAMES[today.month - 1]
+    image = get_spg_photo_bytes(winner["name"])
+    with st.container(border=True):
+        image_column, detail_column = st.columns([0.25, 0.75])
+        with image_column:
+            if image:
+                st.image(image, width=180)
+            else:
+                st.markdown("## 👤")
+                st.caption("Foto belum diunggah")
+        with detail_column:
+            st.markdown(f"### 🏆 SPG of The Month · {month_label} {today.year}")
+            st.markdown(f"## {escape(winner['name'])}")
+            st.caption(
+                f"Peringkat berdasarkan leaderboard bulan sebelumnya "
+                f"({winner['previous_period_start']} s.d. "
+                f"{winner['previous_period_end']}); hanya SPG dengan hari "
+                f"berjadwal di atas rata-rata {winner['average_shift_days']:.2f} "
+                f"hari yang memenuhi syarat. Juara terpilih: "
+                f"{winner['shift_days']} hari."
+            )
 
 
 def render_admin_spg_leaderboard():
@@ -7469,33 +7603,7 @@ def render_admin_spg_leaderboard():
         "satu kali per SPG per shift."
     )
 
-    sales = load_admin_dashboard_sales()
-    if not sales.empty:
-        sales["Nama_SPG"] = sales["_Nama_SPG_Clean"]
-        sales["Tanggal"] = sales["Tanggal_Date"]
-        harga_map = load_harga_konsumen()
-        sales["Harga_Konsumen"] = sales["Brand_Rokok"].apply(
-            lambda brand: get_harga_konsumen_brand(brand, harga_map)
-        )
-        sales["Omset_Rp"] = (
-            sales["Jumlah_Bungkus"] * sales["Harga_Konsumen"]
-        ).astype(int)
-        sales = sales[
-            sales["Minggu_Akhir"].notna()
-            & ~sales["SPG_Key"].isin({"", "-", "nan", "none"})
-        ]
-    else:
-        sales = pd.DataFrame(
-            columns=[
-                "Minggu_Akhir",
-                "Tanggal",
-                "Nama_SPG",
-                "SPG_Key",
-                "Jumlah_Bungkus",
-                "Omset_Rp",
-                "Nama_Konsumen",
-            ]
-        )
+    sales = _prepare_spg_leaderboard_sales(load_admin_dashboard_sales())
 
     scheduled_days, _ = _get_spg_schedule_data()
     available_dates = pd.concat(
@@ -7520,12 +7628,27 @@ def render_admin_spg_leaderboard():
         f"{selected_end.strftime('%d-%m-%Y')}."
     )
 
-    ranking, weekly_shifts = _build_spg_date_range_leaderboard(
+    all_ranking, all_weekly_shifts = _build_spg_date_range_leaderboard(
         sales,
         scheduled_days,
         selected_start,
         selected_end,
-        selected_spg_keys=selected_spg_keys,
+    )
+    ranking, average_shift_days = _qualify_spgs_by_shift_average(all_ranking)
+    if selected_spg_keys is not None:
+        ranking = ranking[ranking["SPG_Key"].isin(selected_spg_keys)].reset_index(
+            drop=True
+        )
+        weekly_shifts = all_weekly_shifts[
+            all_weekly_shifts["SPG_Key"].isin(selected_spg_keys)
+        ].copy()
+    else:
+        weekly_shifts = all_weekly_shifts
+    st.caption(
+        "Peringkat dan podium hanya memuat SPG dengan hari berjadwal lebih "
+        f"banyak dari rata-rata seluruh SPG pada periode ini "
+        f"({average_shift_days:.2f} hari). Peringkat ditentukan dari pencapaian "
+        "target, kemudian bungkus, konsumen, dan nama SPG."
     )
 
     if ranking.empty:
@@ -7533,12 +7656,16 @@ def render_admin_spg_leaderboard():
             st.info("Belum ada data untuk hari ini.")
         else:
             st.info(
-                "Belum ada shift yang berjalan atau tercatat pada rentang tanggal "
-                "yang dipilih. Jadwal mendatang tidak dihitung."
+                "Belum ada SPG yang memenuhi syarat jumlah shift pada rentang "
+                "tanggal ini. SPG harus memiliki hari berjadwal di atas rata-rata "
+                "seluruh SPG; jadwal mendatang tidak dihitung."
             )
     else:
         st.markdown("### 🏆 Peringkat SPG")
-        _render_spg_leaderboard_podium(ranking)
+        if selected_spg_keys is None:
+            _render_spg_leaderboard_podium(ranking)
+        else:
+            st.caption("Podium foto ditampilkan saat filter SPG adalah Semua SPG.")
 
         st.markdown("### Capaian Teratas")
         summary_metrics = [
@@ -7958,7 +8085,9 @@ def render_admin_spgs():
     current_spgs = load_master_spgs()
     current_supervisors = load_master_supervisors()
 
-    spg_tab, supervisor_tab = st.tabs(["Master Nama SPG", "Master Supervisi"])
+    spg_tab, photo_tab, supervisor_tab = st.tabs(
+        ["Master Nama SPG", "Foto SPG", "Master Supervisi"]
+    )
     with spg_tab:
         with st.form("form_tambah_spg"):
             new_spg_name = st.text_input("Nama SPG Baru", placeholder="Contoh: Siska")
@@ -7989,6 +8118,55 @@ def render_admin_spgs():
                     save_master_spgs(current_spgs)
                     st.success("Nama SPG berhasil dihapus!")
                     st.rerun()
+
+    with photo_tab:
+        st.caption(
+            "Unggah foto JPEG, PNG, atau WebP. Foto disimpan untuk podium "
+            "leaderboard dan kartu SPG of The Month."
+        )
+        if not current_spgs:
+            st.info("Tambahkan nama SPG terlebih dahulu.")
+        else:
+            selected_spg = st.selectbox(
+                "Pilih nama SPG",
+                options=current_spgs,
+                key="master_spg_photo_name",
+            )
+            current_photo = get_spg_photo_bytes(selected_spg)
+            if current_photo:
+                st.image(current_photo, caption=selected_spg, width=220)
+            else:
+                st.info("Belum ada foto untuk SPG ini.")
+
+            with st.form("form_master_spg_photo"):
+                uploaded_photo = st.file_uploader(
+                    "Pilih foto SPG",
+                    type=["jpg", "jpeg", "png", "webp"],
+                    key="master_spg_photo_upload",
+                )
+                save_photo_clicked = st.form_submit_button(
+                    "💾 Simpan Foto SPG",
+                    type="primary",
+                )
+            if save_photo_clicked:
+                if uploaded_photo is None:
+                    st.warning("Pilih file foto terlebih dahulu.")
+                else:
+                    try:
+                        save_spg_photo(selected_spg, uploaded_photo)
+                    except (OSError, ValueError) as exc:
+                        st.error(f"Gagal menyimpan foto SPG: {exc}")
+                    else:
+                        st.success(f"Foto {selected_spg} berhasil disimpan.")
+                        st.rerun()
+
+            if current_photo and st.button(
+                "🗑️ Hapus Foto SPG",
+                key="delete_master_spg_photo",
+            ):
+                delete_spg_photo(selected_spg)
+                st.success(f"Foto {selected_spg} berhasil dihapus.")
+                st.rerun()
 
     with supervisor_tab:
         with st.form("form_tambah_supervisi"):
@@ -9778,6 +9956,83 @@ def save_master_spgs(spgs):
     trigger_auto_supabase_backup("Master Nama SPG")
 
 
+def _spg_name_key(name: str) -> str:
+    return " ".join(str(name or "").strip().casefold().split())
+
+
+def load_spg_photos() -> dict:
+    photos = _read_json_safe(MASTER_SPG_PHOTOS_FILE)
+    if not isinstance(photos, dict):
+        return {}
+    return {
+        _spg_name_key(name): photo
+        for name, photo in photos.items()
+        if _spg_name_key(name) and isinstance(photo, dict)
+    }
+
+
+def get_spg_photo_bytes(name: str, photos: dict | None = None) -> bytes | None:
+    photo_map = photos if isinstance(photos, dict) else load_spg_photos()
+    photo = photo_map.get(_spg_name_key(name))
+    if not isinstance(photo, dict):
+        return None
+    encoded = photo.get("data")
+    if not isinstance(encoded, str) or not encoded:
+        return None
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except (ValueError, base64.binascii.Error):
+        return None
+
+
+def prepare_spg_photo(uploaded_file) -> dict:
+    photo_bytes = uploaded_file.getvalue()
+    if not photo_bytes:
+        raise ValueError("File foto kosong.")
+    if len(photo_bytes) > 8 * 1024 * 1024:
+        raise ValueError("Ukuran foto maksimal 8 MB.")
+
+    from PIL import Image, ImageOps
+
+    try:
+        with Image.open(BytesIO(photo_bytes)) as source_image:
+            if source_image.format not in {"JPEG", "PNG", "WEBP"}:
+                raise ValueError("Format foto harus JPEG, PNG, atau WebP.")
+            if source_image.width * source_image.height > 25_000_000:
+                raise ValueError("Resolusi foto terlalu besar.")
+            image = ImageOps.exif_transpose(source_image).convert("RGB")
+            image.thumbnail((600, 600))
+            output = BytesIO()
+            image.save(output, format="JPEG", quality=82, optimize=True)
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise ValueError("File foto tidak dapat dibaca sebagai gambar.") from exc
+
+    return {
+        "mime_type": "image/jpeg",
+        "data": base64.b64encode(output.getvalue()).decode("ascii"),
+    }
+
+
+def save_spg_photo(name: str, uploaded_file) -> None:
+    clean_name = str(name or "").strip()
+    if not clean_name:
+        raise ValueError("Pilih nama SPG terlebih dahulu.")
+    photos = load_spg_photos()
+    photos[_spg_name_key(clean_name)] = {
+        "name": clean_name,
+        **prepare_spg_photo(uploaded_file),
+    }
+    write_json_atomic(MASTER_SPG_PHOTOS_FILE, photos)
+    trigger_auto_supabase_backup("Foto SPG")
+
+
+def delete_spg_photo(name: str) -> None:
+    photos = load_spg_photos()
+    photos.pop(_spg_name_key(name), None)
+    write_json_atomic(MASTER_SPG_PHOTOS_FILE, photos)
+    trigger_auto_supabase_backup("Foto SPG")
+
+
 def persist_master_spg_names(spgs):
     details = _read_json_safe(SCHEDULE_DETAIL_FILE)
     details = details if isinstance(details, dict) else {}
@@ -10483,6 +10738,8 @@ def run_app():
             """,
             unsafe_allow_html=True,
         )
+
+        render_spg_of_the_month_banner()
 
         st.markdown('<div class="section-title">1️⃣ Pilih Peran Masuk</div>', unsafe_allow_html=True)
         col_btn_mode1, col_btn_mode2, col_btn_mode3 = st.columns(3)
@@ -12224,6 +12481,19 @@ BUDGET_REPORT_COLUMNS = [
     "Omset_Rp",
     "Cost_Ratio",
 ]
+SPG_COST_RATIO_COLUMNS = [
+    "Peringkat",
+    "Nama_SPG",
+    "Hari_SPG_Aktif",
+    "Fee_SPG",
+    "Omset_Rp",
+    "Cost_Ratio",
+]
+BUDGET_EVALUATION_TABS = (
+    "Total Biaya SPG",
+    "Cost Ratio Team",
+    "Cost Ratio per SPG",
+)
 
 
 def build_monthly_budget_report(
@@ -12393,6 +12663,110 @@ def build_monthly_budget_report(
     return monthly[BUDGET_REPORT_COLUMNS]
 
 
+def build_spg_cost_ratio_report(
+    sales_df: pd.DataFrame,
+    fee_spg_per_day: int,
+    year: int | None = None,
+    month: int | None = None,
+    team: str | None = None,
+) -> pd.DataFrame:
+    if sales_df is None or sales_df.empty:
+        return pd.DataFrame(columns=SPG_COST_RATIO_COLUMNS)
+
+    required_columns = {
+        "Promotor",
+        "Nama_SPG",
+        "Jumlah_Bungkus",
+        "Harga_Konsumen",
+    }
+    missing_columns = required_columns - set(sales_df.columns)
+    if missing_columns:
+        raise ValueError(
+            "Data penjualan tidak memiliki kolom yang diperlukan: "
+            + ", ".join(sorted(missing_columns))
+        )
+
+    work = sales_df.copy()
+    if "Tanggal_Date" in work.columns:
+        work["Tanggal"] = pd.to_datetime(work["Tanggal_Date"], errors="coerce")
+    else:
+        work["Tanggal"] = pd.Series(pd.NaT, index=work.index, dtype="datetime64[ns]")
+    if "Waktu" in work.columns:
+        timestamps = work["Waktu"].astype(str).str.replace(
+            r"\s*\(WIB\)$", "", case=False, regex=True
+        )
+        work["Tanggal"] = work["Tanggal"].fillna(
+            pd.to_datetime(timestamps, errors="coerce")
+        )
+    work["Tanggal"] = work["Tanggal"].dt.normalize()
+    work["Nama_Team"] = work["Promotor"].fillna("").astype(str).str.strip()
+    work["_Team_Key"] = work["Nama_Team"].str.casefold().str.split().str.join(" ")
+    spg_column = (
+        "_Nama_SPG_Clean"
+        if "_Nama_SPG_Clean" in work.columns
+        else "Nama_SPG"
+    )
+    work["Nama_SPG"] = work[spg_column].fillna("").astype(str).str.strip()
+    work["_SPG_Key"] = work["Nama_SPG"].str.casefold().str.split().str.join(" ")
+    work = work[
+        work["Tanggal"].notna()
+        & work["_Team_Key"].ne("")
+        & ~work["_Team_Key"].isin({"-", "nan", "none"})
+        & work["_SPG_Key"].ne("")
+        & ~work["_SPG_Key"].isin({"-", "nan", "none"})
+    ].copy()
+    if year is not None:
+        work = work[work["Tanggal"].dt.year == year]
+    if month is not None:
+        work = work[work["Tanggal"].dt.month == month]
+    if team is not None:
+        selected_team = " ".join(str(team).casefold().split())
+        work = work[work["_Team_Key"] == selected_team]
+    if work.empty:
+        return pd.DataFrame(columns=SPG_COST_RATIO_COLUMNS)
+
+    work["Jumlah_Bungkus"] = pd.to_numeric(
+        work["Jumlah_Bungkus"], errors="coerce"
+    ).fillna(0)
+    work["Harga_Konsumen"] = pd.to_numeric(
+        work["Harga_Konsumen"], errors="coerce"
+    ).fillna(0)
+    work["Omset_Rp"] = work["Jumlah_Bungkus"] * work["Harga_Konsumen"]
+    spg_days = (
+        work[["Tanggal", "_Team_Key", "_SPG_Key"]]
+        .drop_duplicates()
+        .groupby("_SPG_Key")
+        .size()
+    )
+    report = (
+        work.groupby("_SPG_Key", as_index=False)
+        .agg(
+            Nama_SPG=("Nama_SPG", "first"),
+            Omset_Rp=("Omset_Rp", "sum"),
+        )
+    )
+    report["Hari_SPG_Aktif"] = report["_SPG_Key"].map(spg_days).fillna(0).astype(int)
+    report["Fee_SPG"] = report["Hari_SPG_Aktif"] * max(
+        float(fee_spg_per_day or 0),
+        0,
+    )
+    report["Cost_Ratio"] = (report["Fee_SPG"] / report["Omset_Rp"]).where(
+        report["Omset_Rp"] > 0
+    )
+    report["Peringkat"] = report["Cost_Ratio"].rank(
+        method="min",
+        ascending=True,
+    ).astype("Int64")
+    return (
+        report.sort_values(
+            ["Cost_Ratio", "Omset_Rp", "Nama_SPG"],
+            ascending=[True, False, True],
+            na_position="last",
+        )[SPG_COST_RATIO_COLUMNS]
+        .reset_index(drop=True)
+    )
+
+
 def filter_budget_report(
     report: pd.DataFrame,
     year: int | None = None,
@@ -12492,6 +12866,37 @@ def _prepare_budget_display_table(
     ]
 
 
+def _prepare_spg_cost_ratio_display(report: pd.DataFrame) -> pd.DataFrame:
+    table = report.rename(
+        columns={
+            "Peringkat": "Peringkat",
+            "Nama_SPG": "Nama SPG",
+            "Hari_SPG_Aktif": "Hari Aktif",
+            "Fee_SPG": "Fee SPG",
+            "Omset_Rp": "Omzet SPG",
+            "Cost_Ratio": "Cost Ratio",
+        }
+    ).copy()
+    table["Peringkat"] = table["Peringkat"].map(
+        lambda value: "—" if pd.isna(value) else str(int(value))
+    )
+    for column in ("Fee SPG", "Omzet SPG"):
+        table[column] = table[column].map(_format_budget_rupiah)
+    table["Cost Ratio"] = table["Cost Ratio"].map(
+        lambda value: "—" if pd.isna(value) else f"{value * 100:.2f}%"
+    )
+    return table[
+        [
+            "Peringkat",
+            "Nama SPG",
+            "Hari Aktif",
+            "Fee SPG",
+            "Omzet SPG",
+            "Cost Ratio",
+        ]
+    ]
+
+
 def _render_admin_budget_evaluation():
     st.markdown("## 📊 Evaluasi Budget")
     st.caption(
@@ -12562,10 +12967,17 @@ def _render_admin_budget_evaluation():
         month=selected_month,
         team=selected_team,
     )
+    spg_cost_ratio = build_spg_cost_ratio_report(
+        sales,
+        fee_spg_per_day=fees["fee_spg_per_hari"],
+        year=selected_year,
+        month=selected_month,
+        team=selected_team,
+    )
     total_cost = int(filtered["Total_Biaya"].sum()) if not filtered.empty else 0
     total_revenue = int(filtered["Omset_Rp"].sum()) if not filtered.empty else 0
     total_spg_days = int(filtered["SPG_Hari"].sum()) if not filtered.empty else 0
-    tabs = st.tabs(["Total Biaya SPG", "Cost Ratio"])
+    tabs = st.tabs(list(BUDGET_EVALUATION_TABS))
 
     with tabs[0]:
         metric_cost, metric_spg_days = st.columns(2)
@@ -12600,6 +13012,21 @@ def _render_admin_budget_evaluation():
         else:
             st.dataframe(
                 _prepare_budget_display_table(filtered, include_ratio=True),
+                width="stretch",
+                hide_index=True,
+            )
+    with tabs[2]:
+        st.caption(
+            "Cost Ratio = fee SPG per hari × hari aktif ÷ omzet SPG "
+            "(jumlah bungkus × harga Master Harga). Peringkat 1 adalah rasio "
+            "terendah dan paling efisien; fee supervisi dan management fee "
+            "tidak termasuk. SPG tanpa omzet ditampilkan tanpa peringkat."
+        )
+        if spg_cost_ratio.empty:
+            st.info("Tidak ada data SPG pada filter yang dipilih.")
+        else:
+            st.dataframe(
+                _prepare_spg_cost_ratio_display(spg_cost_ratio),
                 width="stretch",
                 hide_index=True,
             )
