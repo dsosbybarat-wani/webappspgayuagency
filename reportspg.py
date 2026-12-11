@@ -7509,6 +7509,11 @@ def _previous_calendar_month_range(reference_date: date) -> tuple[date, date]:
     return previous_month_start, previous_month_end
 
 
+def _spg_of_month_performance_label(reference_date: date) -> str:
+    period_start, _ = _previous_calendar_month_range(reference_date)
+    return f"{BUDGET_MONTH_NAMES[period_start.month - 1]} {period_start.year}"
+
+
 def _derive_spg_of_the_month_winner(
     sales: pd.DataFrame,
     scheduled_days: pd.DataFrame,
@@ -7570,7 +7575,7 @@ def render_spg_of_the_month_banner() -> None:
         )
         return
 
-    month_label = BUDGET_MONTH_NAMES[today.month - 1]
+    month_label = _spg_of_month_performance_label(today)
     image = get_spg_photo_bytes(winner["name"])
     with st.container(border=True):
         image_column, detail_column = st.columns([0.25, 0.75])
@@ -7581,10 +7586,10 @@ def render_spg_of_the_month_banner() -> None:
                 st.markdown("## 👤")
                 st.caption("Foto belum diunggah")
         with detail_column:
-            st.markdown(f"### 🏆 SPG of The Month · {month_label} {today.year}")
+            st.markdown(f"### 🏆 SPG of The Month · {month_label}")
             st.markdown(f"## {escape(winner['name'])}")
             st.caption(
-                f"Peringkat berdasarkan leaderboard bulan sebelumnya "
+                f"Peringkat berdasarkan leaderboard {month_label} "
                 f"({winner['previous_period_start']} s.d. "
                 f"{winner['previous_period_end']}); hanya SPG dengan hari "
                 f"berjadwal di atas rata-rata {winner['average_shift_days']:.2f} "
