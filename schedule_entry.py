@@ -685,10 +685,6 @@ def get_scheduled_slots_for_date(target_date: date | None = None) -> list[dict]:
 # Source: schedule_entry.py
 SCHEDULE_FILE = JADWAL_SPG_FILE
 SCHEDULE_DETAIL_FILE = "jadwal_spg_detail.json"
-SCHEDULE_AUDIT_FILE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "jadwal_spg_audit.json",
-)
 TEAM_NAMES_FILE = "master_nama_team.json"
 TEAM_BRANDS_FILE = "master_team_brand.json"
 BRANDS_FILE = "master_brand_rokok.json"
@@ -724,42 +720,7 @@ def _backup_schedule_change(reason: str) -> None:
             st.warning(f"Jadwal tersimpan, tetapi backup tertunda: {exc}")
 
 
-def _schedule_audit_read_path() -> str:
-    if os.path.exists(SCHEDULE_AUDIT_FILE):
-        return SCHEDULE_AUDIT_FILE
-    legacy_path = os.path.abspath("jadwal_spg_audit.json")
-    return legacy_path if os.path.exists(legacy_path) else SCHEDULE_AUDIT_FILE
-
-
-def _schedule_attribution_label(audit) -> str | None:
-    if not isinstance(audit, dict):
-        return None
-    updated_by = str(audit.get("updated_by") or "").strip()
-    updated_at = audit.get("updated_at")
-    if not updated_by or not updated_at:
-        return None
-    try:
-        updated_at = datetime.fromisoformat(str(updated_at))
-    except ValueError:
-        return None
-    return (
-        f"Terakhir diperbarui oleh {updated_by}: "
-        f"{updated_at.strftime('%d-%m-%Y %H:%M WIB')}"
-    )
-
-
-def render_schedule_save_confirmation() -> None:
-    message = st.session_state.pop("schedule_save_confirmation", None)
-    if message:
-        st.success(message)
-
-
 def schedule_last_updated_label() -> str:
-    audit = read_json(_schedule_audit_read_path(), {})
-    label = _schedule_attribution_label(audit)
-    if label:
-        return label
-
     mtimes = []
     for path in (SCHEDULE_FILE, SCHEDULE_DETAIL_FILE):
         try:
@@ -803,37 +764,12 @@ def load_schedule():
     return flat_schedule[0] if flat_schedule else frame
 
 
-def save_schedule(frame, updated_by="sistem"):
-    editor_name = str(updated_by or "").strip() or "sistem"
-    updated_at = datetime.now(timezone.utc).astimezone(
-        timezone(timedelta(hours=7))
-    )
+def save_schedule(frame):
     try:
         write_dataframe_atomic(frame, SCHEDULE_FILE)
     except Exception as exc:
         st.error(f"Gagal menyimpan {SCHEDULE_FILE}: {exc}")
         return False
-    try:
-        write_json_atomic(
-            SCHEDULE_AUDIT_FILE,
-            {
-                "updated_by": editor_name,
-                "updated_at": updated_at.isoformat(),
-            },
-        )
-    except Exception as exc:
-        st.error(f"Jadwal tersimpan, tetapi atribusi perubahan gagal disimpan: {exc}")
-        _backup_schedule_change("Jadwal SPG")
-        return False
-    attribution = _schedule_attribution_label(
-        {
-            "updated_by": editor_name,
-            "updated_at": updated_at.isoformat(),
-        }
-    )
-    confirmation = f"Jadwal berhasil disimpan. {attribution}"
-    st.session_state["schedule_save_confirmation"] = confirmation
-    st.success(confirmation)
     _backup_schedule_change("Jadwal SPG")
     return True
 
@@ -1905,10 +1841,6 @@ def render_today_add_schedule_form(schedule, city_col, district_col, work_date, 
                 key=f"today_add_brands_{team}_{brand_options_key}",
                 help="Pilihan merek mengikuti alokasi pada Master Team & Brand.",
             )
-        editor_name = st.text_input(
-            "Nama yang mengubah jadwal",
-            key="today_add_schedule_editor",
-        )
         submit = st.form_submit_button(
             "💾 Simpan Jadwal Mendadak",
             type="primary",
@@ -1922,9 +1854,6 @@ def render_today_add_schedule_form(schedule, city_col, district_col, work_date, 
         return
     if not brands:
         st.warning("Pilih minimal satu merek rokok yang dibawa.")
-        return
-    if not editor_name.strip():
-        st.warning("Isi nama yang mengubah jadwal sebelum menyimpan.")
         return
 
     updated, conflicts = add_assignments(
@@ -1942,7 +1871,7 @@ def render_today_add_schedule_form(schedule, city_col, district_col, work_date, 
             + ", ".join(conflicts)
         )
         return
-    if save_schedule(updated, updated_by=editor_name):
+    if save_schedule(updated):
         updated_details = store_assignment_details(
             details,
             [work_date],
@@ -1966,7 +1895,6 @@ def render_today_schedule_editor(
     work_date: date,
     show_add_form: bool = True,
 ) -> None:
-    render_schedule_save_confirmation()
     schedule = load_schedule()
     city_col, district_col = find_meta_columns(schedule)
     if schedule.empty or not city_col or not district_col:
@@ -2073,10 +2001,6 @@ def render_today_schedule_editor(
                     key=f"today_brands_{entry_id}_{edited_team}",
                     help="Pilihan merek mengikuti alokasi pada Master Team & Brand.",
                 )
-                editor_name = st.text_input(
-                    "Nama yang mengubah jadwal",
-                    key=f"today_editor_{entry_id}",
-                )
                 save_clicked = st.form_submit_button(
                     "💾 Simpan Perubahan",
                     type="primary",
@@ -2086,9 +2010,6 @@ def render_today_schedule_editor(
             if save_clicked:
                 if not edited_brands:
                     st.warning("Pilih minimal satu merek rokok yang dibawa.")
-                    continue
-                if not editor_name.strip():
-                    st.warning("Isi nama yang mengubah jadwal sebelum menyimpan.")
                     continue
                 schedule.at[entry["row"], entry["date_col"]] = edited_team
                 assignment_id = assignment_key(
@@ -2105,7 +2026,7 @@ def render_today_schedule_editor(
                     "vehicle": entry["vehicle"],
                     "brands": list(edited_brands),
                 }
-                if save_schedule(schedule, updated_by=editor_name) and save_details(details):
+                if save_schedule(schedule) and save_details(details):
                     st.success("Jadwal berhasil diperbarui.")
                     st.rerun()
 
@@ -2117,8 +2038,6 @@ def render_today_schedule_editor(
 
 
 def render_schedule_entry():
-    st.caption(schedule_last_updated_label())
-    render_schedule_save_confirmation()
     schedule = load_schedule()
     city_col, district_col = find_meta_columns(schedule)
     details = load_details()
@@ -2201,23 +2120,17 @@ def render_schedule_entry():
                     key=f"new_workday_brands_{team}",
                     help="Pilihan merek mengikuti alokasi pada Master Team & Brand.",
                 )
-            editor_name = st.text_input(
-                "Nama yang mengubah jadwal",
-                key="new_workday_editor",
-            )
             submit_day = st.form_submit_button("💾 Simpan Jadwal Hari Ini", type="primary")
         if submit_day:
             if not districts:
                 st.warning("Pilih minimal satu sektor/kecamatan terlebih dahulu.")
             elif not brands:
                 st.warning("Pilih minimal satu merek rokok yang dibawa.")
-            elif not editor_name.strip():
-                st.warning("Isi nama yang mengubah jadwal sebelum menyimpan.")
             else:
                 updated, conflicts = add_assignments(schedule.copy(), city_col, district_col, [work_date], city, districts, team)
                 if conflicts:
                     st.error("Sudah ada jadwal pada lokasi dan tanggal berikut: " + ", ".join(conflicts))
-                elif save_schedule(updated, updated_by=editor_name):
+                elif save_schedule(updated):
                     details = store_assignment_details(
                         details, [work_date], city, districts, team, vehicle, brands,
                         spg_1=spg1_name, spg_2=spg2_name, supervisi=supervisi_name,
@@ -2376,10 +2289,6 @@ def render_schedule_entry():
                                 "Rokok yang dibawa", _get_brands(edited_team), default=default_brands,
                                 key=f"brands_{entry_id}", help="Pilihan merek mengikuti alokasi Master Team & Brand.",
                             )
-                        editor_name = st.text_input(
-                            "Nama yang mengubah jadwal",
-                            key=f"editor_{entry_id}",
-                        )
                         save_col, delete_col = st.columns(2)
                         with save_col:
                             save_clicked = st.form_submit_button("💾 Simpan Perubahan", type="primary", use_container_width=True)
@@ -2387,9 +2296,7 @@ def render_schedule_entry():
                             delete_clicked = st.form_submit_button("🗑️ Hapus Jadwal Ini", use_container_width=True)
 
                     if save_clicked:
-                        if not editor_name.strip():
-                            st.warning("Isi nama yang mengubah jadwal sebelum menyimpan.")
-                        elif not str(edited_district).strip():
+                        if not str(edited_district).strip():
                             st.warning("Sektor / Kecamatan wajib diisi.")
                         elif not edited_brands:
                             st.warning("Pilih minimal satu merek rokok.")
@@ -2436,26 +2343,22 @@ def render_schedule_entry():
                                     "vehicle": edited_vehicle,
                                     "brands": list(edited_brands),
                                 }
-                                if save_schedule(schedule, updated_by=editor_name) and save_details(details):
+                                if save_schedule(schedule) and save_details(details):
                                     st.success("Jadwal, personel, kendaraan, dan brand berhasil diperbarui.")
                                     st.rerun()
 
                     if delete_clicked:
-                        if not editor_name.strip():
-                            st.warning("Isi nama yang mengubah jadwal sebelum menghapus.")
-                        else:
-                            schedule.at[entry["row"], entry["date_col"]] = "-"
-                            details.pop(assignment_key(entry["date"], entry["city"], entry["district"]), None)
-                            if save_schedule(schedule, updated_by=editor_name) and save_details(details):
-                                st.success("Jadwal berhasil dihapus.")
-                                st.rerun()
+                        schedule.at[entry["row"], entry["date_col"]] = "-"
+                        details.pop(assignment_key(entry["date"], entry["city"], entry["district"]), None)
+                        if save_schedule(schedule) and save_details(details):
+                            st.success("Jadwal berhasil dihapus.")
+                            st.rerun()
 
     if st.button("🔄 Muat Ulang Jadwal", key="reload_schedule"):
         st.rerun()
 
     with tab_excel:
         st.markdown("#### Unduh dan unggah jadwal melalui Excel")
-        st.caption(schedule_last_updated_label())
         st.caption(
             "Mendukung file format baru dengan kolom: Tanggal, Nama Team, Nama SPG 1, Nama SPG 2, "
             "Nama Supervisi, Kendaraan / Plat Nomor, Kota, dan Sektor. "
@@ -2519,11 +2422,6 @@ def render_schedule_entry():
                 )
                 st.warning("Tindakan ini mengganti seluruh jadwal aktif dengan isi file di atas.")
                 uploaded_team_names = schedule_team_names(upload_frame, upload_date_cols)
-                upload_editor_name = st.text_input(
-                    "Nama yang mengunggah / mengubah jadwal",
-                    key="schedule_upload_editor",
-                    help="Nama ini akan dicatat sebagai pihak yang terakhir memperbarui jadwal.",
-                )
                 if len(uploaded_team_names) > 20:
                     st.error("File jadwal berisi lebih dari 20 team; jumlah maksimum yang didukung adalah 20.")
                 elif not uploaded_team_names:
@@ -2532,7 +2430,6 @@ def render_schedule_entry():
                     "Ganti Jadwal Aktif dengan File Excel Ini",
                     type="primary",
                     key="confirm_schedule_excel_upload",
-                    disabled=not upload_editor_name.strip(),
                 ) and 0 < len(uploaded_team_names) <= 20:
                     if isinstance(extra_payload, dict) and extra_payload.get("format") == "flat_personnel":
                         updated_details = extra_payload.get("details", {})
@@ -2568,7 +2465,7 @@ def render_schedule_entry():
                                         saved["brands"] = brands_for_team(saved["team"])
                                     updated_details[key] = saved
 
-                    if save_schedule(upload_frame, updated_by=upload_editor_name):
+                    if save_schedule(upload_frame):
                         if save_details(updated_details):
                             sync_ok, sync_info = sync_masters_from_schedule_upload(
                                 uploaded_team_names=uploaded_team_names,
