@@ -772,6 +772,9 @@ def _render_supervisi_geotag_compliance(
     )
 
 
+FALLBACK_TARGET_SPG = 40
+
+
 def _try_import_reportspg():
     """Import fungsi dari reportspg secara aman (hindari circular import di top-level)."""
     try:
@@ -1047,6 +1050,69 @@ def build_target_per_spg(df_sales: pd.DataFrame, start_date, end_date) -> pd.Dat
     )
 
 
+def build_target_per_spg_murni(df_sales: pd.DataFrame, start_date, end_date) -> pd.DataFrame:
+    """Target vs realisasi murni per SPG (tanpa kolom team & brand).
+
+    Target per hari = jumlah target_spg dari brand/grup unik yang dijual SPG
+    hari itu (brand satu grup dihitung sekali); target periode = jumlah target
+    harian pada hari SPG berjualan. Berbasis penjualan, bukan jadwal.
+    """
+    if df_sales is None or df_sales.empty:
+        return pd.DataFrame()
+
+    master_data = _load_master_target_brand()
+
+    work = df_sales.dropna(subset=["Tanggal_Date", "Nama_SPG"]).copy()
+    if work.empty:
+        return pd.DataFrame()
+    work["Jumlah_Bungkus"] = pd.to_numeric(work["Jumlah_Bungkus"], errors="coerce").fillna(0)
+
+    def _group_and_target(brand: str) -> tuple[str, int]:
+        entry = _get_brand_target_entry(master_data, str(brand)) or {}
+        group = str(entry.get("group") or "").strip()
+        if group == "Black_Siro_Kuro":
+            group = "Black_Matcha"
+        key = f"GRP::{group}" if group else f"BRD::{str(brand).strip().casefold()}"
+        target = entry.get("target_spg")
+        return key, int(target) if target is not None else FALLBACK_TARGET_SPG
+
+    brands = work["Brand_Rokok"].dropna().astype(str).str.strip().unique()
+    lookup = {b: _group_and_target(b) for b in brands}
+    work = work[work["Brand_Rokok"].astype(str).str.strip().isin(lookup)].copy()
+    work["_gkey"] = work["Brand_Rokok"].astype(str).str.strip().map(lambda b: lookup[b][0])
+    work["_gtarget"] = work["Brand_Rokok"].astype(str).str.strip().map(lambda b: lookup[b][1])
+
+    # Target per SPG per hari = jumlah target dari grup/brand unik yang dijual hari itu
+    # (brand satu grup dihitung sekali; bila target anggota grup berbeda, dipakai yang tertinggi).
+    per_day = (
+        work.groupby(["Nama_SPG", "Tanggal_Date", "_gkey"], dropna=False)["_gtarget"]
+        .max().reset_index()
+    )
+    target_by_day = per_day.groupby(["Nama_SPG", "Tanggal_Date"], as_index=False)["_gtarget"].sum()
+    target_by_day = target_by_day.rename(columns={"_gtarget": "Target_Harian"})
+
+    grouped = (
+        work.groupby("Nama_SPG", dropna=False)
+        .agg(
+            Realisasi_Bungkus=("Jumlah_Bungkus", "sum"),
+            Hari_Aktif=("Tanggal_Date", "nunique"),
+        )
+        .reset_index()
+    )
+    target_total = target_by_day.groupby("Nama_SPG", as_index=False)["Target_Harian"].sum().rename(
+        columns={"Target_Harian": "Target_Periode"}
+    )
+    grouped = grouped.merge(target_total, on="Nama_SPG", how="left")
+    grouped["Target_Periode"] = grouped["Target_Periode"].fillna(0).astype(int)
+    grouped["Pencapaian_%"] = (
+        grouped["Realisasi_Bungkus"] / grouped["Target_Periode"].replace(0, pd.NA) * 100
+    ).round(1)
+    grouped["Status"] = grouped["Pencapaian_%"].apply(
+        lambda v: "✅ Achieved" if pd.notna(v) and v >= 100 else "❌ Not Achieved"
+    )
+    return grouped.sort_values(["Pencapaian_%", "Realisasi_Bungkus"], ascending=[False, False])
+
+
 def render_target_per_spg(df_sales, start_date, end_date) -> None:
     st.markdown("### 🎯 Target vs Realisasi per SPG")
     st.caption(
@@ -1066,12 +1132,27 @@ def render_target_per_spg(df_sales, start_date, end_date) -> None:
     c2.metric("✅ Achieved", n_achieved)
     c3.metric("❌ Not Achieved", n_total - n_achieved)
 
-    st.markdown("#### 📊 Tabel Target vs Realisasi")
+    st.markdown("#### 📊 Tabel Target vs Realisasi (detail Team)")
     _render_toggle_table(
         df_target, "eval_adv_tbl_target_spg",
-        "Tabel Target per SPG",
+        "Tabel Target vs Realisasi (detail Team)",
         width="stretch", hide_index=True,
     )
+
+    st.markdown("#### 👤 Tabel Target vs Realisasi Per SPG")
+    st.caption(
+        "Murni per SPG: semua team dan brand yang dijual digabung. Target = jumlah target "
+        "harian (brand satu grup dihitung sekali per hari) pada hari SPG berjualan."
+    )
+    df_target_spg = build_target_per_spg_murni(df_sales, start_date, end_date)
+    if df_target_spg.empty:
+        st.info("Belum ada data untuk tabel Target vs Realisasi per SPG.")
+    else:
+        _render_toggle_table(
+            df_target_spg, "eval_adv_tbl_target_spg_murni",
+            "Tabel Target vs Realisasi Per SPG",
+            width="stretch", hide_index=True,
+        )
 
     st.markdown("#### ⚠️ SPG yang Belum Mencapai Target")
     df_below = df_target[df_target["Status"].str.startswith("❌")]

@@ -41,7 +41,7 @@ def _render_toggle_table(data, state_key: str, title: str, **kwargs) -> None:
         st.caption(f"📋 {title}")
     with col_btn:
         label = "🙈 Unview Tabel" if is_visible else "👁️ View Tabel"
-        if st.button(label, key=f"btn_toggle_{state_key}", use_container_width=True):
+        if st.button(label, key=f"btn_toggle_{state_key}", width="stretch"):
             st.session_state[state_key] = not is_visible
             st.rerun()
     if st.session_state.get(state_key, False):
@@ -341,7 +341,10 @@ def _compliance_batas_lkk(df_supervisi: pd.DataFrame) -> pd.DataFrame:
     if df_supervisi is None or df_supervisi.empty:
         return pd.DataFrame()
     work = df_supervisi.copy()
-    work["Waktu_Dt"] = pd.to_datetime(work["Waktu"], errors="coerce")
+    work["Waktu_Dt"] = pd.to_datetime(
+        work["Waktu"].astype(str).str.replace(r"\s*\(WIB\)\s*$", "", regex=True),
+        errors="coerce",
+    )
     work["Warkop_LKK"] = work["Warkop_LKK"].fillna("").astype(str).str.strip()
     work = work[
         work["Waktu_Dt"].notna()
@@ -349,7 +352,15 @@ def _compliance_batas_lkk(df_supervisi: pd.DataFrame) -> pd.DataFrame:
     ]
     if work.empty:
         return pd.DataFrame()
-    work["Minggu"] = work["Waktu_Dt"].dt.to_period("W").astype(str)
+    # Minggu Sabtu–Jumat, sama dengan _custom_week_ending() di reportspg.py
+    # (dasar kuota 2x kunjungan LKK per minggu).
+    week_end = work["Waktu_Dt"].dt.normalize() + pd.to_timedelta(
+        (4 - work["Waktu_Dt"].dt.weekday) % 7, unit="D"
+    )
+    week_start = week_end - pd.Timedelta(days=6)
+    work["Minggu"] = (
+        week_start.dt.strftime("%Y-%m-%d") + "/" + week_end.dt.strftime("%Y-%m-%d")
+    )
     grouped = (
         work.groupby(["Minggu", "Warkop_LKK"], dropna=False)
         .size().reset_index(name="Jumlah_Kunjungan")
@@ -390,6 +401,15 @@ def _build_lkk_success_rate(
         work["_city_key"] = work["Kota_Kab"].map(_normalize_name)
         work["_district_key"] = work["Kecamatan"].map(_normalize_name)
         work["_warkop_key"] = work["Warkop_LKK"].map(_normalize_name)
+        if "Tanggal_Date" in work.columns:
+            visit_dt = pd.to_datetime(work["Tanggal_Date"], errors="coerce")
+        else:
+            waktu = work.get("Waktu", pd.Series("", index=work.index))
+            visit_dt = pd.to_datetime(
+                waktu.astype(str).str.replace(r"\s*\(WIB\)\s*$", "", regex=True),
+                errors="coerce",
+            )
+        work["_visit_date"] = visit_dt.dt.date
         return work
 
     sales = prepare_source(df_sales)
@@ -445,7 +465,8 @@ def _build_lkk_success_rate(
     if sales_agg.empty and contacts_agg.empty:
         return pd.DataFrame(columns=display_columns + [
             "Transaksi_Pembelian", "Total_Bungkus", "Kontak_Konsumen",
-            "Success_Rate_Persen",
+            "Success_Rate_Persen", "Jumlah_Kunjungan",
+            "Rata2_Transaksi_per_Kunjungan",
         ])
 
     result = sales_agg.merge(
@@ -470,6 +491,34 @@ def _build_lkk_success_rate(
         .mul(100)
         .round(1)
     )
+    # Jumlah kunjungan = jumlah hari berbeda tim mengunjungi titik LKK tersebut
+    # (gabungan tanggal transaksi SPG dan tanggal kontak supervisi) pada rentang terpilih.
+    visit_frames = [
+        frame[key_columns + ["_visit_date"]]
+        for frame in (sales, contacts)
+        if not frame.empty
+    ]
+    if visit_frames:
+        visit_counts = (
+            pd.concat(visit_frames, ignore_index=True)
+            .dropna(subset=["_visit_date"])
+            .drop_duplicates()
+            .groupby(key_columns, dropna=False)
+            .size()
+            .rename("Jumlah_Kunjungan")
+            .reset_index()
+        )
+        result = result.merge(visit_counts, on=key_columns, how="left")
+    else:
+        result["Jumlah_Kunjungan"] = 0
+    result["Jumlah_Kunjungan"] = (
+        pd.to_numeric(result["Jumlah_Kunjungan"], errors="coerce").fillna(0).astype(int)
+    )
+    result["Rata2_Transaksi_per_Kunjungan"] = (
+        result["Transaksi_Pembelian"]
+        .div(result["Jumlah_Kunjungan"].where(result["Jumlah_Kunjungan"].ne(0)))
+        .round(1)
+    )
     return result[
         display_columns
         + [
@@ -477,6 +526,8 @@ def _build_lkk_success_rate(
             "Total_Bungkus",
             "Kontak_Konsumen",
             "Success_Rate_Persen",
+            "Jumlah_Kunjungan",
+            "Rata2_Transaksi_per_Kunjungan",
         ]
     ].sort_values(
         ["Total_Bungkus", "Transaksi_Pembelian"],
@@ -492,7 +543,9 @@ def render_lkk_success_rate(
     st.markdown("### 🎯 Success Rate Penjualan vs Kontak Konsumen per Titik LKK")
     st.caption(
         "Dibandingkan per team dan titik LKK. Success rate = transaksi pembelian "
-        "dibagi jumlah kontak konsumen supervisi; total bungkus menggabungkan semua brand."
+        "dibagi jumlah kontak konsumen supervisi; total bungkus menggabungkan semua brand. "
+        "Jumlah Kunjungan = jumlah hari titik dikunjungi pada rentang terpilih; "
+        "Rata2 Transaksi / Kunjungan = transaksi pembelian dibagi jumlah kunjungan."
     )
 
     report = _build_lkk_success_rate(df_sales, df_supervisi)
@@ -545,6 +598,8 @@ def render_lkk_success_rate(
             "Transaksi_Pembelian": "Transaksi Pembelian",
             "Total_Bungkus": "Total Bungkus (Semua Brand)",
             "Kontak_Konsumen": "Kontak Konsumen",
+            "Jumlah_Kunjungan": "Jumlah Kunjungan",
+            "Rata2_Transaksi_per_Kunjungan": "Rata2 Transaksi / Kunjungan",
         }
     )
     st.markdown("#### 🏆 Top 10 Titik LKK berdasarkan Total Penjualan")
@@ -559,9 +614,11 @@ def render_lkk_success_rate(
                 "Total Bungkus (Semua Brand)",
                 "Kontak Konsumen",
                 "Success Rate",
+                "Jumlah Kunjungan",
+                "Rata2 Transaksi / Kunjungan",
             ]
         ],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -574,6 +631,8 @@ def render_lkk_success_rate(
             "Transaksi_Pembelian": "Transaksi Pembelian",
             "Total_Bungkus": "Total Bungkus (Semua Brand)",
             "Kontak_Konsumen": "Kontak Konsumen",
+            "Jumlah_Kunjungan": "Jumlah Kunjungan",
+            "Rata2_Transaksi_per_Kunjungan": "Rata2 Transaksi / Kunjungan",
         }
     )
     _render_toggle_table(
@@ -587,11 +646,13 @@ def render_lkk_success_rate(
                 "Total Bungkus (Semua Brand)",
                 "Kontak Konsumen",
                 "Success Rate",
+                "Jumlah Kunjungan",
+                "Rata2 Transaksi / Kunjungan",
             ]
         ],
         "eval_tbl_lkk_success_rate",
         "Data Lengkap Success Rate per Titik LKK",
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 # ---------------------------------------------------------------------------
@@ -873,7 +934,7 @@ def _render_jam_efektif_block(
                 st.bar_chart(
                     quarter_summary.set_index("Interval")["Total_Bungkus"],
                     color="#ad3540",
-                    use_container_width=True,
+                    width="stretch",
                 )
                 quarter_display = quarter_summary.copy()
                 quarter_display["Persentase_Kontribusi"] = (
@@ -889,12 +950,12 @@ def _render_jam_efektif_block(
     with tab2:
         st.bar_chart(
             _chart_jam_efektif(summary, "Jumlah_Transaksi"),
-            color="#547f91", use_container_width=True,
+            color="#547f91", width="stretch",
         )
     with tab3:
         st.line_chart(
             _chart_jam_efektif(summary, "Rata2_Bungkus_per_Transaksi"),
-            color="#16a34a", use_container_width=True,
+            color="#16a34a", width="stretch",
         )
 
     display = summary.copy()
@@ -905,7 +966,7 @@ def _render_jam_efektif_block(
         display,
         f"{state_prefix}_table_{selected}",
         "Tabel Ringkasan per Interval Jam",
-        use_container_width=True, hide_index=True,
+        width="stretch", hide_index=True,
     )
 
     st.markdown("**Insight cepat (3 jam teratas):**")
@@ -1047,7 +1108,7 @@ def render_compliance_report(
             _render_toggle_table(
                 df_hadir, "eval_tbl_kehadiran",
                 "Tabel Kehadiran vs Jadwal",
-                use_container_width=True, hide_index=True,
+                width="stretch", hide_index=True,
             )
     else:
         st.info("Tidak ada data jadwal pada rentang tanggal ini.")
@@ -1062,7 +1123,7 @@ def render_compliance_report(
         _render_toggle_table(
             df_jam, "eval_tbl_jam_kerja",
             "Tabel Jam Kerja SPG",
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
     # 3. Durasi Kunjungan
@@ -1086,7 +1147,7 @@ def render_compliance_report(
         _render_toggle_table(
             df_durasi, "eval_tbl_durasi",
             "Tabel Durasi Kunjungan",
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
     # 4. Batas Kunjungan LKK
@@ -1105,7 +1166,7 @@ def render_compliance_report(
         _render_toggle_table(
             df_lkk, "eval_tbl_lkk",
             "Tabel Batas Kunjungan LKK",
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
 
@@ -1427,7 +1488,7 @@ def render_data_integrity_report(df_sales: pd.DataFrame, start_date, end_date) -
         _render_toggle_table(
             df_gps, "eval_tbl_gps",
             "Tabel GPS Kosong",
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
     # 2. Entry luar jam
@@ -1440,7 +1501,7 @@ def render_data_integrity_report(df_sales: pd.DataFrame, start_date, end_date) -
         _render_toggle_table(
             df_jam, "eval_tbl_jam",
             "Tabel Entry Luar Jam",
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
     # 3. Duplikat No HP
@@ -1453,7 +1514,7 @@ def render_data_integrity_report(df_sales: pd.DataFrame, start_date, end_date) -
         _render_toggle_table(
             df_dup, "eval_tbl_dup",
             "Tabel Duplikat No HP",
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
     # 4. No HP invalid
@@ -1466,7 +1527,7 @@ def render_data_integrity_report(df_sales: pd.DataFrame, start_date, end_date) -
         _render_toggle_table(
             df_hp, "eval_tbl_hp",
             "Tabel No HP Tidak Wajar",
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
     # 5. Entry bertumpuk
@@ -1479,7 +1540,7 @@ def render_data_integrity_report(df_sales: pd.DataFrame, start_date, end_date) -
         _render_toggle_table(
             df_tumpuk, "eval_tbl_tumpuk",
             "Tabel Entry Bertumpuk",
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
     # 6. Brand tidak terdaftar
@@ -1492,7 +1553,7 @@ def render_data_integrity_report(df_sales: pd.DataFrame, start_date, end_date) -
         _render_toggle_table(
             df_brand, "eval_tbl_brand",
             "Tabel Brand Tidak Terdaftar",
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
     # 7. Warkop tidak terdaftar
@@ -1516,7 +1577,7 @@ def render_data_integrity_report(df_sales: pd.DataFrame, start_date, end_date) -
         _render_toggle_table(
             df_wrk, "eval_tbl_wrk",
             "Tabel Warkop Tidak Terdaftar",
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
 
