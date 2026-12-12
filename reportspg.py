@@ -1887,6 +1887,11 @@ def auto_restore_from_supabase_on_startup() -> dict:
     # Tandai "sedang berjalan" dulu agar sesi lain tidak ikut restore bersamaan.
     os.environ[_AUTO_RESTORE_ENV_KEY] = json.dumps({"status": "running"})
     result = _auto_restore_from_supabase_impl()
+    # Setelah snapshot master dipulihkan, putar ulang entry transaksi terbaru dari app_entries.
+    try:
+        result["replay"] = replay_supabase_entries_into_local()
+    except Exception as exc:
+        result["replay_error"] = str(exc)
     os.environ[_AUTO_RESTORE_ENV_KEY] = json.dumps(result)
     return result
 
@@ -2115,6 +2120,109 @@ def flush_supabase_entry_queue(queue_path=SUPABASE_ENTRY_QUEUE_FILE):
 def pending_supabase_entry_count(queue_path=SUPABASE_ENTRY_QUEUE_FILE):
     with _QUEUE_LOCK:
         return len(_read_queue(queue_path))
+
+def _norm_entry_cell(value) -> str:
+    text = str(value if value is not None else "").strip()
+    text = re.sub(r"\s*\(WIB\)\s*$", "", text, flags=re.IGNORECASE)
+    if re.fullmatch(r"-?\d+\.0+", text):
+        text = text.split(".")[0]
+    return text.casefold()
+
+
+def _entry_dedupe_key(row: dict, key_columns) -> tuple:
+    values = []
+    for column in key_columns:
+        cell = _norm_entry_cell(row.get(column, ""))
+        if column == "Waktu":
+            cell = cell[:19]
+        values.append(cell)
+    return tuple(values)
+
+
+def replay_supabase_entries_into_local() -> dict:
+    """Gabungkan entry penjualan SPG & kontak supervisi dari tabel Supabase `app_entries`
+    ke file CSV lokal (tanpa duplikat). Backup snapshot hanya dibuat saat master berubah,
+    sehingga setelah server restart data transaksi terbaru hanya ada di `app_entries`.
+    Aman dijalankan berulang (idempoten) dan tidak pernah menghapus baris lokal."""
+    supabase_url, supabase_key = get_supabase_config()
+    headers = {
+        "apikey": supabase_key,
+        "Authorization": f"Bearer {supabase_key}",
+    }
+    page_size = 1000
+    offset = 0
+    entries = []
+    while True:
+        response = requests.get(
+            f"{supabase_url}/rest/v1/app_entries",
+            params={
+                "select": "entry_type,data",
+                "order": "id.asc",
+                "limit": str(page_size),
+                "offset": str(offset),
+            },
+            headers=headers,
+            timeout=(10, 60),
+        )
+        response.raise_for_status()
+        page = response.json()
+        if not isinstance(page, list):
+            raise RuntimeError("Format respons app_entries tidak valid.")
+        entries.extend(item for item in page if isinstance(item, dict))
+        if len(page) < page_size:
+            break
+        offset += page_size
+
+    targets = {
+        "spg_sale": (
+            DB_FILE,
+            EXPECTED_COLUMNS,
+            ["Waktu", "Nama_SPG", "Warkop_LKK", "Brand_Rokok", "Nama_Konsumen", "No_HP", "Jumlah_Bungkus"],
+        ),
+        "supervisor_report": (
+            DB_SUPERVISI_KONTAK_FILE,
+            EXPECTED_SUPERVISI_COLUMNS,
+            ["Waktu", "Promotor", "Nama_Supervisi", "Warkop_LKK", "Jumlah_Kontak_Manual"],
+        ),
+    }
+    summary = {"fetched": len(entries), "added": {}}
+    for entry_type, (path, columns, key_columns) in targets.items():
+        incoming = [
+            item["data"]
+            for item in entries
+            if item.get("entry_type") == entry_type and isinstance(item.get("data"), dict)
+        ]
+        if not incoming:
+            summary["added"][entry_type] = 0
+            continue
+        if os.path.exists(path):
+            local_df = pd.read_csv(path, dtype=str, keep_default_na=False)
+        else:
+            local_df = pd.DataFrame(columns=columns)
+        for column in columns:
+            if column not in local_df.columns:
+                local_df[column] = ""
+        local_df = local_df[columns]
+        seen = {
+            _entry_dedupe_key(row, key_columns)
+            for row in local_df.to_dict("records")
+        }
+        new_rows = []
+        for data in incoming:
+            row = {column: ("" if data.get(column) is None else str(data.get(column))) for column in columns}
+            key = _entry_dedupe_key(row, key_columns)
+            if key in seen:
+                continue
+            seen.add(key)
+            new_rows.append(row)
+        summary["added"][entry_type] = len(new_rows)
+        if new_rows:
+            merged = pd.concat([local_df, pd.DataFrame(new_rows, columns=columns)], ignore_index=True)
+            write_dataframe_atomic(merged, path)
+    if any(summary["added"].values()):
+        st.cache_data.clear()
+    return summary
+
 
 def load_jadwal_spg():
     if os.path.exists(JADWAL_SPG_FILE):
