@@ -7070,7 +7070,7 @@ def _leaderboard_team_weight(team_name) -> float:
     return 1.0
 
 
-def _build_spg_date_range_leaderboard(
+def _compute_spg_date_range_leaderboard(
     sales,
     scheduled_days,
     start_date,
@@ -7115,7 +7115,7 @@ def _build_spg_date_range_leaderboard(
 
     # --- penilaian berbasis penjualan ---
     if sales is None or sales.empty:
-        return pd.DataFrame(), weekly_shifts
+        return pd.DataFrame(), weekly_shifts, pd.DataFrame()
     period_sales = sales[
         sales["Tanggal"].notna()
         & (sales["Tanggal"] >= start_date)
@@ -7125,7 +7125,7 @@ def _build_spg_date_range_leaderboard(
     if selected_spg_keys is not None:
         period_sales = period_sales[period_sales["SPG_Key"].isin(selected_spg_keys)]
     if period_sales.empty:
-        return pd.DataFrame(), weekly_shifts
+        return pd.DataFrame(), weekly_shifts, pd.DataFrame()
 
     if "Promotor" in period_sales.columns:
         period_sales["_Bobot"] = period_sales["Promotor"].map(_leaderboard_team_weight)
@@ -7217,7 +7217,19 @@ def _build_spg_date_range_leaderboard(
         .sort_values(["Nama_SPG", "Tanggal"])
         .reset_index(drop=True)
     )
-    ranking.attrs["detail_harian"] = detail
+    return ranking, weekly_shifts, detail
+
+
+def _build_spg_date_range_leaderboard(
+    sales,
+    scheduled_days,
+    start_date,
+    end_date,
+    selected_spg_keys=None,
+):
+    ranking, weekly_shifts, _ = _compute_spg_date_range_leaderboard(
+        sales, scheduled_days, start_date, end_date, selected_spg_keys
+    )
     return ranking, weekly_shifts
 
 
@@ -7835,7 +7847,7 @@ def render_admin_spg_leaderboard():
         f"{selected_end.strftime('%d-%m-%Y')}."
     )
 
-    all_ranking, all_weekly_shifts = _build_spg_date_range_leaderboard(
+    all_ranking, all_weekly_shifts, detail_harian = _compute_spg_date_range_leaderboard(
         sales,
         scheduled_days,
         selected_start,
@@ -7989,7 +8001,6 @@ def render_admin_spg_leaderboard():
             hide_index=True,
         )
 
-    detail_harian = all_ranking.attrs.get("detail_harian") if all_ranking is not None else None
     if isinstance(detail_harian, pd.DataFrame) and not detail_harian.empty:
         if selected_spg_keys is not None:
             detail_harian = detail_harian[
