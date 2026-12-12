@@ -4562,6 +4562,9 @@ def render_admin_dashboard():
         df_lb_filtered = df_all_users.copy()
         if filter_lb_team:
             df_lb_filtered = df_lb_filtered[df_lb_filtered["Promotor"].isin(filter_lb_team)]
+        df_lb_filtered = df_lb_filtered[
+            ~df_lb_filtered["Promotor"].map(_is_excluded_evaluation_team)
+        ]
 
         if not df_lb_filtered.empty:
             df_team_leaderboard = (
@@ -6895,6 +6898,15 @@ def render_admin_schedule():
     st.stop()
 
 
+EXCLUDED_EVALUATION_TEAM_KEYWORDS = ("forte",)
+
+
+def _is_excluded_evaluation_team(team_name) -> bool:
+    """Team yang dikeluarkan dari leaderboard & penilaian SPG (omset maupun target)."""
+    label = str(team_name or "").casefold()
+    return any(keyword in label for keyword in EXCLUDED_EVALUATION_TEAM_KEYWORDS)
+
+
 def _custom_week_ending(value):
     parsed = pd.to_datetime(value, errors="coerce")
     if pd.isna(parsed):
@@ -6908,6 +6920,8 @@ def _get_spg_schedule_data():
     shift_targets = {}
     for key, record in load_details().items():
         if not isinstance(record, dict):
+            continue
+        if _is_excluded_evaluation_team(record.get("team", "")):
             continue
         date_value = record.get("tanggal") or str(key).split("|", 1)[0]
         parsed_date = pd.to_datetime(date_value, errors="coerce")
@@ -7044,6 +7058,18 @@ def _get_spg_schedule_data():
     return scheduled_days, weekly_shifts
 
 
+# Bobot penilaian leaderboard per kata kunci nama team (target kecil -> bobot setengah).
+LEADERBOARD_TEAM_WEIGHTS = {"shamrock": 0.5}
+
+
+def _leaderboard_team_weight(team_name) -> float:
+    label = str(team_name or "").casefold()
+    for keyword, weight in LEADERBOARD_TEAM_WEIGHTS.items():
+        if keyword in label:
+            return weight
+    return 1.0
+
+
 def _build_spg_date_range_leaderboard(
     sales,
     scheduled_days,
@@ -7051,124 +7077,147 @@ def _build_spg_date_range_leaderboard(
     end_date,
     selected_spg_keys=None,
 ):
-    selected_days = scheduled_days[
-        scheduled_days["Tanggal"].between(start_date, end_date)
-    ].copy()
-    if selected_days.empty:
-        return pd.DataFrame(), pd.DataFrame(
-            columns=["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]
-        )
+    """Leaderboard SPG dengan aturan yang sama seperti Evaluasi Personal › Target per SPG.
+
+    - Berbasis penjualan: hari dihitung hanya bila SPG punya penjualan pada hari itu
+      (sampai hari ini; tanggal mendatang tidak dihitung).
+    - Target per hari = jumlah target_spg dari grup/brand unik yang dijual hari itu
+      (brand satu grup dihitung sekali); brand tanpa aturan memakai default 40.
+    - Realisasi = total bungkus SPG pada rentang tanggal (team Forte sudah dikeluarkan).
+    Jadwal hanya dipakai untuk tabel "Jumlah Shift SPG per Minggu".
+    """
+    empty_weekly = pd.DataFrame(
+        columns=["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]
+    )
+    today = (datetime.utcnow() + timedelta(hours=7)).date()
     if selected_spg_keys is not None:
         selected_spg_keys = set(selected_spg_keys)
-        selected_days = selected_days[
-            selected_days["SPG_Key"].isin(selected_spg_keys)
+
+    # --- tabel shift per minggu (berbasis jadwal, sampai hari ini) ---
+    weekly_shifts = empty_weekly
+    if scheduled_days is not None and not scheduled_days.empty:
+        selected_days = scheduled_days[
+            scheduled_days["Tanggal"].between(start_date, end_date)
+            & (scheduled_days["Tanggal"] <= today)
         ].copy()
-        if selected_days.empty:
-            return pd.DataFrame(), pd.DataFrame(
-                columns=["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]
+        if selected_spg_keys is not None:
+            selected_days = selected_days[
+                selected_days["SPG_Key"].isin(selected_spg_keys)
+            ]
+        if not selected_days.empty:
+            weekly_shifts = (
+                selected_days.groupby(["Minggu_Akhir", "SPG_Key"], as_index=False)
+                .agg(
+                    Nama_SPG=("Nama_SPG", "first"),
+                    Jumlah_Shift=("Tanggal", "nunique"),
+                )[["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]]
             )
 
-    period_sales = sales[sales["Tanggal"].between(start_date, end_date)].copy()
+    # --- penilaian berbasis penjualan ---
+    if sales is None or sales.empty:
+        return pd.DataFrame(), weekly_shifts
+    period_sales = sales[
+        sales["Tanggal"].notna()
+        & (sales["Tanggal"] >= start_date)
+        & (sales["Tanggal"] <= end_date)
+        & (sales["Tanggal"] <= today)
+    ].copy()
     if selected_spg_keys is not None:
-        period_sales = period_sales[
-            period_sales["SPG_Key"].isin(selected_spg_keys)
-        ]
-    today = (datetime.utcnow() + timedelta(hours=7)).date()
-    recorded_today_shifts = period_sales.loc[
-        period_sales["Tanggal"] == today,
-        ["SPG_Key", "Tanggal"],
-    ]
-    completed_shift_keys = pd.concat(
-        [
-            selected_days.loc[
-                selected_days["Tanggal"] < today,
-                ["SPG_Key", "Tanggal"],
-            ],
-            recorded_today_shifts,
-        ],
-        ignore_index=True,
-    ).drop_duplicates()
-    completed_days = selected_days.merge(
-        completed_shift_keys,
-        on=["SPG_Key", "Tanggal"],
-        how="inner",
-    )
-    if completed_days.empty:
-        return pd.DataFrame(), pd.DataFrame(
-            columns=["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]
-        )
+        period_sales = period_sales[period_sales["SPG_Key"].isin(selected_spg_keys)]
+    if period_sales.empty:
+        return pd.DataFrame(), weekly_shifts
 
-    completed_shift_keys = completed_days[["SPG_Key", "Tanggal"]].drop_duplicates()
-    completed_sales = period_sales.merge(
-        completed_shift_keys,
-        on=["SPG_Key", "Tanggal"],
-        how="inner",
+    if "Promotor" in period_sales.columns:
+        period_sales["_Bobot"] = period_sales["Promotor"].map(_leaderboard_team_weight)
+    else:
+        period_sales["_Bobot"] = 1.0
+    period_sales["_Bungkus_W"] = period_sales["Jumlah_Bungkus"] * period_sales["_Bobot"]
+    period_sales["_Omset_W"] = period_sales["Omset_Rp"] * period_sales["_Bobot"]
+
+    target_lookup = {}
+    for brand in period_sales["Brand_Rokok"].dropna().astype(str).str.strip().unique():
+        rule = get_brand_target_rule(brand)
+        group = rule.get("group")
+        if group == "Black_Siro_Kuro":
+            group = "Black_Matcha"
+        key = f"GRP::{group}" if group else f"BRD::{normalize_brand_key(brand)}"
+        try:
+            target = max(0.0, float(_get_spg_target_for_brand(brand, default_val=40)))
+        except (TypeError, ValueError):
+            target = 0.0
+        target_lookup[brand] = (key, target)
+    brand_clean = period_sales["Brand_Rokok"].astype(str).str.strip()
+    period_sales["_Target_Key"] = brand_clean.map(
+        lambda b: target_lookup.get(b, (f"BRD::{b.casefold()}", 0.0))[0]
     )
-    weekly_shifts = (
-        completed_days.groupby(["Minggu_Akhir", "SPG_Key"], as_index=False)
-        .agg(
-            Nama_SPG=("Nama_SPG", "first"),
-            Jumlah_Shift=("Tanggal", "nunique"),
-        )[["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]]
+    period_sales["_Target_Value"] = brand_clean.map(
+        lambda b: target_lookup.get(b, ("", 0.0))[1]
     )
-    scheduled_weeks = (
-        weekly_shifts.groupby("SPG_Key", as_index=False)
-        .agg(
-            Nama_SPG=("Nama_SPG", "first"),
-            Minggu_Berjadwal=("Minggu_Akhir", "nunique"),
-        )
+    period_sales["_Target_Weighted"] = period_sales["_Target_Value"] * period_sales["_Bobot"]
+
+    per_day_group = (
+        period_sales.groupby(["SPG_Key", "Tanggal", "_Target_Key"], as_index=False)[
+            ["_Target_Value", "_Target_Weighted"]
+        ].max()
     )
-    scheduled_days_count = completed_days.groupby("SPG_Key", as_index=False).agg(
-        Hari_Berjadwal=("Tanggal", "nunique")
+    per_day = per_day_group.groupby(["SPG_Key", "Tanggal"], as_index=False)[
+        ["_Target_Value", "_Target_Weighted"]
+    ].sum()
+    scheduled_targets = per_day.groupby("SPG_Key", as_index=False).agg(
+        Target_SPG=("_Target_Value", "sum"),
+        Target_Dinilai=("_Target_Weighted", "sum"),
+        Hari_Berjadwal=("Tanggal", "nunique"),
     )
-    scheduled_weeks = scheduled_weeks.merge(
-        scheduled_days_count, on="SPG_Key", how="left"
+    sales_totals = period_sales.groupby("SPG_Key", as_index=False).agg(
+        Nama_SPG=("Nama_SPG", "first"),
+        Minggu_Berjadwal=("Minggu_Akhir", "nunique"),
+        Omset_Bungkus=("Jumlah_Bungkus", "sum"),
+        Bungkus_Dinilai=("_Bungkus_W", "sum"),
+        Omset_Rp=("Omset_Rp", "sum"),
+        Konsumen_Beli=("Nama_Konsumen", "count"),
     )
-    scheduled_targets = completed_days.groupby("SPG_Key", as_index=False).agg(
-        Target_SPG=("Target_SPG", "sum")
-    )
-    sales_totals = (
-        completed_sales.groupby("SPG_Key", as_index=False)
-        .agg(
-            Omset_Bungkus=("Jumlah_Bungkus", "sum"),
-            Omset_Rp=("Omset_Rp", "sum"),
-            Konsumen_Beli=("Nama_Konsumen", "count"),
-        )
-    )
-    performance = (
-        scheduled_weeks.merge(scheduled_targets, on="SPG_Key", how="left")
-        .merge(sales_totals, on="SPG_Key", how="left")
-    )
+    performance = sales_totals.merge(scheduled_targets, on="SPG_Key", how="left")
     performance["Target_Pencapaian"] = performance["Target_SPG"].fillna(0)
-    for column in (
-        "Hari_Berjadwal",
-        "Target_SPG",
-        "Omset_Bungkus",
-        "Omset_Rp",
-        "Konsumen_Beli",
-    ):
+    for column in ("Hari_Berjadwal", "Target_SPG", "Omset_Bungkus", "Omset_Rp", "Konsumen_Beli"):
         performance[column] = performance[column].fillna(0)
+    performance["Target_Dinilai"] = performance["Target_Dinilai"].fillna(0)
+    # Nilai capaian memakai bobot (Shamrock 0,5); angka target & bungkus yang ditampilkan tetap aktual.
     performance["Pencapaian_Target_Persen"] = (
-        performance["Omset_Bungkus"]
-        .div(
-            performance["Target_Pencapaian"].where(
-                performance["Target_Pencapaian"] > 0
-            )
-        )
+        performance["Bungkus_Dinilai"]
+        .div(performance["Target_Dinilai"].where(performance["Target_Dinilai"] > 0))
         .mul(100)
         .fillna(0)
     )
 
     ranking = performance.sort_values(
-        [
-            "Pencapaian_Target_Persen",
-            "Omset_Bungkus",
-            "Konsumen_Beli",
-            "Nama_SPG",
-        ],
+        ["Pencapaian_Target_Persen", "Omset_Bungkus", "Konsumen_Beli", "Nama_SPG"],
         ascending=[False, False, False, True],
     ).reset_index(drop=True)
     ranking.insert(0, "Peringkat", range(1, len(ranking) + 1))
+
+    # Rincian per SPG per hari (untuk audit target): brand dijual, target hari, bungkus.
+    detail = (
+        period_sales.groupby(["SPG_Key", "Tanggal"], as_index=False)
+        .agg(
+            Nama_SPG=("Nama_SPG", "first"),
+            Brand_Dijual=(
+                "Brand_Rokok",
+                lambda v: ", ".join(sorted({str(x).strip() for x in v if str(x).strip()})),
+            ),
+            Bungkus=("Jumlah_Bungkus", "sum"),
+            Bobot=("_Bobot", "min"),
+        )
+        .merge(
+            per_day[["SPG_Key", "Tanggal", "_Target_Value"]].rename(
+                columns={"_Target_Value": "Target_Hari"}
+            ),
+            on=["SPG_Key", "Tanggal"],
+            how="left",
+        )
+        .sort_values(["Nama_SPG", "Tanggal"])
+        .reset_index(drop=True)
+    )
+    ranking.attrs["detail_harian"] = detail
     return ranking, weekly_shifts
 
 
@@ -7636,6 +7685,10 @@ def _prepare_spg_leaderboard_sales(sales: pd.DataFrame) -> pd.DataFrame:
             ]
         )
     prepared = sales.copy()
+    if "Promotor" in prepared.columns:
+        prepared = prepared[
+            ~prepared["Promotor"].map(_is_excluded_evaluation_team)
+        ].copy()
     prepared["Nama_SPG"] = prepared["_Nama_SPG_Clean"]
     prepared["Tanggal"] = prepared["Tanggal_Date"]
     harga_map = load_harga_konsumen()
@@ -7751,11 +7804,10 @@ def render_admin_spg_leaderboard():
     st.markdown("## 🏆 Leaderboard SPG")
     st.caption(
         "Pencapaian dihitung dari total bungkus terjual ÷ total target SPG "
-        "pada shift yang sudah berjalan dalam rentang tanggal. Jadwal sebelum "
-        "hari ini dihitung; shift hari ini masuk setelah ada data penjualan; "
-        "jadwal mendatang tidak dihitung. Target mencakup semua brand yang "
-        "dialokasikan pada jadwal; target grup merek yang sama dihitung satu "
-        "kali per SPG per shift."
+        "pada hari SPG berjualan sampai hari ini (sama dengan Evaluasi Personal › "
+        "Target per SPG). Hari tanpa penjualan dan tanggal mendatang tidak dihitung. "
+        "Target per hari = jumlah target brand/grup yang dijual; grup merek yang "
+        "sama dihitung satu kali per SPG per hari. Team Forte tidak dinilai."
     )
 
     sales = _prepare_spg_leaderboard_sales(load_admin_dashboard_sales())
@@ -7858,30 +7910,54 @@ def render_admin_spg_leaderboard():
             with column:
                 render_dashboard_card(card_content, label)
 
-    if not ranking.empty:
+    # Daftar lengkap menampilkan SEMUA SPG berjadwal (bukan hanya yang lolos syarat
+    # rata-rata hari untuk podium/peringkat), agar sama dengan rekap omset & hari kerja.
+    full_ranking = all_ranking.copy()
+    if selected_spg_keys is not None and not full_ranking.empty:
+        full_ranking = full_ranking[
+            full_ranking["SPG_Key"].isin(selected_spg_keys)
+        ].reset_index(drop=True)
+    if not full_ranking.empty:
+        full_ranking["Selisih_Target"] = (
+            full_ranking["Omset_Bungkus"] - full_ranking["Target_Pencapaian"]
+        )
+        full_ranking["Rata2_Bungkus_Per_Hari"] = (
+            full_ranking["Omset_Bungkus"]
+            .div(full_ranking["Hari_Berjadwal"].where(full_ranking["Hari_Berjadwal"] > 0))
+            .round(0)
+            .fillna(0)
+            .astype(int)
+        )
+
+    if not full_ranking.empty:
         st.markdown("### Daftar Lengkap Penilaian SPG")
         st.caption(
             "Pencapaian = total bungkus terjual ÷ total target SPG pada rentang "
-            "tanggal terpilih. Jadwal mendatang dikecualikan; target shift hari "
-            "ini dihitung jika sudah ada data penjualan. Semua brand yang "
-            "dialokasikan dihitung meski tanpa penjualan; target grup brand "
-            "yang sama tidak digandakan dalam satu shift. Penjualan hanya "
-            "dihitung untuk SPG dan tanggal shift yang masuk metrik periode."
+            "tanggal terpilih, dengan aturan yang sama seperti Evaluasi Personal › "
+            "Target per SPG: hanya hari SPG berjualan (sampai hari ini) yang "
+            "dihitung; target grup brand yang sama tidak digandakan dalam satu hari. "
+            "Hari Berjadwal = jumlah hari SPG berjualan. Team LA Bold Shamrock "
+            "dinilai berbobot 0,5 hanya pada nilai Pencapaian; target dan bungkus "
+            "tetap ditampilkan apa adanya."
         )
-        complete_ranking = ranking[
+        complete_ranking = full_ranking[
             [
                 "Peringkat",
                 "Nama_SPG",
                 "Omset_Bungkus",
                 "Target_Pencapaian",
+                "Selisih_Target",
                 "Omset_Rp",
                 "Konsumen_Beli",
                 "Hari_Berjadwal",
+                "Rata2_Bungkus_Per_Hari",
                 "Pencapaian_Target_Persen",
             ]
         ].rename(
             columns={
                 "Nama_SPG": "Nama SPG",
+                "Selisih_Target": "Selisih Target",
+                "Rata2_Bungkus_Per_Hari": "Rata2 Bungkus / Hari",
                 "Omset_Bungkus": "Total Bungkus",
                 "Target_Pencapaian": "Total Target SPG",
                 "Omset_Rp": "Total Omset",
@@ -7902,6 +7978,7 @@ def render_admin_spg_leaderboard():
                 columns=[
                     "Total Bungkus",
                     "Total Target SPG",
+                    "Selisih Target",
                     "Total Konsumen Beli",
                     "Hari Berjadwal",
                 ],
@@ -7911,6 +7988,27 @@ def render_admin_spg_leaderboard():
             width="stretch",
             hide_index=True,
         )
+
+    detail_harian = all_ranking.attrs.get("detail_harian") if all_ranking is not None else None
+    if isinstance(detail_harian, pd.DataFrame) and not detail_harian.empty:
+        if selected_spg_keys is not None:
+            detail_harian = detail_harian[
+                detail_harian["SPG_Key"].isin(selected_spg_keys)
+            ]
+        with st.expander("🔎 Rincian Target & Hari per SPG (untuk cek angka)"):
+            st.caption(
+                "Setiap baris = 1 hari SPG berjualan. Target hari = jumlah target grup/brand "
+                "yang dijual hari itu. Total per SPG = jumlah baris di sini."
+            )
+            detail_view = detail_harian.copy()
+            detail_view["Tanggal"] = detail_view["Tanggal"].apply(
+                lambda d: d.strftime("%d-%m-%Y") if hasattr(d, "strftime") else d
+            )
+            st.dataframe(
+                detail_view[["Nama_SPG", "Tanggal", "Brand_Dijual", "Bobot", "Target_Hari", "Bungkus"]],
+                width="stretch",
+                hide_index=True,
+            )
 
     st.markdown("### Jumlah Shift SPG per Minggu")
     st.caption(
