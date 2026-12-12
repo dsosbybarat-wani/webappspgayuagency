@@ -11208,344 +11208,321 @@ def run_app():
                 st.info(
                     f"ℹ️ Semua warkop pada kategori **{filter_kategori_w}** di **{kecamatan_pilihan}** "
                     "sudah disimpan kontaknya hari ini, sudah mencapai batas "
-                    f"{MAX_KUNJUNGAN_LKK_PER_MINGGU}x kunjungan minggu ini, atau belum ada titik tersisa. "
-                    "Ubah filter kategori, atau pilih **Tambah LKK baru** di bawah."
+                    f"{MAX_KUNJUNGAN_LKK_PER_MINGGU}x kunjungan minggu ini, atau belum ada titik tersisa."
+                )
+
+                nama_warkop_manual = ""
+                status_warkop_terpilih = "-"
+                alamat_warkop_terpilih = "-"
+            else:
+                default_w_idx = 0
+                if locked_point_today and locked_point_today.get("warkop") in filtered_warkop_list:
+                    default_w_idx = filtered_warkop_list.index(locked_point_today["warkop"])
+
+                opsi_warkop_dengan_manual = filtered_warkop_list + [MANUAL_LKK_SENTINEL] 
+                nama_warkop_manual = st.selectbox(
+                    f"Warkop / LKK di {kecamatan_pilihan}",
+                    options=opsi_warkop_dengan_manual,
+                    index=default_w_idx,
+                    format_func=lambda w_name: (
+                        MANUAL_LKK_SENTINEL
+                        if w_name == MANUAL_LKK_SENTINEL
+                        else f"[{'WAJIB' if get_warkop_visit_status(st.session_state['kota_kab'], kecamatan_pilihan, w_name, status_map_sup) == VISIT_STATUS_WAJIB else 'OPSI'}] {w_name}"
+                    ),
+                    help="Pilih warkop yang ada, atau tambah LKK baru jika belum terdaftar.",
                 )
 
 
-            default_w_idx = 0
-            if locked_point_today and locked_point_today.get("warkop") in filtered_warkop_list:
-                default_w_idx = filtered_warkop_list.index(locked_point_today["warkop"])
+                is_manual_lkk = (nama_warkop_manual == MANUAL_LKK_SENTINEL)
+                manual_lkk_nama = ""
+                manual_lkk_alamat = ""
+                manual_lkk_status = VISIT_STATUS_WAJIB
+                similar_lkk_matches = []
+                nearby_lkk_matches = []
+                exact_lkk_duplicate = None
+                manual_lkk_polygon_result = None
 
-            opsi_warkop_dengan_manual = filtered_warkop_list + [MANUAL_LKK_SENTINEL] 
-            nama_warkop_manual = st.selectbox(
-                f"Warkop / LKK di {kecamatan_pilihan}",
-                options=opsi_warkop_dengan_manual,
-                index=default_w_idx,
-                format_func=lambda w_name: (
-                    MANUAL_LKK_SENTINEL
-                    if w_name == MANUAL_LKK_SENTINEL
-                    else f"[{'WAJIB' if get_warkop_visit_status(st.session_state['kota_kab'], kecamatan_pilihan, w_name, status_map_sup) == VISIT_STATUS_WAJIB else 'OPSI'}] {w_name}"
-                ),
-                help="Pilih warkop yang ada, atau tambah LKK baru jika belum terdaftar.",
-            )
-
-
-            is_manual_lkk = (nama_warkop_manual == MANUAL_LKK_SENTINEL)
-            manual_lkk_nama = ""
-            manual_lkk_alamat = ""
-            manual_lkk_status = VISIT_STATUS_WAJIB
-            similar_lkk_matches = []
-            nearby_lkk_matches = []
-            exact_lkk_duplicate = None
-            manual_lkk_polygon_result = None
-
-            if is_manual_lkk:
-                st.markdown("##### ➕ Input LKK Baru")
-                st.caption(
-                    f"LKK baru akan ditambahkan ke Master Warkop pada kecamatan "
-                    f"**{kecamatan_pilihan}** ({st.session_state['kota_kab']}). "
-                    "Nama/alamat akan dicek dari master; GPS harus berada dalam poligon "
-                    "kecamatan. Titik dalam radius "
-                    f"{LKK_DUPLICATE_DISTANCE_WARNING_METERS} m dari master meminta konfirmasi."
-                )
-                manual_lkk_nama = st.text_input(
-                    "Nama Warkop / LKK Baru",
-                    placeholder="Contoh: Warkop Barokah Jaya",
-                    key="sup_manual_lkk_nama",
-                ).strip()
-                manual_lkk_alamat = st.text_input(
-                    "Alamat Warkop / LKK Baru",
-                    placeholder="Contoh: Jl. Ngagel Tirto No. 10",
-                    key="sup_manual_lkk_alamat",
-                ).strip()
-                manual_lkk_status = st.radio(
-                    "Status Kunjungan LKK Baru",
-                    options=VISIT_STATUS_OPTIONS,
-                    index=0,
-                    horizontal=True,
-                    key="sup_manual_lkk_status",
-                )
-                if gps_available:
+                if is_manual_lkk:
+                    st.markdown("##### ➕ Input LKK Baru")
                     st.caption(
-                        "Koordinat GPS saat ini: "
-                        f"{user_lat:.6f}, {user_lon:.6f} "
-                        f"(akurasi ±{akurasi_meter:.1f} m)."
+                        f"LKK baru akan ditambahkan ke Master Warkop pada kecamatan "
+                        f"**{kecamatan_pilihan}** ({st.session_state['kota_kab']}). "
+                        "Nama/alamat akan dicek dari master; GPS harus berada dalam poligon "
+                        "kecamatan. Titik dalam radius "
+                        f"{LKK_DUPLICATE_DISTANCE_WARNING_METERS} m dari master meminta konfirmasi."
                     )
-                    manual_lkk_polygon_result = is_point_within_kecamatan(
-                        str(kecamatan_pilihan),
-                        user_lat,
-                        user_lon,
+                    manual_lkk_nama = st.text_input(
+                        "Nama Warkop / LKK Baru",
+                        placeholder="Contoh: Warkop Barokah Jaya",
+                        key="sup_manual_lkk_nama",
+                    ).strip()
+                    manual_lkk_alamat = st.text_input(
+                        "Alamat Warkop / LKK Baru",
+                        placeholder="Contoh: Jl. Ngagel Tirto No. 10",
+                        key="sup_manual_lkk_alamat",
+                    ).strip()
+                    manual_lkk_status = st.radio(
+                        "Status Kunjungan LKK Baru",
+                        options=VISIT_STATUS_OPTIONS,
+                        index=0,
+                        horizontal=True,
+                        key="sup_manual_lkk_status",
                     )
-                    if manual_lkk_polygon_result is True:
-                        st.success(
-                            f"✅ Koordinat berada di dalam poligon {kecamatan_pilihan}."
+                    if gps_available:
+                        st.caption(
+                            "Koordinat GPS saat ini: "
+                            f"{user_lat:.6f}, {user_lon:.6f} "
+                            f"(akurasi ±{akurasi_meter:.1f} m)."
                         )
-                    elif manual_lkk_polygon_result is False:
-                        st.error(
-                            f"❌ Koordinat GPS berada di luar poligon {kecamatan_pilihan}. "
-                            "LKK baru tidak dapat disimpan untuk sektor ini."
+                        manual_lkk_polygon_result = is_point_within_kecamatan(
+                            str(kecamatan_pilihan),
+                            user_lat,
+                            user_lon,
                         )
+                        if manual_lkk_polygon_result is True:
+                            st.success(
+                                f"✅ Koordinat berada di dalam poligon {kecamatan_pilihan}."
+                            )
+                        elif manual_lkk_polygon_result is False:
+                            st.error(
+                                f"❌ Koordinat GPS berada di luar poligon {kecamatan_pilihan}. "
+                                "LKK baru tidak dapat disimpan untuk sektor ini."
+                            )
+                        else:
+                            st.error(
+                                f"❌ Poligon {kecamatan_pilihan} tidak tersedia untuk verifikasi. "
+                                "LKK baru tidak dapat disimpan."
+                            )
                     else:
+                        st.warning(
+                            "Aktifkan izin lokasi/GPS pada browser dan tunggu "
+                            "sampai lokasi tersedia sebelum menyimpan LKK baru."
+                        )
+                    if manual_lkk_nama:
+                        exact_lkk_duplicate = find_exact_lkk_master_duplicate(
+                            df_master_excel,
+                            st.session_state["kota_kab"],
+                            str(kecamatan_pilihan),
+                            manual_lkk_nama,
+                            manual_lkk_alamat,
+                        )
+                        similar_lkk_matches = find_similar_lkk_master_names(
+                            df_master_excel,
+                            manual_lkk_nama,
+                            st.session_state["kota_kab"],
+                            str(kecamatan_pilihan),
+                        )
+                        if gps_available:
+                            nearby_lkk_matches = find_nearby_lkk_master_points(
+                                df_master_excel,
+                                user_lat,
+                                user_lon,
+                            )
+                    if exact_lkk_duplicate:
                         st.error(
-                            f"❌ Poligon {kecamatan_pilihan} tidak tersedia untuk verifikasi. "
-                            "LKK baru tidak dapat disimpan."
+                            f"❌ **{exact_lkk_duplicate[0]}** dengan alamat yang sama sudah "
+                            "terdaftar pada master untuk kecamatan ini. Gunakan titik yang "
+                            "sudah terdaftar, jangan tambahkan ulang."
+                        )
+                    if similar_lkk_matches:
+                        matched_names = ", ".join(
+                            f"**{name}** ({similarity:.0%})"
+                            for name, similarity in similar_lkk_matches[:5]
+                        )
+                        st.warning(
+                            f"Nama **{manual_lkk_nama}** sama atau mirip dengan nama di master "
+                            f"untuk kecamatan ini: {matched_names}. Simpan hanya jika titik ini "
+                            "memang lokasi yang berbeda."
+                        )
+                    if nearby_lkk_matches:
+                        nearby_names = "; ".join(
+                            f"**{name}** ({distance:.0f} m"
+                            + (f", {address}" if address else "")
+                            + ")"
+                            for name, address, distance in nearby_lkk_matches[:5]
+                        )
+                        st.warning(
+                            "Koordinat GPS berjarak kurang dari "
+                            f"{LKK_DUPLICATE_DISTANCE_WARNING_METERS} m dari titik master: "
+                            f"{nearby_names}. Pastikan lokasi ini bukan warkop/LKK yang sama "
+                            "sebelum melanjutkan."
                         )
                 else:
-                    st.warning(
-                        "Aktifkan izin lokasi/GPS pada browser dan tunggu "
-                        "sampai lokasi tersedia sebelum menyimpan LKK baru."
+                    status_warkop_terpilih = get_warkop_visit_status(
+                        st.session_state["kota_kab"], kecamatan_pilihan, nama_warkop_manual, status_map_sup
                     )
-                if manual_lkk_nama:
-                    exact_lkk_duplicate = find_exact_lkk_master_duplicate(
-                        df_master_excel,
+                    alamat_warkop_terpilih = "-"
+                    if not df_master_excel.empty and col_warkop_excel and col_alamat_excel:
+                        match_row = df_master_excel[
+                            df_master_excel[col_warkop_excel].astype(str).str.strip() == str(nama_warkop_manual).strip()
+                        ]
+                        if not match_row.empty:
+                            alamat_warkop_terpilih = str(match_row.iloc[0][col_alamat_excel])
+
+                if is_manual_lkk:
+                    status_warkop_terpilih = manual_lkk_status
+                    alamat_warkop_terpilih = manual_lkk_alamat or "-"
+                    nama_warkop_efektif = manual_lkk_nama
+                else:
+                    nama_warkop_efektif = nama_warkop_manual
+
+                _sisa_kuota = MAX_KUNJUNGAN_LKK_PER_MINGGU - week_visit_counts.get(
+                    (
+                        kota_cf_sup,
+                        str(kecamatan_pilihan).strip().casefold(),
+                        str(nama_warkop_efektif).strip().casefold(),
+                    ),
+                    0,
+                )
+                st.caption(
+                    f"ℹ️ Sisa kuota kunjungan minggu ini untuk titik ini: **{max(_sisa_kuota, 0)}x** "
+                    f"(batas {MAX_KUNJUNGAN_LKK_PER_MINGGU}x per minggu, lintas semua supervisi)."
+                )
+
+                confirmation_state_key = "pending_lkk_duplicate_confirmation"
+                similarity_signature = None
+                duplicate_warning_present = bool(
+                    similar_lkk_matches or nearby_lkk_matches
+                )
+                if duplicate_warning_present:
+                    similarity_signature = _build_lkk_duplicate_confirmation_signature(
                         st.session_state["kota_kab"],
                         str(kecamatan_pilihan),
                         manual_lkk_nama,
                         manual_lkk_alamat,
+                        similar_lkk_matches,
+                        nearby_lkk_matches,
                     )
-                    similar_lkk_matches = find_similar_lkk_master_names(
-                        df_master_excel,
-                        manual_lkk_nama,
-                        st.session_state["kota_kab"],
-                        str(kecamatan_pilihan),
+                pending_similarity_signature = st.session_state.get(
+                    confirmation_state_key
+                )
+                if pending_similarity_signature and (
+                    pending_similarity_signature != similarity_signature
+                ):
+                    st.session_state.pop(confirmation_state_key, None)
+                    pending_similarity_signature = None
+                confirmation_pending = (
+                    duplicate_warning_present
+                    and pending_similarity_signature == similarity_signature
+                )
+
+                if confirmation_pending:
+                    st.warning(
+                        "Ada indikasi nama mirip atau koordinat berdekatan dengan titik master. "
+                        "Pastikan lokasi ini memang berbeda sebelum melanjutkan."
                     )
-                    if gps_available:
-                        nearby_lkk_matches = find_nearby_lkk_master_points(
-                            df_master_excel,
-                            user_lat,
-                            user_lon,
+                    confirm_col, cancel_col = st.columns(2)
+                    with confirm_col:
+                        save_requested = st.button(
+                            "✅ Ya, tetap tambahkan",
+                            type="primary",
+                            width="stretch",
+                            key="btn_confirm_similar_lkk",
                         )
-                if exact_lkk_duplicate:
-                    st.error(
-                        f"❌ **{exact_lkk_duplicate[0]}** dengan alamat yang sama sudah "
-                        "terdaftar pada master untuk kecamatan ini. Gunakan titik yang "
-                        "sudah terdaftar, jangan tambahkan ulang."
-                    )
-                if similar_lkk_matches:
-                    matched_names = ", ".join(
-                        f"**{name}** ({similarity:.0%})"
-                        for name, similarity in similar_lkk_matches[:5]
-                    )
-                    st.warning(
-                        f"Nama **{manual_lkk_nama}** sama atau mirip dengan nama di master "
-                        f"untuk kecamatan ini: {matched_names}. Simpan hanya jika titik ini "
-                        "memang lokasi yang berbeda."
-                    )
-                if nearby_lkk_matches:
-                    nearby_names = "; ".join(
-                        f"**{name}** ({distance:.0f} m"
-                        + (f", {address}" if address else "")
-                        + ")"
-                        for name, address, distance in nearby_lkk_matches[:5]
-                    )
-                    st.warning(
-                        "Koordinat GPS berjarak kurang dari "
-                        f"{LKK_DUPLICATE_DISTANCE_WARNING_METERS} m dari titik master: "
-                        f"{nearby_names}. Pastikan lokasi ini bukan warkop/LKK yang sama "
-                        "sebelum melanjutkan."
-                    )
-            else:
-                status_warkop_terpilih = get_warkop_visit_status(
-                    st.session_state["kota_kab"], kecamatan_pilihan, nama_warkop_manual, status_map_sup
-                )
-                alamat_warkop_terpilih = "-"
-                if not df_master_excel.empty and col_warkop_excel and col_alamat_excel:
-                    match_row = df_master_excel[
-                        df_master_excel[col_warkop_excel].astype(str).str.strip() == str(nama_warkop_manual).strip()
-                    ]
-                    if not match_row.empty:
-                        alamat_warkop_terpilih = str(match_row.iloc[0][col_alamat_excel])
-
-            if is_manual_lkk:
-                status_warkop_terpilih = manual_lkk_status
-                alamat_warkop_terpilih = manual_lkk_alamat or "-"
-                nama_warkop_efektif = manual_lkk_nama
-            else:
-                nama_warkop_efektif = nama_warkop_manual
-
-            _sisa_kuota = MAX_KUNJUNGAN_LKK_PER_MINGGU - week_visit_counts.get(
-                (
-                    kota_cf_sup,
-                    str(kecamatan_pilihan).strip().casefold(),
-                    str(nama_warkop_efektif).strip().casefold(),
-                ),
-                0,
-            )
-            st.caption(
-                f"ℹ️ Sisa kuota kunjungan minggu ini untuk titik ini: **{max(_sisa_kuota, 0)}x** "
-                f"(batas {MAX_KUNJUNGAN_LKK_PER_MINGGU}x per minggu, lintas semua supervisi)."
-            )
-
-            confirmation_state_key = "pending_lkk_duplicate_confirmation"
-            similarity_signature = None
-            duplicate_warning_present = bool(
-                similar_lkk_matches or nearby_lkk_matches
-            )
-            if duplicate_warning_present:
-                similarity_signature = _build_lkk_duplicate_confirmation_signature(
-                    st.session_state["kota_kab"],
-                    str(kecamatan_pilihan),
-                    manual_lkk_nama,
-                    manual_lkk_alamat,
-                    similar_lkk_matches,
-                    nearby_lkk_matches,
-                )
-            pending_similarity_signature = st.session_state.get(
-                confirmation_state_key
-            )
-            if pending_similarity_signature and (
-                pending_similarity_signature != similarity_signature
-            ):
-                st.session_state.pop(confirmation_state_key, None)
-                pending_similarity_signature = None
-            confirmation_pending = (
-                duplicate_warning_present
-                and pending_similarity_signature == similarity_signature
-            )
-
-            if confirmation_pending:
-                st.warning(
-                    "Ada indikasi nama mirip atau koordinat berdekatan dengan titik master. "
-                    "Pastikan lokasi ini memang berbeda sebelum melanjutkan."
-                )
-                confirm_col, cancel_col = st.columns(2)
-                with confirm_col:
+                    with cancel_col:
+                        cancel_confirmation = st.button(
+                            "Batal",
+                            width="stretch",
+                            key="btn_cancel_similar_lkk",
+                        )
+                    if cancel_confirmation:
+                        st.session_state.pop(confirmation_state_key, None)
+                        st.rerun()
+                else:
                     save_requested = st.button(
-                        "✅ Ya, tetap tambahkan",
+                        "🔒 Save Titik LKK (Buka Akses Input SPG)",
                         type="primary",
                         width="stretch",
-                        key="btn_confirm_similar_lkk",
+                        key="btn_save_lock_lkk",
                     )
-                with cancel_col:
-                    cancel_confirmation = st.button(
-                        "Batal",
-                        width="stretch",
-                        key="btn_cancel_similar_lkk",
-                    )
-                if cancel_confirmation:
-                    st.session_state.pop(confirmation_state_key, None)
-                    st.rerun()
-            else:
-                save_requested = st.button(
-                    "🔒 Save Titik LKK (Buka Akses Input SPG)",
-                    type="primary",
-                    width="stretch",
-                    key="btn_save_lock_lkk",
-                )
 
-            if save_requested:
-                if nama_warkop_manual == MANUAL_LKK_SENTINEL and not manual_lkk_nama:
-                    st.error("❌ Nama LKK baru wajib diisi sebelum Save.")
-                elif is_manual_lkk and not gps_available:
-                    st.error(
-                        "❌ Titik LKK baru belum disimpan karena lokasi GPS tidak tersedia. "
-                        "Izinkan akses lokasi lalu coba lagi."
-                    )
-                elif is_manual_lkk and manual_lkk_polygon_result is not True:
-                    st.error(
-                        "❌ LKK baru hanya dapat disimpan jika koordinat GPS terverifikasi "
-                        f"di dalam poligon {kecamatan_pilihan}."
-                    )
-                elif is_manual_lkk and exact_lkk_duplicate:
-                    st.error(
-                        "❌ LKK dengan nama dan alamat tersebut sudah terdaftar. "
-                        "Pilih titik master yang ada, jangan menambahkannya ulang."
-                    )
-                elif duplicate_warning_present and not confirmation_pending:
-                    st.session_state[confirmation_state_key] = similarity_signature
-                    st.rerun()
-                else:
-                    st.session_state.pop(confirmation_state_key, None)
-                    lock_key = (
-                        str(st.session_state.get("kota_kab", "")).strip().casefold(),
-                        str(kecamatan_pilihan).strip().casefold(),
-                        str(nama_warkop_efektif).strip().casefold(),
-                    )
-                    # Baca ulang CSV tepat sebelum save untuk memperkecil race condition antar-sesi
-                    fresh_counts = get_visit_count_warkop_in_week(
-                        target_date=(datetime.utcnow() + timedelta(hours=7)).date(),
-                    )
-                    if fresh_counts.get(lock_key, 0) >= MAX_KUNJUNGAN_LKK_PER_MINGGU:
+                if save_requested:
+                    if nama_warkop_manual == MANUAL_LKK_SENTINEL and not manual_lkk_nama:
+                        st.error("❌ Nama LKK baru wajib diisi sebelum Save.")
+                    elif is_manual_lkk and not gps_available:
                         st.error(
-                            f"❌ Warkop **{str(nama_warkop_efektif).strip()}** sudah dikunjungi "
-                            f"**{MAX_KUNJUNGAN_LKK_PER_MINGGU}x** pada minggu ini. "
-                            "Pilih titik LKK lain atau tunggu minggu berikutnya."
+                            "❌ Titik LKK baru belum disimpan karena lokasi GPS tidak tersedia. "
+                            "Izinkan akses lokasi lalu coba lagi."
                         )
+                    elif is_manual_lkk and manual_lkk_polygon_result is not True:
+                        st.error(
+                            "❌ LKK baru hanya dapat disimpan jika koordinat GPS terverifikasi "
+                            f"di dalam poligon {kecamatan_pilihan}."
+                        )
+                    elif is_manual_lkk and exact_lkk_duplicate:
+                        st.error(
+                            "❌ LKK dengan nama dan alamat tersebut sudah terdaftar. "
+                            "Pilih titik master yang ada, jangan menambahkannya ulang."
+                        )
+                    elif duplicate_warning_present and not confirmation_pending:
+                        st.session_state[confirmation_state_key] = similarity_signature
+                        st.rerun()
                     else:
-                        if is_manual_lkk:
-                            appended = append_new_lkk_to_master(
-                                kota=st.session_state["kota_kab"],
-                                kecamatan=str(kecamatan_pilihan).strip(),
-                                nama_warkop=manual_lkk_nama,
-                                alamat=manual_lkk_alamat,
-                                latitude=user_lat,
-                                longitude=user_lon,
-                                allow_duplicate=confirmation_pending,
-                            )
-                            if not appended:
-                                st.error(
-                                    f"❌ Gagal menambahkan LKK baru. Kemungkinan nama "
-                                    f"**{manual_lkk_nama}**, GPS tidak valid, atau file "
-                                    "master tidak dapat disimpan."
-                                )
-                                st.stop()
-                        saved_lock = save_locked_lkk_point(
-                            team_name=st.session_state["user_spg"],
-                            point_info={
-                                "kota": st.session_state["kota_kab"],
-                                "kecamatan": str(kecamatan_pilihan).strip(),
-                                "warkop": str(nama_warkop_efektif).strip(),
-                                "alamat": alamat_warkop_terpilih,
-                                "status_kunjungan": status_warkop_terpilih,
-                                "nama_supervisi": st.session_state.get(
-                                    "nama_supervisi_aktif", ""
-                                ),
-                                "latitude": user_lat if gps_available else None,
-                                "longitude": user_lon if gps_available else None,
-                                "akurasi_meter": (
-                                    akurasi_meter if gps_available else None
-                                ),
-                            },
+                        st.session_state.pop(confirmation_state_key, None)
+                        lock_key = (
+                            str(st.session_state.get("kota_kab", "")).strip().casefold(),
+                            str(kecamatan_pilihan).strip().casefold(),
+                            str(nama_warkop_efektif).strip().casefold(),
                         )
-                        if saved_lock:
-                            # Verifikasi baca-ulang: pastikan lock benar-benar terbaca,
-                            # supaya kegagalan tidak diam-diam (banner kembali "Belum Di-Save").
-                            _verify_lock = get_active_locked_lkk_point_today(
-                                team_name=st.session_state["user_spg"],
-                                fallback_kota=st.session_state.get("kota_kab", ""),
+                        # Baca ulang CSV tepat sebelum save untuk memperkecil race condition antar-sesi
+                        fresh_counts = get_visit_count_warkop_in_week(
+                            target_date=(datetime.utcnow() + timedelta(hours=7)).date(),
+                        )
+                        if fresh_counts.get(lock_key, 0) >= MAX_KUNJUNGAN_LKK_PER_MINGGU:
+                            st.error(
+                                f"❌ Warkop **{str(nama_warkop_efektif).strip()}** sudah dikunjungi "
+                                f"**{MAX_KUNJUNGAN_LKK_PER_MINGGU}x** pada minggu ini. "
+                                "Pilih titik LKK lain atau tunggu minggu berikutnya."
                             )
-                            if _verify_lock is None:
-                                _lock_file_abs = os.path.abspath(LOCKED_LKK_POINT_FILE)
-                                _raw_lock = load_locked_lkk_points()
-                                _team_key = str(st.session_state["user_spg"]).strip().casefold()
-                                _entry = _raw_lock.get(_team_key)
-                                st.error(
-                                    "❌ Titik tersimpan ke file tetapi tidak terbaca kembali sebagai lock aktif. "
-                                    "Kirim detail ini ke developer:"
-                                )
-                                st.code(
-                                    f"file        : {_lock_file_abs} (ada={os.path.exists(_lock_file_abs)})\n"
-                                    f"kunci tim   : {_team_key!r}\n"
-                                    f"kunci di file: {[k for k in _raw_lock.keys() if k != LOCKED_LKK_HISTORY_KEY]}\n"
-                                    f"entri tim   : {_entry}\n"
-                                    f"tanggal WIB : {(datetime.utcnow() + timedelta(hours=7)).strftime('%Y-%m-%d')}\n"
-                                    f"kota sesi   : {st.session_state.get('kota_kab', '')!r}",
-                                    language="text",
-                                )
-                                st.stop()
+                        else:
                             if is_manual_lkk:
-                                st.success(
-                                    f"✅ LKK baru **{manual_lkk_nama}** ({kecamatan_pilihan}) "
-                                    f"berhasil ditambahkan ke Master Warkop & di-lock untuk SPG!"
+                                appended = append_new_lkk_to_master(
+                                    kota=st.session_state["kota_kab"],
+                                    kecamatan=str(kecamatan_pilihan).strip(),
+                                    nama_warkop=manual_lkk_nama,
+                                    alamat=manual_lkk_alamat,
+                                    latitude=user_lat,
+                                    longitude=user_lon,
+                                    allow_duplicate=confirmation_pending,
                                 )
-                            else:
-                                st.success(
-                                    f"✅ Titik LKK **{str(nama_warkop_manual).strip()}** "
-                                    f"({kecamatan_pilihan} • **{status_warkop_terpilih}**) "
-                                    "berhasil di-save & di-lock!"
-                                )
-                            st.rerun()
+                                if not appended:
+                                    st.error(
+                                        f"❌ Gagal menambahkan LKK baru. Kemungkinan nama "
+                                        f"**{manual_lkk_nama}**, GPS tidak valid, atau file "
+                                        "master tidak dapat disimpan."
+                                    )
+                                    st.stop()
+                            saved_lock = save_locked_lkk_point(
+                                team_name=st.session_state["user_spg"],
+                                point_info={
+                                    "kota": st.session_state["kota_kab"],
+                                    "kecamatan": str(kecamatan_pilihan).strip(),
+                                    "warkop": str(nama_warkop_efektif).strip(),
+                                    "alamat": alamat_warkop_terpilih,
+                                    "status_kunjungan": status_warkop_terpilih,
+                                    "nama_supervisi": st.session_state.get(
+                                        "nama_supervisi_aktif", ""
+                                    ),
+                                    "latitude": user_lat if gps_available else None,
+                                    "longitude": user_lon if gps_available else None,
+                                    "akurasi_meter": (
+                                        akurasi_meter if gps_available else None
+                                    ),
+                                },
+                            )
+                            if saved_lock:
+                                if is_manual_lkk:
+                                    st.success(
+                                        f"✅ LKK baru **{manual_lkk_nama}** ({kecamatan_pilihan}) "
+                                        f"berhasil ditambahkan ke Master Warkop & di-lock untuk SPG!"
+                                    )
+                                else:
+                                    st.success(
+                                        f"✅ Titik LKK **{str(nama_warkop_manual).strip()}** "
+                                        f"({kecamatan_pilihan} • **{status_warkop_terpilih}**) "
+                                        "berhasil di-save & di-lock!"
+                                    )
+                                st.rerun()
 
             render_address_box(
                 kecamatan_pilihan,
