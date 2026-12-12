@@ -30,8 +30,7 @@ EMBEDDED_MASTER_TARGET_BRAND: dict = {
   },
   "MLD Fresh Cola 16": {
     "target_spg": 40,
-    "target_team": 80,
-    "group": "D_Super"
+    "target_team": 80
   },
   "D.76 Apel Royal 12": {
     "target_spg": 50,
@@ -74,8 +73,7 @@ EMBEDDED_MASTER_TARGET_BRAND: dict = {
   },
   "LA Lights 16": {
     "target_spg": 40,
-    "target_team": 80,
-    "group": "LA_Family"
+    "target_team": 80
   },
   "LA Ice 16": {
     "target_spg": 40,
@@ -133,7 +131,7 @@ def _render_toggle_table(data, state_key: str, title: str, **kwargs) -> None:
         st.caption(f"📋 {title}")
     with col_btn:
         label = "🙈 Unview Tabel" if is_visible else "👁️ View Tabel"
-        if st.button(label, key=f"btn_toggle_{state_key}", use_container_width=True):
+        if st.button(label, key=f"btn_toggle_{state_key}", width="stretch"):
             st.session_state[state_key] = not is_visible
             st.rerun()
     if st.session_state.get(state_key, False):
@@ -792,7 +790,16 @@ def _try_import_reportspg():
 
 
 def _load_master_target_brand() -> dict:
-    """Membaca master_target_brand.json jika ada, dengan fallback ke data master bawaan."""
+    """Membaca target master. Sumber utama: TARGET_RULES milik reportspg (yang
+    di-refresh setelah simpan/restore), agar angka sama dengan halaman lain.
+    Fallback: file master_target_brand.json, lalu data master bawaan."""
+    try:
+        import reportspg
+        live_rules = getattr(reportspg, "TARGET_RULES", None)
+        if isinstance(live_rules, dict) and live_rules:
+            return dict(live_rules)
+    except Exception:
+        pass
     candidate_paths = [
         Path("master_target_brand.json"),
         Path("data/master_target_brand.json"),
@@ -970,7 +977,7 @@ def render_productivity_report(df_sales: pd.DataFrame) -> None:
             "Skor_Efisiensi", "Rata2_Bungkus_per_Hari",
         ]],
         "eval_adv_tbl_top_efisiensi",
-        "Top 5 Efisiensi", use_container_width=True, hide_index=True,
+        "Top 5 Efisiensi", width="stretch", hide_index=True,
     )
 
     st.markdown("#### 🔻 Bottom 5 SPG (Perlu Coaching)")
@@ -980,14 +987,14 @@ def render_productivity_report(df_sales: pd.DataFrame) -> None:
             "Skor_Efisiensi", "Rata2_Bungkus_per_Hari",
         ]],
         "eval_adv_tbl_bottom_efisiensi",
-        "Bottom 5 Efisiensi", use_container_width=True, hide_index=True,
+        "Bottom 5 Efisiensi", width="stretch", hide_index=True,
     )
 
     st.markdown("#### 📊 Tabel Lengkap Produktivitas")
     _render_toggle_table(
         df_prod, "eval_adv_tbl_produktivitas",
         "Tabel Productivity per SPG",
-        use_container_width=True, hide_index=True,
+        width="stretch", hide_index=True,
     )
 
 
@@ -1063,7 +1070,7 @@ def render_target_per_spg(df_sales, start_date, end_date) -> None:
     _render_toggle_table(
         df_target, "eval_adv_tbl_target_spg",
         "Tabel Target per SPG",
-        use_container_width=True, hide_index=True,
+        width="stretch", hide_index=True,
     )
 
     st.markdown("#### ⚠️ SPG yang Belum Mencapai Target")
@@ -1074,7 +1081,7 @@ def render_target_per_spg(df_sales, start_date, end_date) -> None:
         _render_toggle_table(
             df_below, "eval_adv_tbl_target_below",
             "Tabel SPG Belum Achieved",
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
 
@@ -1595,14 +1602,14 @@ def _open_billing_preview_modal(
                 st.image(
                     png_bytes,
                     caption=f"Preview Tagihan • {selected_team} ({selected_week})",
-                    use_container_width=True,
+                    width="stretch",
                 )
                 st.download_button(
                     label="🖼️ Simpan Gambar Preview (.png)",
                     data=png_bytes,
                     file_name=f"preview_tagihan_{safe_team_tag}_{safe_week_tag}.png",
                     mime="image/png",
-                    use_container_width=True,
+                    width="stretch",
                     key="eval_adv_btn_dl_png_modal",
                 )
             else:
@@ -1611,7 +1618,7 @@ def _open_billing_preview_modal(
 
                 st.dataframe(
                     format_dataframe_dates_for_display(df_bill),
-                    use_container_width=True,
+                    width="stretch",
                     hide_index=True,
                 )
 
@@ -1622,14 +1629,14 @@ def _open_billing_preview_modal(
             st.image(
                 png_bytes,
                 caption=f"Preview Tagihan • {selected_team} ({selected_week})",
-                use_container_width=True,
+                width="stretch",
             )
             st.download_button(
                 label="🖼️ Simpan Gambar Preview (.png)",
                 data=png_bytes,
                 file_name=f"preview_tagihan_{safe_team_tag}_{safe_week_tag}.png",
                 mime="image/png",
-                use_container_width=True,
+                width="stretch",
                 key="eval_adv_btn_dl_png_fallback",
             )
 
@@ -1840,7 +1847,7 @@ def render_daily_team_target_report(
         harian_filt,
         "eval_adv_tbl_harian_per_team",
         "Tabel Pencapaian Target Harian per Team",
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -1862,7 +1869,7 @@ def render_daily_team_target_report(
         clicked_preview = st.button(
             "🧾 Preview Tagihan",
             key="eval_adv_btn_preview_tagihan",
-            use_container_width=True,
+            width="stretch",
         )
     with col_dl:
         st.download_button(
@@ -1870,7 +1877,7 @@ def render_daily_team_target_report(
             data=billing_bytes,
             file_name=f"tagihan_harian_{safe_team_tag}_{safe_week_tag}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
+            width="stretch",
             key="eval_adv_btn_download_tagihan_harian_team",
         )
 
@@ -1966,7 +1973,7 @@ def render_heatmap(df_sales: pd.DataFrame) -> None:
     _render_toggle_table(
         df_agg.sort_values("Total_Bungkus", ascending=False).head(10),
         "eval_adv_tbl_heatmap_top",
-        "Top 10 Titik", use_container_width=True, hide_index=True,
+        "Top 10 Titik", width="stretch", hide_index=True,
     )
 
 
@@ -2037,11 +2044,11 @@ def render_trend_comparison(df_sales: pd.DataFrame) -> None:
         index="Tanggal_Date", columns="Promotor",
         values="Total_Bungkus", aggfunc="sum", fill_value=0,
     )
-    st.line_chart(pivot, use_container_width=True)
+    st.line_chart(pivot, width="stretch")
 
     st.markdown("#### 〰️ Moving Average 3 Hari (semua tim)")
     ma = df_trend.groupby("Tanggal_Date")["Total_Bungkus"].sum().rolling(3).mean()
-    st.line_chart(ma, use_container_width=True)
+    st.line_chart(ma, width="stretch")
 
     st.markdown("#### ⚖️ Perbandingan Periode Awal vs Akhir")
     df_cmp = build_period_comparison(df_sales)
@@ -2051,7 +2058,7 @@ def render_trend_comparison(df_sales: pd.DataFrame) -> None:
         _render_toggle_table(
             df_cmp, "eval_adv_tbl_perbandingan",
             "Tabel Perbandingan Periode",
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
 
@@ -2141,18 +2148,18 @@ def render_demografi_crosstab(df_sales: pd.DataFrame) -> None:
 
     st.markdown("#### 👫 Gender × Brand (Jumlah Bungkus)")
     if not gender_brand.empty:
-        st.dataframe(gender_brand, use_container_width=True)
-        st.bar_chart(gender_brand.T, use_container_width=True)
+        st.dataframe(gender_brand, width="stretch")
+        st.bar_chart(gender_brand.T, width="stretch")
 
     st.markdown("#### 🎂 Range Umur × Brand (Jumlah Bungkus)")
     if not umur_brand.empty:
-        st.dataframe(umur_brand, use_container_width=True)
-        st.bar_chart(umur_brand.T, use_container_width=True)
+        st.dataframe(umur_brand, width="stretch")
+        st.bar_chart(umur_brand.T, width="stretch")
 
     st.markdown("#### 🏙️ Kota × Brand (Jumlah Bungkus)")
     if not kota_brand.empty:
-        st.dataframe(kota_brand, use_container_width=True)
-        st.bar_chart(kota_brand.T, use_container_width=True)
+        st.dataframe(kota_brand, width="stretch")
+        st.bar_chart(kota_brand.T, width="stretch")
 
 
 # ---------------------------------------------------------------------------
@@ -2226,12 +2233,12 @@ def render_brand_performance(df_sales: pd.DataFrame) -> None:
     _render_toggle_table(
         df_brand, "eval_adv_tbl_brand_perf",
         "Tabel Brand Performance",
-        use_container_width=True, hide_index=True,
+        width="stretch", hide_index=True,
     )
 
     st.markdown("#### 📊 Market Share Internal (%)")
     chart_data = df_brand.set_index("Brand_Rokok")["Market_Share_%"]
-    st.bar_chart(chart_data, use_container_width=True)
+    st.bar_chart(chart_data, width="stretch")
 
     st.markdown("#### 💀 Brand Tidak Pernah Terjual / Sangat Rendah")
     df_dead = df_brand[df_brand["Total_Bungkus"] <= 5]
@@ -2241,7 +2248,7 @@ def render_brand_performance(df_sales: pd.DataFrame) -> None:
         _render_toggle_table(
             df_dead, "eval_adv_tbl_dead_brand",
             "Tabel Brand Dead Stock",
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
     st.markdown("#### 🔄 Analisis Rokok Asal BUMO")
@@ -2252,7 +2259,7 @@ def render_brand_performance(df_sales: pd.DataFrame) -> None:
         _render_toggle_table(
             df_bumo, "eval_adv_tbl_bumo",
             "Tabel Analisis BUMO",
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
 
@@ -2366,7 +2373,7 @@ def render_export_excel(df_sales: pd.DataFrame, start_date, end_date) -> None:
             data=st.session_state["excel_adv_bytes"],
             file_name=f"evaluasi_{start_date}_{end_date}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
+            width="stretch",
             key="btn_download_excel_adv",
         )
 
