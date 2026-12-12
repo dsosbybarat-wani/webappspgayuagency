@@ -134,7 +134,7 @@ DEFAULT_PLATS = ["-"]
 DEFAULT_TARGET_RULES = {
     "D.Super 12": {"target_spg": 40, "target_team": 80, "group": "D_Super"},
     "D.Super Kretek 12": {"target_spg": 40, "target_team": 80, "group": "D_Super"},
-    "MLD Fresh Cola 16": {"target_spg": 40, "target_team": 80, "group": "D_Super"},
+    "MLD Fresh Cola 16": {"target_spg": 40, "target_team": 80},
     "D.76 Apel Royal 12": {"target_spg": 50, "target_team": 100, "group": "D_76_Apel"},
     "D.76 Apel 12": {"target_spg": 50, "target_team": 100, "group": "D_76_Apel"},
     "Djarum 76 Aksara 12": {"target_spg": 50, "target_team": 100},
@@ -143,7 +143,7 @@ DEFAULT_TARGET_RULES = {
     "Black Matcha Kuro 16": {"target_spg": 40, "target_team": 80, "group": "Black_Matcha"},
     "Forte Fuji Apple 20": {"target_spg": 30, "target_team": 60, "group": "Forte"},
     "Forte Hokkaido Melon 20": {"target_spg": 30, "target_team": 60, "group": "Forte"},
-    "LA Lights 16": {"target_spg": 40, "target_team": 80, "group": "LA_Family"},
+    "LA Lights 16": {"target_spg": 40, "target_team": 80},
     "LA Ice 16": {"target_spg": 40, "target_team": 80, "group": "LA_Family"},
     "LA Ice Purple Boost 16": {"target_spg": 40, "target_team": 80, "group": "LA_Family"},
     "LA Ice Mangoboost 16": {"target_spg": 40, "target_team": 80, "group": "LA_Family"},
@@ -161,7 +161,7 @@ TARGET_GROUP_LABELS = {
     "D_76_Apel": "D.76 Apel & Apel Royal (Gabungan)",
     "Black_Matcha": "Black Matcha (Gabungan)",
     "Forte": "Forte (Gabungan)",
-    "LA_Family": "LA (Gabungan)",
+    "LA_Family": "LA Ice (Gabungan)",
     "Bold_Family": "Bold (Gabungan)",
     "Venue_Shamrock": "Venue_Shamrock (Gabungan)",
     
@@ -1844,7 +1844,7 @@ def render_today_add_schedule_form(schedule, city_col, district_col, work_date, 
         submit = st.form_submit_button(
             "💾 Simpan Jadwal Mendadak",
             type="primary",
-            use_container_width=True,
+            width="stretch",
         )
 
     if not submit:
@@ -2004,7 +2004,7 @@ def render_today_schedule_editor(
                 save_clicked = st.form_submit_button(
                     "💾 Simpan Perubahan",
                     type="primary",
-                    use_container_width=True,
+                    width="stretch",
                 )
 
             if save_clicked:
@@ -2291,9 +2291,9 @@ def render_schedule_entry():
                             )
                         save_col, delete_col = st.columns(2)
                         with save_col:
-                            save_clicked = st.form_submit_button("💾 Simpan Perubahan", type="primary", use_container_width=True)
+                            save_clicked = st.form_submit_button("💾 Simpan Perubahan", type="primary", width="stretch")
                         with delete_col:
-                            delete_clicked = st.form_submit_button("🗑️ Hapus Jadwal Ini", use_container_width=True)
+                            delete_clicked = st.form_submit_button("🗑️ Hapus Jadwal Ini", width="stretch")
 
                     if save_clicked:
                         if not str(edited_district).strip():
@@ -2375,7 +2375,7 @@ def render_schedule_entry():
             data=build_schedule_template_excel(template_anchor),
             file_name="Template Jadwal SPG.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
+            width="stretch",
             key="download_schedule_template",
         )
 
@@ -2384,7 +2384,7 @@ def render_schedule_entry():
             data=build_schedule_excel(schedule, details, city_col, district_col),
             file_name="Jadwal SPG.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
+            width="stretch",
             key="download_current_schedule",
         )
 
@@ -2417,7 +2417,7 @@ def render_schedule_entry():
                         uploaded_vehicles,
                         extra_payload=extra_payload,
                     ),
-                    use_container_width=True,
+                    width="stretch",
                     hide_index=True,
                 )
                 st.warning("Tindakan ini mengganti seluruh jadwal aktif dengan isi file di atas.")

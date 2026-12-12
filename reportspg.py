@@ -207,7 +207,7 @@ LKK_DUPLICATE_DISTANCE_WARNING_METERS = 50
 
 KECAMATAN_BY_KOTA = {
     "Surabaya": [
-        "Asem Rowo", "Benowo", "Bubutan", "Dukuh Pakis", "Genteng",
+        "Asemrowo", "Benowo", "Bubutan", "Dukuh Pakis", "Genteng",
         "Karang Pilang", "Krembangan", "Lakarsantri", "Pabean Cantian",
         "Pakal", "Sambikerep", "Sawahan", "Sukomanunggal", "Tandes",
         "Tegalsari", "Wiyung",
@@ -227,7 +227,7 @@ DEFAULT_PLATS = ["L 1234 ABC"]
 DEFAULT_TARGET_RULES = {
     "D.Super 12": {"target_spg": 40, "target_team": 80, "group": "D_Super"},
     "D.Super Kretek 12": {"target_spg": 40, "target_team": 80, "group": "D_Super"},
-    "MLD Fresh Cola 16": {"target_spg": 40, "target_team": 80, "group": "D_Super"},
+    "MLD Fresh Cola 16": {"target_spg": 40, "target_team": 80},
     "D.76 Apel Royal 12": {"target_spg": 50, "target_team": 100, "group": "D_76_Apel"},
     "D.76 Apel 12": {"target_spg": 50, "target_team": 100, "group": "D_76_Apel"},
     "Djarum 76 Aksara 12": {"target_spg": 50, "target_team": 100},
@@ -236,7 +236,7 @@ DEFAULT_TARGET_RULES = {
     "Black Matcha Kuro 16": {"target_spg": 40, "target_team": 80, "group": "Black_Matcha"},
     "Forte Fuji Apple 20": {"target_spg": 30, "target_team": 60, "group": "Forte"},
     "Forte Hokkaido Melon 20": {"target_spg": 30, "target_team": 60, "group": "Forte"},
-    "LA Lights 16": {"target_spg": 40, "target_team": 80, "group": "LA_Family"},
+    "LA Lights 16": {"target_spg": 40, "target_team": 80},
     "LA Ice 16": {"target_spg": 40, "target_team": 80, "group": "LA_Family"},
     "LA Ice Purple Boost 16": {"target_spg": 40, "target_team": 80, "group": "LA_Family"},
     "LA Ice Mangoboost 16": {"target_spg": 40, "target_team": 80, "group": "LA_Family"},
@@ -251,7 +251,7 @@ TARGET_GROUP_LABELS = {
     "D_76_Apel": "D.76 Apel & Apel Royal (Gabungan)",
     "Black_Matcha": "Black Matcha (Gabungan)",
     "Forte": "Forte (Gabungan)",
-    "LA_Family": "LA (Gabungan)",
+    "LA_Family": "LA Ice (Gabungan)",
     "Bold_Family": "Bold (Gabungan)",
     "Venue_Shamrock": "Venue_Shamrock (Gabungan)",
 }
@@ -537,12 +537,18 @@ def _format_schedule_date(value) -> str:
     return parsed.strftime("%Y-%m-%d")
 
 
+def _schedule_date_header(value) -> str:
+    # Format header kolom tanggal yang dipakai schedule_entry.date_column().
+    formatted = _format_schedule_date(value)
+    return f"{formatted} 00:00:00" if formatted else formatted
+
+
 def _normalize_schedule_date_header(value) -> str:
     if isinstance(value, (date, datetime, pd.Timestamp)):
-        return _format_schedule_date(value)
+        return _schedule_date_header(value)
     label = str(value).strip()
     if re.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\b|[ T])", label):
-        return _format_schedule_date(label)
+        return _schedule_date_header(label)
     return label
 
 
@@ -1730,7 +1736,7 @@ def _merge_startup_spg_names(snapshot: dict) -> dict:
     }
 
 
-def restore_supabase_backup(snapshot, include_warkop_data: bool = True):
+def restore_supabase_backup(snapshot, include_warkop_data: bool = True, skip_datasets=()):
     if not isinstance(snapshot, dict):
         raise RuntimeError("Format backup Supabase tidak valid.")
 
@@ -1788,6 +1794,8 @@ def restore_supabase_backup(snapshot, include_warkop_data: bool = True):
     file_contents = {}
 
     for dataset_name, (file_path, expected_columns, file_type) in dataset_specs.items():
+        if dataset_name in skip_datasets:
+            continue
         rows = datasets.get(dataset_name)
         if not isinstance(rows, list):
             raise RuntimeError(
@@ -1856,6 +1864,7 @@ def restore_supabase_backup(snapshot, include_warkop_data: bool = True):
 
         st.cache_data.clear()
         st.cache_resource.clear()
+        refresh_target_rules()
 
 
 @st.cache_resource(show_spinner=False)
@@ -1868,7 +1877,26 @@ def auto_restore_from_supabase_on_startup() -> dict:
             return {"status": "skipped", "message": "Format backup Supabase tidak valid."}
 
         snapshot = _merge_startup_spg_names(snapshot)
-        restore_supabase_backup(snapshot, include_warkop_data=False)
+
+        # Jangan timpa data transaksi lokal dengan snapshot yang lebih lama:
+        # lewati dataset rekap jika file lokal sudah punya baris >= backup.
+        skip = set()
+        for name, path in (
+            ("rekap_laporan", DB_FILE),
+            ("rekap_supervisi", DB_SUPERVISI_KONTAK_FILE),
+        ):
+            try:
+                backup_rows = max(len(snapshot["datasets"].get(name) or []) - 1, 0)
+                if os.path.exists(path):
+                    local_rows = len(pd.read_csv(path, dtype=str))
+                    if local_rows >= backup_rows:
+                        skip.add(name)
+            except Exception:
+                pass
+
+        restore_supabase_backup(
+            snapshot, include_warkop_data=False, skip_datasets=skip
+        )
         st.cache_data.clear()
 
         with open(RESTORE_BOOT_FLAG_FILE, "w", encoding="utf-8") as flag_file:
@@ -6778,14 +6806,12 @@ def _get_spg_schedule_data():
                 target_group = get_brand_target_rule(brand).get("group")
                 if target_group == "Black_Siro_Kuro":
                     target_group = "Black_Matcha"
-                if target_group == "D_76_Apel":
-                    target_label_key = f"BRD::{brand_key}"
-                else:
-                    target_label_key = (
-                        f"GRP::{target_group}"
-                        if target_group
-                        else f"BRD::{brand_key}"
-                    )
+                # Apel & Apel Royal digabung 1 grup (target 50 SPG/hari).
+                target_label_key = (
+                    f"GRP::{target_group}"
+                    if target_group
+                    else f"BRD::{brand_key}"
+                )
                 target_key = (spg_key, work_date, target_label_key)
                 try:
                     target_spg = max(
@@ -6927,6 +6953,12 @@ def _build_spg_date_range_leaderboard(
             columns=["Minggu_Akhir", "SPG_Key", "Nama_SPG", "Jumlah_Shift"]
         )
 
+    completed_shift_keys = completed_days[["SPG_Key", "Tanggal"]].drop_duplicates()
+    completed_sales = period_sales.merge(
+        completed_shift_keys,
+        on=["SPG_Key", "Tanggal"],
+        how="inner",
+    )
     weekly_shifts = (
         completed_days.groupby(["Minggu_Akhir", "SPG_Key"], as_index=False)
         .agg(
@@ -6947,36 +6979,11 @@ def _build_spg_date_range_leaderboard(
     scheduled_weeks = scheduled_weeks.merge(
         scheduled_days_count, on="SPG_Key", how="left"
     )
-    def _sold_brand_target(row):
-        fallback_target = float(row["Target_SPG"] or 0)
-        brand_targets = row.get("Target_Per_Brand")
-        if not isinstance(brand_targets, dict) or not brand_targets:
-            return fallback_target
-        sold_brands = period_sales[
-            (period_sales["SPG_Key"] == row["SPG_Key"])
-            & (period_sales["Tanggal"] == row["Tanggal"])
-        ]
-        if "Brand_Rokok" not in sold_brands:
-            return fallback_target
-        matched_target = 0
-        found_match = False
-        for sold_brand in sold_brands["Brand_Rokok"].dropna().unique():
-            brand_key = normalize_brand_key(sold_brand)
-            if brand_key in brand_targets:
-                matched_target += float(brand_targets[brand_key] or 0)
-                found_match = True
-        return matched_target if found_match else fallback_target
-
-    completed_days = completed_days.copy()
-    completed_days["Target_SPG_Sold_Brand"] = [
-        _sold_brand_target(row)
-        for _, row in completed_days.iterrows()
-    ]
     scheduled_targets = completed_days.groupby("SPG_Key", as_index=False).agg(
-        Target_SPG=("Target_SPG_Sold_Brand", "sum")
+        Target_SPG=("Target_SPG", "sum")
     )
     sales_totals = (
-        period_sales.groupby("SPG_Key", as_index=False)
+        completed_sales.groupby("SPG_Key", as_index=False)
         .agg(
             Omset_Bungkus=("Jumlah_Bungkus", "sum"),
             Omset_Rp=("Omset_Rp", "sum"),
@@ -7601,8 +7608,9 @@ def render_admin_spg_leaderboard():
         "Pencapaian dihitung dari total bungkus terjual ÷ total target SPG "
         "pada shift yang sudah berjalan dalam rentang tanggal. Jadwal sebelum "
         "hari ini dihitung; shift hari ini masuk setelah ada data penjualan; "
-        "jadwal mendatang tidak dihitung. Target grup merek yang sama dihitung "
-        "satu kali per SPG per shift."
+        "jadwal mendatang tidak dihitung. Target mencakup semua brand yang "
+        "dialokasikan pada jadwal; target grup merek yang sama dihitung satu "
+        "kali per SPG per shift."
     )
 
     sales = _prepare_spg_leaderboard_sales(load_admin_dashboard_sales())
@@ -7710,9 +7718,10 @@ def render_admin_spg_leaderboard():
         st.caption(
             "Pencapaian = total bungkus terjual ÷ total target SPG pada rentang "
             "tanggal terpilih. Jadwal mendatang dikecualikan; target shift hari "
-            "ini dihitung jika sudah ada data penjualan. Grup brand terjadwal "
-            "tetap dihitung meski tanpa penjualan, tetapi tidak digandakan dalam "
-            "satu shift."
+            "ini dihitung jika sudah ada data penjualan. Semua brand yang "
+            "dialokasikan dihitung meski tanpa penjualan; target grup brand "
+            "yang sama tidak digandakan dalam satu shift. Penjualan hanya "
+            "dihitung untuk SPG dan tanggal shift yang masuk metrik periode."
         )
         complete_ranking = ranking[
             [
@@ -9368,6 +9377,7 @@ def _restore_google_sheet_data(data_gs: dict):
 
     st.cache_data.clear()
     st.cache_resource.clear()
+    refresh_target_rules()
 
 
 def render_google_sheet_backup_controls():
@@ -11157,8 +11167,8 @@ def run_app():
             filtered_warkop_list = []
             if not df_master_excel.empty and col_kec_excel and col_warkop_excel:
                 mask = (
-                    df_master_excel[col_kec_excel].astype(str).str.strip().str.lower()
-                    == str(kecamatan_pilihan).strip().lower()
+                    df_master_excel[col_kec_excel].astype(str).map(_normalize_district_key)
+                    == _normalize_district_key(kecamatan_pilihan)
                 )
                 filtered_df_warkop = df_master_excel[mask]
                 if filtered_df_warkop.empty:
@@ -11181,6 +11191,18 @@ def run_app():
                     if filter_kategori_w != "Semua" and st_item != filter_kategori_w:
                         continue
                     filtered_warkop_list.append(w_item)
+
+            # Inisialisasi awal: variabel ini dipakai setelah cabang if/else
+            # (mis. render_address_box) sehingga harus selalu terdefinisi.
+            is_manual_lkk = False
+            manual_lkk_nama = ""
+            manual_lkk_alamat = ""
+            manual_lkk_status = VISIT_STATUS_WAJIB
+            similar_lkk_matches = []
+            nearby_lkk_matches = []
+            exact_lkk_duplicate = None
+            manual_lkk_polygon_result = None
+            nama_warkop_efektif = ""
 
             if not filtered_warkop_list:
                 st.info(
@@ -12026,20 +12048,21 @@ def run_app():
                 help="Klik kotak ini lalu langsung ketik kata kunci merek rokok (misal: Surya, 76, Mild, Vape).",
             )
 
-            rokok_asal_bumo_manual = ""
-            if bumo_selected == BUMO_MANUAL_SENTINEL:
-                rokok_asal_bumo_manual = st.text_input(
-                    "✍️ Ketik Nama Rokok Asal (Jika tidak ada di daftar)",
-                    value=default_bumo_manual,
-                    placeholder="Contoh: Rokok Lokal / Merek Baru",
-                    key=f"spg_bumo_manual_{spg_nonce}",
-                )
-
-            rokok_asal_bumo = (
-                rokok_asal_bumo_manual.strip()
-                if bumo_selected == BUMO_MANUAL_SENTINEL
-                else str(bumo_selected or "").strip()
+            # Di dalam st.form widget tidak memicu rerun sebelum submit, sehingga
+            # input manual harus selalu tampil (bukan bergantung pada pilihan selectbox).
+            rokok_asal_bumo_manual = st.text_input(
+                "✍️ Rokok Asal tidak ada di daftar? Ketik manual di sini",
+                value=default_bumo_manual,
+                placeholder="Contoh: Rokok Lokal / Merek Baru (kosongkan jika memilih dari daftar)",
+                key=f"spg_bumo_manual_{spg_nonce}",
             )
+
+            if bumo_selected == BUMO_MANUAL_SENTINEL or (
+                not str(bumo_selected or "").strip() and rokok_asal_bumo_manual.strip()
+            ):
+                rokok_asal_bumo = rokok_asal_bumo_manual.strip()
+            else:
+                rokok_asal_bumo = str(bumo_selected or "").strip()
 
             col_btn1, col_btn2 = st.columns(2)
             with col_btn1:

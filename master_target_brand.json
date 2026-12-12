@@ -11,8 +11,7 @@
   },
   "MLD Fresh Cola 16": {
     "target_spg": 40,
-    "target_team": 80,
-    "group": "D_Super"
+    "target_team": 80
   },
   "D.76 Apel Royal 12": {
     "target_spg": 50,
@@ -55,8 +54,7 @@
   },
   "LA Lights 16": {
     "target_spg": 40,
-    "target_team": 80,
-    "group": "LA_Family"
+    "target_team": 80
   },
   "LA Ice 16": {
     "target_spg": 40,
@@ -93,5 +91,4 @@
     "target_team": 50,
     "group": "Venue_Shamrock"
   }
-    
 }
