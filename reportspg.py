@@ -11509,6 +11509,31 @@ def run_app():
                             },
                         )
                         if saved_lock:
+                            # Verifikasi baca-ulang: pastikan lock benar-benar terbaca,
+                            # supaya kegagalan tidak diam-diam (banner kembali "Belum Di-Save").
+                            _verify_lock = get_active_locked_lkk_point_today(
+                                team_name=st.session_state["user_spg"],
+                                fallback_kota=st.session_state.get("kota_kab", ""),
+                            )
+                            if _verify_lock is None:
+                                _lock_file_abs = os.path.abspath(LOCKED_LKK_POINT_FILE)
+                                _raw_lock = load_locked_lkk_points()
+                                _team_key = str(st.session_state["user_spg"]).strip().casefold()
+                                _entry = _raw_lock.get(_team_key)
+                                st.error(
+                                    "❌ Titik tersimpan ke file tetapi tidak terbaca kembali sebagai lock aktif. "
+                                    "Kirim detail ini ke developer:"
+                                )
+                                st.code(
+                                    f"file        : {_lock_file_abs} (ada={os.path.exists(_lock_file_abs)})\n"
+                                    f"kunci tim   : {_team_key!r}\n"
+                                    f"kunci di file: {[k for k in _raw_lock.keys() if k != LOCKED_LKK_HISTORY_KEY]}\n"
+                                    f"entri tim   : {_entry}\n"
+                                    f"tanggal WIB : {(datetime.utcnow() + timedelta(hours=7)).strftime('%Y-%m-%d')}\n"
+                                    f"kota sesi   : {st.session_state.get('kota_kab', '')!r}",
+                                    language="text",
+                                )
+                                st.stop()
                             if is_manual_lkk:
                                 st.success(
                                     f"✅ LKK baru **{manual_lkk_nama}** ({kecamatan_pilihan}) "
