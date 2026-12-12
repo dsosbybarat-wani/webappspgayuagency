@@ -1860,10 +1860,7 @@ def restore_supabase_backup(snapshot, include_warkop_data: bool = True):
 
 @st.cache_resource(show_spinner=False)
 def auto_restore_from_supabase_on_startup() -> dict:
-    """Memulihkan backup terbaru dari Supabase secara otomatis 1x saat server baru menyala/restart."""
-    if os.path.exists(RESTORE_BOOT_FLAG_FILE):
-        return {"status": "skipped", "message": "Sudah dipulihkan pada sesi server ini."}
-
+    """Memulihkan backup terbaru dari Supabase saat proses server baru dimulai."""
     try:
         backup = get_latest_supabase_backup(timeout=(3, 10))
         snapshot = backup.get("data")
