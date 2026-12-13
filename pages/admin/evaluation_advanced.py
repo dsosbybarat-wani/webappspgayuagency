@@ -922,16 +922,24 @@ def build_productivity_report(df_sales: pd.DataFrame) -> pd.DataFrame:
     if df_sales is None or df_sales.empty:
         return pd.DataFrame()
 
+    work = df_sales.copy()
+    # A visit is a distinct date + location per SPG, not a location across all dates.
+    work["_visit_key"] = (
+        work["Tanggal_Date"].astype("string").fillna("") + "|" +
+        work["Warkop_LKK"].astype("string").fillna("").str.strip().str.casefold()
+    )
+    work.loc[work["Warkop_LKK"].isna() | work["Warkop_LKK"].astype(str).str.strip().eq(""), "_visit_key"] = pd.NA
     grouped = (
-        df_sales.groupby(["Promotor", "Nama_SPG"], dropna=False)
+        work.groupby(["Promotor", "Nama_SPG"], dropna=False)
         .agg(
             Total_Bungkus=("Jumlah_Bungkus", "sum"),
-            Total_Transaksi=("Nama_Konsumen", "count"),
-            Warkop_Unik=("Warkop_LKK", "nunique"),
+            Total_Transaksi=("Nama_Konsumen", "size"),
+            Warkop_Unik=("_visit_key", "nunique"),
             Hari_Aktif=("Tanggal_Date", "nunique"),
         )
         .reset_index()
     )
+    grouped["Kunjungan_Tercatat"] = grouped["Warkop_Unik"]
     grouped["Rata2_Bungkus_per_Kunjungan"] = (
         grouped["Total_Bungkus"] / grouped["Warkop_Unik"].replace(0, pd.NA)
     ).round(2)
@@ -1306,6 +1314,12 @@ def build_daily_team_target_report(
     return rekap_tim, detail_spg
 
 
+def _round_rupiah(value) -> int:
+    """Round to whole rupiah using ROUND_HALF_UP (not banker's rounding)."""
+    from decimal import Decimal, ROUND_HALF_UP
+    return int(Decimal(str(value)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
 def build_daily_team_billing_df(harian_df: pd.DataFrame) -> pd.DataFrame:
     """
     Membangun DataFrame tagihan harian per team:
@@ -1341,17 +1355,17 @@ def build_daily_team_billing_df(harian_df: pd.DataFrame) -> pd.DataFrame:
     jml_spv_series = jml_spg_series.map(lambda n: math.ceil(n / 2) if n > 0 else 0)
     df_bill["Fee_Supervisi"] = jml_spv_series * fees["fee_supervisi_per_hari"]
 
-    is_capai = (
-        pd.to_numeric(df_bill["Realisasi_Tim"], errors="coerce").fillna(0)
-        >= pd.to_numeric(df_bill["Target_Tim"], errors="coerce").fillna(0)
-    )
+    target_bill = pd.to_numeric(df_bill["Target_Tim"], errors="coerce")
+    realisasi_bill = pd.to_numeric(df_bill["Realisasi_Tim"], errors="coerce")
+    # A missing/zero target cannot qualify for the achievement-based higher fee.
+    is_capai = target_bill.gt(0) & realisasi_bill.ge(target_bill)
     if management_fee_mode == "default_10":
         mgmt_rate = pd.Series(0.10, index=df_bill.index)
     else:
         mgmt_rate = is_capai.map(lambda ok: 0.15 if ok else 0.10)
     df_bill["Management_Fee"] = (
         (df_bill["Fee_SPG"] + df_bill["Fee_Supervisi"]) * mgmt_rate
-    ).round(0).astype(int)
+    ).map(_round_rupiah).astype(int)
     df_bill["Total_Tagihan_Harian"] = (
         df_bill["Fee_SPG"] + df_bill["Fee_Supervisi"] + df_bill["Management_Fee"]
     ).astype(int)
@@ -1374,7 +1388,7 @@ def build_daily_team_billing_df(harian_df: pd.DataFrame) -> pd.DataFrame:
 
 def _format_idr(amount) -> str:
     try:
-        val = int(round(float(amount)))
+        val = _round_rupiah(amount)
     except Exception:
         return "-"
     return f"Rp {val:,}".replace(",", ".")
@@ -1742,7 +1756,7 @@ def _build_billing_excel_bytes(harian_filt: pd.DataFrame) -> bytes:
             "align": "center",
             "valign": "vcenter",
         })
-        fmt_currency = wb.add_format({"num_format": "#,##0", "border": 1})
+        fmt_currency = wb.add_format({"num_format": '"Rp" #,##0',  "border": 1})
         fmt_text = wb.add_format({"border": 1})
         fmt_total_lbl = wb.add_format({
             "bold": True,
@@ -1752,7 +1766,7 @@ def _build_billing_excel_bytes(harian_filt: pd.DataFrame) -> bytes:
         fmt_total_num = wb.add_format({
             "bold": True,
             "bg_color": "#FEF3C7",
-            "num_format": "#,##0",
+            "num_format": '"Rp" #,##0', 
             "border": 1,
         })
 
@@ -2073,46 +2087,57 @@ def build_trend_daily(df_sales: pd.DataFrame) -> pd.DataFrame:
 
 
 def build_period_comparison(df_sales: pd.DataFrame) -> pd.DataFrame:
-    """Bandingkan periode ini vs periode sebelumnya (durasi sama)."""
-    if df_sales is None or df_sales.empty:
+    """Compare two equally long calendar windows, not counts of sales dates.
+
+    For an odd-length calendar span, omit the oldest day so both windows
+    contain the same number of days. The Hari column reports calendar days.
+    """
+    if df_sales is None or df_sales.empty or "Tanggal_Date" not in df_sales.columns:
         return pd.DataFrame()
 
-    dates = sorted(df_sales["Tanggal_Date"].dropna().unique())
-    if len(dates) < 2:
+    work = df_sales.copy()
+    work["Tanggal_Date"] = pd.to_datetime(work["Tanggal_Date"], errors="coerce").dt.normalize()
+    work = work.dropna(subset=["Tanggal_Date"])
+    if work.empty:
         return pd.DataFrame()
 
-    mid = dates[len(dates) // 2]
-    first = df_sales[df_sales["Tanggal_Date"] < mid]
-    second = df_sales[df_sales["Tanggal_Date"] >= mid]
+    end = work["Tanggal_Date"].max()
+    start = work["Tanggal_Date"].min()
+    days_per_period = ((end - start).days + 1) // 2
+    if days_per_period < 1:
+        return pd.DataFrame()
+    second_start = end - pd.Timedelta(days=days_per_period - 1)
+    first_end = second_start - pd.Timedelta(days=1)
+    first_start = first_end - pd.Timedelta(days=days_per_period - 1)
+    first = work.loc[work["Tanggal_Date"].between(first_start, first_end)]
+    second = work.loc[work["Tanggal_Date"].between(second_start, end)]
 
     rows = []
     for label, subset in [("Periode Awal", first), ("Periode Akhir", second)]:
-        if subset.empty:
-            continue
+        qty = pd.to_numeric(subset["Jumlah_Bungkus"], errors="coerce").fillna(0)
         rows.append({
             "Periode": label,
-            "Total_Bungkus": int(subset["Jumlah_Bungkus"].sum()),
+            "Total_Bungkus": int(qty.sum()),
             "Total_Transaksi": len(subset),
             "SPG_Aktif": subset["Nama_SPG"].nunique(),
-            "Hari": subset["Tanggal_Date"].nunique(),
+            "Hari": days_per_period,
         })
     df = pd.DataFrame(rows)
-    if len(df) == 2:
-        df.loc[2] = {
-            "Periode": "Pertumbuhan",
-            "Total_Bungkus": df.loc[1, "Total_Bungkus"] - df.loc[0, "Total_Bungkus"],
-            "Total_Transaksi": df.loc[1, "Total_Transaksi"] - df.loc[0, "Total_Transaksi"],
-            "SPG_Aktif": df.loc[1, "SPG_Aktif"] - df.loc[0, "SPG_Aktif"],
-            "Hari": df.loc[1, "Hari"] - df.loc[0, "Hari"],
-        }
+    df.loc[2] = {
+        "Periode": "Pertumbuhan",
+        "Total_Bungkus": df.loc[1, "Total_Bungkus"] - df.loc[0, "Total_Bungkus"],
+        "Total_Transaksi": df.loc[1, "Total_Transaksi"] - df.loc[0, "Total_Transaksi"],
+        "SPG_Aktif": df.loc[1, "SPG_Aktif"] - df.loc[0, "SPG_Aktif"],
+        "Hari": 0,
+    }
     return df
 
 
 def render_trend_comparison(df_sales: pd.DataFrame) -> None:
     st.markdown("### 📈 Perbandingan Periode & Tren")
     st.caption(
-        "Tren harian per tim + perbandingan paruh awal vs paruh akhir periode "
-        "untuk mendeteksi naik/turun performa."
+        "Tren harian per tim + perbandingan dua rentang kalender berdurasi sama "
+        "(jika jumlah hari ganjil, hari pertama tidak dihitung)."
     )
 
     df_trend = build_trend_daily(df_sales)
