@@ -769,10 +769,29 @@ def render_admin_upload_supervisi():
         index=0,
         key="admin_upload_supervisi_mode",
     )
+    is_overwrite = import_mode == "Timpa Seluruh Data Lama"
+    if is_overwrite:
+        st.warning(
+            "Mode Timpa akan mengganti SELURUH data laporan Supervisi lokal dengan isi file. "
+            "Backup CSV lama dibuat otomatis sebelum penggantian. Laporan baru yang masuk "
+            "setelah impor tetap dapat ditambahkan."
+        )
+        st.info(
+            "Perhatian: riwayat laporan Supervisi di Supabase tidak dihapus. "
+            "Saat startup/replay, laporan lama dari Supabase mungkin muncul kembali. "
+            "Gunakan mode ini hanya setelah memastikan strategi sinkronisasi data Anda."
+        )
+        confirm_overwrite = st.checkbox(
+            "Saya memahami bahwa seluruh data laporan Supervisi lokal lama akan diganti.",
+            key="admin_upload_supervisi_confirm_overwrite",
+        )
+    else:
+        confirm_overwrite = True
     sync_supabase = st.checkbox(
         "Antrikan / sinkronkan juga ke Supabase (jika tersedia)",
         value=False,
         key="admin_upload_supervisi_sync_supa",
+        disabled=is_overwrite,
     )
 
     save_column, back_column = st.columns(2)
@@ -783,15 +802,32 @@ def render_admin_upload_supervisi():
             width="stretch",
             key="btn_save_uploaded_supervisi",
         ):
-            if import_mode == "Timpa Seluruh Data Lama":
-                st.error("Mode Timpa sementara dinonaktifkan. Pilih Gabungkan & Hapus Duplikat.")
+            if not confirm_overwrite:
+                st.error("Centang konfirmasi Timpa Seluruh Data Lama terlebih dahulu.")
                 st.stop()
-            final = import_transactions_atomic(
-                incoming, import_mode, DB_SUPERVISI_KONTAK_FILE, EXPECTED_SUPERVISI_COLUMNS,
-                ["Waktu", "Promotor", "Kota_Kab", "Kecamatan", "Warkop_LKK", "Jumlah_Kontak_Manual"],
-            )
+            if incoming.empty:
+                st.error("File laporan Supervisi tidak berisi data. Impor dibatalkan.")
+                st.stop()
+            try:
+                final = import_transactions_atomic(
+                    incoming,
+                    import_mode,
+                    DB_SUPERVISI_KONTAK_FILE,
+                    EXPECTED_SUPERVISI_COLUMNS,
+                    [
+                        "Waktu",
+                        "Promotor",
+                        "Kota_Kab",
+                        "Kecamatan",
+                        "Warkop_LKK",
+                        "Jumlah_Kontak_Manual",
+                    ],
+                )
+            except (OSError, RuntimeError, ValueError) as exc:
+                st.error(f"Impor dibatalkan: {exc}")
+                st.stop()
 
-            if sync_supabase:
+            if sync_supabase and not is_overwrite:
                 clean_records = _sanitize_json_payload(
                     incoming.astype(object)
                     .where(pd.notna(incoming), None)
