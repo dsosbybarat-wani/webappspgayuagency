@@ -605,24 +605,42 @@ def render_admin_upload_sales():
         index=0,
         key="admin_upload_sales_mode",
     )
+    is_overwrite = import_mode == "Timpa Seluruh Data Lama"
+    if is_overwrite:
+        st.warning("Mode Timpa akan mengganti SELURUH data penjualan lokal dengan isi file. Backup CSV lama dibuat otomatis sebelum penggantian. Transaksi baru yang masuk setelah impor tetap dapat ditambahkan.")
+        st.info("Perhatian: riwayat transaksi di Supabase tidak dihapus. Saat startup/replay, transaksi lama dari Supabase mungkin muncul kembali. Gunakan mode ini hanya setelah memastikan strategi sinkronisasi data Anda.")
+        confirm_overwrite = st.checkbox(
+            "Saya memahami bahwa seluruh data penjualan lokal lama akan diganti.",
+            key="admin_upload_sales_confirm_overwrite",
+        )
+    else:
+        confirm_overwrite = True
     sync_supabase = st.checkbox(
         "Antrikan / sinkronkan juga ke Supabase (jika tersedia)",
         value=False,
         key="admin_upload_sales_sync_supa",
+        disabled=is_overwrite,
     )
 
     c_save, c_back = st.columns([1, 1])
     with c_save:
         if st.button("💾 Proses & Simpan Data Penjualan", type="primary", width="stretch", key="btn_save_uploaded_sales"):
-            if import_mode == "Timpa Seluruh Data Lama":
-                st.error("Mode Timpa sementara dinonaktifkan. Pilih Gabungkan & Hapus Duplikat.")
+            if not confirm_overwrite:
+                st.error("Centang konfirmasi Timpa Seluruh Data Lama terlebih dahulu.")
                 st.stop()
-            df_final = import_transactions_atomic(
+            if df_incoming.empty:
+                st.error("File penjualan tidak berisi transaksi. Impor dibatalkan.")
+                st.stop()
+            try:
+                df_final = import_transactions_atomic(
                 df_incoming, import_mode, DB_FILE, EXPECTED_COLUMNS,
-                ["Waktu", "Promotor", "Nama_SPG", "Warkop_LKK", "Brand_Rokok", "Nama_Konsumen", "Jumlah_Bungkus"],
-            )
+                    ["Waktu", "Promotor", "Nama_SPG", "Warkop_LKK", "Brand_Rokok", "Nama_Konsumen", "Jumlah_Bungkus"],
+                )
+            except (OSError, RuntimeError, ValueError) as exc:
+                st.error(f"Impor dibatalkan: {exc}")
+                st.stop()
 
-            if sync_supabase:
+            if sync_supabase and not is_overwrite:
                 clean_records = _sanitize_json_payload(
                     df_incoming.astype(object).where(pd.notna(df_incoming), None).to_dict(orient="records")
                 )
@@ -9521,10 +9539,8 @@ def import_transactions_atomic(incoming, mode, path, columns, dedupe_columns):
         raise ValueError("Mode impor tidak dikenal")
     if not isinstance(incoming, pd.DataFrame):
         raise ValueError("Data impor harus berupa DataFrame")
-    # Overwrite is disabled while the application accepts live transactions.
-    # Locking alone cannot prevent overwriting already committed entries.
-    if mode == "Timpa Seluruh Data Lama":
-        raise RuntimeError("Mode Timpa dinonaktifkan selama transaksi aktif. Gunakan mode Gabungkan.")
+    # The same cross-process lock serializes import with live SPG appends.
+    # Previously committed rows are backed up before replacement.
     with _supabase_queue_guard(path):
         existing = pd.read_csv(path) if os.path.exists(path) else pd.DataFrame(columns=columns)
         incoming = incoming.reindex(columns=columns)
