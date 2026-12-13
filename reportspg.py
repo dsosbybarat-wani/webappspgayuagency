@@ -50,24 +50,16 @@ QUEUE_FILE_PATH = "supabase_entry_sync_queue.json"
 
 
 def clear_supabase_entry_queue() -> int:
-    """Mengosongkan antrean entry Supabase dan mengembalikan jumlah item yang dibersihkan."""
+    """Clear pending entries under the same lock as enqueue and flush."""
     queue_path = os.path.abspath(QUEUE_FILE_PATH)
-    removed_count = 0
-    if os.path.exists(queue_path):
-        try:
-            with open(queue_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, list):
-                removed_count = len(data)
-        except Exception:
-            removed_count = 0
+    with _supabase_queue_guard(queue_path):
+        data = _read_queue(queue_path)
+        write_json_atomic(queue_path, [])
+        return len(data)
 
-    with open(queue_path, "w", encoding="utf-8") as f:
-        json.dump([], f, ensure_ascii=False, indent=2)
-
-    return removed_count
 
 from schedule_entry import (
+    SCHEDULE_AUDIT_FILE,
     SCHEDULE_DETAIL_FILE,
     brands_for_team,
     get_scheduled_personnel_for_team,
@@ -77,6 +69,7 @@ from schedule_entry import (
     location_master_for_storage,
     normalize_location_master_columns,
     render_today_schedule_editor,
+    render_schedule_audit,
     render_schedule_entry,
     schedule_last_updated_label,
 )
@@ -266,19 +259,19 @@ TARGET_GROUP_OPTIONS = {
     "Venue_Shamrock": TARGET_GROUP_LABELS["Venue_Shamrock"],
 }
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=16)
 def _cached_read_csv(path: str, mtime: int) -> pd.DataFrame:
     return pd.read_csv(path)
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=16)
 def _cached_read_excel(path: str, mtime: int) -> pd.DataFrame:
     df = pd.read_excel(path)
     df.columns = [str(column).strip() for column in df.columns]
     return df
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=16)
 def _cached_read_json(path: str, mtime: int):
     if not os.path.exists(path):
         return None
@@ -373,7 +366,7 @@ def can_submit_spg_sale(mode: str, gps_available: bool, is_inside_geofence: bool
     )
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=16)
 def _cached_load_db_transformed(path: str, mtime: int) -> pd.DataFrame:
     df = pd.read_csv(path)
     if "Usia" in df.columns and "Range_Umur" not in df.columns:
@@ -394,7 +387,8 @@ def load_database():
 
 
 def save_database(df):
-    write_dataframe_atomic(df, DB_FILE)
+    with _supabase_queue_guard(DB_FILE):
+        write_dataframe_atomic(df, DB_FILE)
 
 
 def _normalize_consumer_name(value) -> str:
@@ -620,18 +614,13 @@ def render_admin_upload_sales():
     c_save, c_back = st.columns([1, 1])
     with c_save:
         if st.button("💾 Proses & Simpan Data Penjualan", type="primary", width="stretch", key="btn_save_uploaded_sales"):
-            df_existing = load_database()
-            if import_mode == "Gabungkan & Hapus Duplikat":
-                df_final = pd.concat([df_existing, df_incoming], ignore_index=True)
-                df_final = df_final.drop_duplicates(
-                    subset=["Waktu", "Promotor", "Nama_SPG", "Warkop_LKK", "Brand_Rokok", "Nama_Konsumen", "Jumlah_Bungkus"],
-                    keep="last",
-                )
-            else:
-                df_final = df_incoming.copy()
-
-            save_database(df_final)
-            st.cache_data.clear()
+            if import_mode == "Timpa Seluruh Data Lama":
+                st.error("Mode Timpa sementara dinonaktifkan. Pilih Gabungkan & Hapus Duplikat.")
+                st.stop()
+            df_final = import_transactions_atomic(
+                df_incoming, import_mode, DB_FILE, EXPECTED_COLUMNS,
+                ["Waktu", "Promotor", "Nama_SPG", "Warkop_LKK", "Brand_Rokok", "Nama_Konsumen", "Jumlah_Bungkus"],
+            )
 
             if sync_supabase:
                 clean_records = _sanitize_json_payload(
@@ -776,25 +765,13 @@ def render_admin_upload_supervisi():
             width="stretch",
             key="btn_save_uploaded_supervisi",
         ):
-            existing = load_supervisi_database()
-            if import_mode == "Gabungkan & Hapus Duplikat":
-                combined = pd.concat([existing, incoming], ignore_index=True)
-                final = combined.drop_duplicates(
-                    subset=[
-                        "Waktu",
-                        "Promotor",
-                        "Kota_Kab",
-                        "Kecamatan",
-                        "Warkop_LKK",
-                        "Jumlah_Kontak_Manual",
-                    ],
-                    keep="last",
-                )
-            else:
-                final = incoming.copy()
-
-            save_supervisi_database(final)
-            st.cache_data.clear()
+            if import_mode == "Timpa Seluruh Data Lama":
+                st.error("Mode Timpa sementara dinonaktifkan. Pilih Gabungkan & Hapus Duplikat.")
+                st.stop()
+            final = import_transactions_atomic(
+                incoming, import_mode, DB_SUPERVISI_KONTAK_FILE, EXPECTED_SUPERVISI_COLUMNS,
+                ["Waktu", "Promotor", "Kota_Kab", "Kecamatan", "Warkop_LKK", "Jumlah_Kontak_Manual"],
+            )
 
             if sync_supabase:
                 clean_records = _sanitize_json_payload(
@@ -848,7 +825,8 @@ def load_supervisi_database():
 
 
 def save_supervisi_database(df):
-    write_dataframe_atomic(df, DB_SUPERVISI_KONTAK_FILE)
+    with _supabase_queue_guard(DB_SUPERVISI_KONTAK_FILE):
+        write_dataframe_atomic(df, DB_SUPERVISI_KONTAK_FILE)
 
 
 def load_master_lokasi_excel():
@@ -1404,6 +1382,7 @@ def load_supabase_backup_data(include_warkop_data: bool = True):
             "management_fee_master": load_management_fee_master(),
             "plat_kendaraan": load_master_plat_kendaraan(),
             "jadwal_detail": load_details(),
+            "jadwal_audit": _read_json_safe(SCHEDULE_AUDIT_FILE) or [],
             "akses_user": _read_json_safe(MASTER_AKSES_FILE),
             "pengaturan_geotag": _read_json_safe(GEO_TAG_SETTINGS_FILE),
             "stok_supervisi": _read_json_safe(STOK_SUPERVISI_FILE),
@@ -1736,6 +1715,105 @@ def _merge_startup_spg_names(snapshot: dict) -> dict:
     }
 
 
+def validate_restore_csv_rows(rows, expected_columns, dataset_name):
+    """Reject malformed snapshot CSV data before any local file is replaced."""
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], list):
+        raise RuntimeError(f"Backup {dataset_name} tidak memiliki header CSV yang valid.")
+    header = rows[0]
+    if len(header) != len(set(map(str, header))):
+        raise RuntimeError(f"Backup {dataset_name} memiliki kolom duplikat.")
+    missing = set(expected_columns) - set(header)
+    if missing:
+        raise RuntimeError(f"Backup {dataset_name} kehilangan kolom: {sorted(missing)}")
+    for index, row in enumerate(rows[1:], start=2):
+        if not isinstance(row, list) or len(row) != len(header):
+            raise RuntimeError(f"Backup {dataset_name} rusak pada baris {index}.")
+    return True
+
+
+def restore_local_csv_backup_checked(backup_path, destination_path, expected_columns):
+    """Validate a local pre-import CSV backup before atomic restoration."""
+    try:
+        with open(backup_path, "rb") as source:
+            raw = source.read()
+        if not raw:
+            raise ValueError("File backup kosong.")
+        dataframe = pd.read_csv(BytesIO(raw), encoding="utf-8", on_bad_lines="error")
+        if list(dataframe.columns) != list(expected_columns):
+            raise ValueError("Kolom backup tidak sesuai.")
+        if dataframe.empty or ("Waktu" in dataframe and dataframe["Waktu"].isna().any()):
+            raise ValueError("Isi backup tidak valid.")
+    except (OSError, UnicodeError, ValueError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
+        raise RuntimeError(f"Restore dibatalkan: backup CSV rusak atau tidak valid: {exc}") from exc
+    with _supabase_queue_guard(destination_path):
+        write_dataframe_atomic(dataframe, destination_path)
+    st.cache_data.clear()
+    return len(dataframe)
+
+
+def restore_files_with_rollback(file_contents):
+    """Stage all replacements and restore previous bytes on ordinary write errors.
+
+    A rollback failure is reported explicitly. This does not protect against
+    sudden power loss or independent writers that ignore the restore lock.
+    """
+    import contextlib
+    if not isinstance(file_contents, dict):
+        raise ValueError("Daftar file restore tidak valid.")
+    paths = [os.path.abspath(os.fspath(p)) for p in file_contents]
+    if len(paths) != len(set(paths)):
+        raise ValueError("Target restore duplikat.")
+    staged = {}
+    previous = {}
+    committed = []
+    with contextlib.ExitStack() as locks:
+        for path in sorted(paths):
+            locks.enter_context(_supabase_queue_guard(path))
+        try:
+            for original_path, path in zip(file_contents, paths):
+                content = file_contents[original_path]
+                if not isinstance(content, bytes):
+                    raise ValueError(f"Isi restore bukan bytes: {path}")
+                previous[path] = open(path, "rb").read() if os.path.exists(path) else None
+                with tempfile.NamedTemporaryFile(
+                    mode="wb", dir=os.path.dirname(path),
+                    prefix=f".{os.path.basename(path)}.", suffix=".restore.tmp", delete=False
+                ) as temp:
+                    temp.write(content)
+                    staged[path] = temp.name
+            for path in paths:
+                os.replace(staged[path], path)
+                committed.append(path)
+        except Exception as exc:
+            failures = []
+            for path in reversed(committed):
+                try:
+                    original = previous[path]
+                    if original is None:
+                        os.remove(path)
+                    else:
+                        with tempfile.NamedTemporaryFile(
+                            mode="wb", dir=os.path.dirname(path),
+                            prefix=f".{os.path.basename(path)}.", suffix=".rollback.tmp", delete=False
+                        ) as temp:
+                            temp.write(original)
+                            rollback_tmp = temp.name
+                        try:
+                            os.replace(rollback_tmp, path)
+                        finally:
+                            if os.path.exists(rollback_tmp):
+                                os.remove(rollback_tmp)
+                except Exception as rollback_exc:
+                    failures.append(f"{path}: {rollback_exc}")
+            if failures:
+                raise RuntimeError("Restore gagal dan rollback tidak lengkap: " + "; ".join(failures)) from exc
+            raise RuntimeError("Restore multi-file gagal; perubahan yang berhasil telah dibatalkan.") from exc
+        finally:
+            for temp_path in staged.values():
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+
+
 def restore_supabase_backup(snapshot, include_warkop_data: bool = True, skip_datasets=()):
     if not isinstance(snapshot, dict):
         raise RuntimeError("Format backup Supabase tidak valid.")
@@ -1771,6 +1849,7 @@ def restore_supabase_backup(snapshot, include_warkop_data: bool = True, skip_dat
         "management_fee_master": MASTER_MANAGEMENT_FEE_FILE,
         "plat_kendaraan": MASTER_PLAT_FILE,
         "jadwal_detail": SCHEDULE_DETAIL_FILE,
+        "jadwal_audit": SCHEDULE_AUDIT_FILE,
         "akses_user": MASTER_AKSES_FILE,
         "pengaturan_geotag": GEO_TAG_SETTINGS_FILE,
         "stok_supervisi": STOK_SUPERVISI_FILE,
@@ -1802,6 +1881,8 @@ def restore_supabase_backup(snapshot, include_warkop_data: bool = True, skip_dat
                 f"Data `{dataset_name}` tidak ditemukan pada backup Supabase."
             )
 
+        if file_type == "csv":
+            validate_restore_csv_rows(rows, expected_columns, dataset_name)
         dataframe = sheet_rows_to_df(rows, expected_columns)
         if file_type == "csv":
             file_contents[file_path] = dataframe.to_csv(index=False).encode("utf-8")
@@ -1810,7 +1891,8 @@ def restore_supabase_backup(snapshot, include_warkop_data: bool = True, skip_dat
             dataframe.to_excel(excel_buffer, index=False)
             file_contents[file_path] = excel_buffer.getvalue()
 
-    files_to_remove = []
+    # Safety: a null master in a snapshot means unavailable, not delete.
+    # Preserve existing local masters instead of removing them during restore.
     for master_name, file_path in master_file_paths.items():
         if master_name not in master_data:
             if master_name in required_masters:
@@ -1819,19 +1901,16 @@ def restore_supabase_backup(snapshot, include_warkop_data: bool = True, skip_dat
                 )
             continue
         master_value = master_data[master_name]
-        if master_name == "akses_user" and master_value is None:
-            continue
         if master_value is None:
-            files_to_remove.append(file_path)
-        else:
-            file_contents[file_path] = json.dumps(
-                master_value, ensure_ascii=False, indent=2
-            ).encode("utf-8")
+            continue
+        file_contents[file_path] = json.dumps(
+            master_value, ensure_ascii=False, indent=2
+        ).encode("utf-8")
 
     if "master_bumo" in master_data:
         master_bumo = master_data["master_bumo"]
         if master_bumo is None:
-            files_to_remove.append(MASTER_BUMO_FILE)
+            pass  # Keep the existing master if snapshot has no BUMO data.
         else:
             if not isinstance(master_bumo, list):
                 raise RuntimeError("Format data master `master_bumo` tidak valid.")
@@ -1839,32 +1918,11 @@ def restore_supabase_backup(snapshot, include_warkop_data: bool = True, skip_dat
             sheet_rows_to_df(master_bumo).to_excel(bumo_buffer, index=False)
             file_contents[MASTER_BUMO_FILE] = bumo_buffer.getvalue()
 
-    staged_files = {}
-    try:
-        for file_path, content in file_contents.items():
-            with tempfile.NamedTemporaryFile(
-                mode="wb",
-                dir=os.path.dirname(os.path.abspath(file_path)),
-                prefix=f".{os.path.basename(file_path)}.",
-                suffix=".tmp",
-                delete=False,
-            ) as staged_file:
-                staged_file.write(content)
-                staged_files[file_path] = staged_file.name
-
-        for file_path, staged_path in staged_files.items():
-            os.replace(staged_path, file_path)
-        for file_path in files_to_remove:
-            if os.path.exists(file_path):
-                os.remove(file_path)
-    finally:
-        for staged_path in staged_files.values():
-            if os.path.exists(staged_path):
-                os.remove(staged_path)
-
-        st.cache_data.clear()
-        st.cache_resource.clear()
-        refresh_target_rules()
+    from restore_crash_recovery import restore_files_durable
+    restore_files_durable(file_contents)
+    st.cache_data.clear()
+    st.cache_resource.clear()
+    refresh_target_rules()
 
 
 _AUTO_RESTORE_ENV_KEY = "AYU_AUTO_RESTORE_RESULT"
@@ -1878,6 +1936,8 @@ def auto_restore_from_supabase_on_startup() -> dict:
     berjalan lagi di setiap rerun (menimpa titik LKK terkunci dengan snapshot lama).
     os.environ bertahan selama proses hidup dan tidak ikut terhapus.
     """
+    from restore_crash_recovery import recover_pending_restores
+    recover_pending_restores()
     saved = os.environ.get(_AUTO_RESTORE_ENV_KEY)
     if saved:
         try:
@@ -2040,8 +2100,26 @@ def execute_supabase_sql(query, max_rows=1000):
 # SINKRONISASI ENTRY DAN ANTREAN SUPABASE
 # ====================================================
 # Source: core/supabase_sync.py
-_QUEUE_LOCK = threading.Lock()
+_QUEUE_LOCK = threading.RLock()
 _ENTRY_TYPES = {"spg_sale", "supervisor_report"}
+
+
+# Protect the on-disk queue across Streamlit workers/processes on Linux.
+# The lock file must remain stable; never delete it while the app runs.
+from contextlib import contextmanager
+import fcntl
+
+
+@contextmanager
+def _supabase_queue_guard(queue_path):
+    with _QUEUE_LOCK:
+        lock_path = os.path.abspath(queue_path) + ".lock"
+        with open(lock_path, "a+b") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def _read_queue(queue_path):
@@ -2073,7 +2151,7 @@ def enqueue_supabase_entry(entry_type, data, queue_path=SUPABASE_ENTRY_QUEUE_FIL
         "entry_type": entry_type,
         "data": data,
     }
-    with _QUEUE_LOCK:
+    with _supabase_queue_guard(queue_path):
         queue = _read_queue(queue_path)
         queue.append(entry)
         write_json_atomic(queue_path, queue)
@@ -2107,7 +2185,7 @@ def _post_supabase_entry(entry):
 
 def flush_supabase_entry_queue(queue_path=SUPABASE_ENTRY_QUEUE_FILE):
     synced_count = 0
-    with _QUEUE_LOCK:
+    with _supabase_queue_guard(queue_path):
         queue = _read_queue(queue_path)
         while queue:
             _post_supabase_entry(queue[0])
@@ -2118,7 +2196,7 @@ def flush_supabase_entry_queue(queue_path=SUPABASE_ENTRY_QUEUE_FILE):
 
 
 def pending_supabase_entry_count(queue_path=SUPABASE_ENTRY_QUEUE_FILE):
-    with _QUEUE_LOCK:
+    with _supabase_queue_guard(queue_path):
         return len(_read_queue(queue_path))
 
 def _norm_entry_cell(value) -> str:
@@ -2593,7 +2671,7 @@ def _canonical_district_name(name: str) -> str:
     return str(name).strip()
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=8, show_spinner=False)
 def _get_kecamatan_filepath_map(index_mtime: int) -> dict:
     """Cache mapping kecamatan names to their GeoJSON files."""
     result = {}
@@ -8183,7 +8261,7 @@ def watch_schedule_files_for_auto_backup() -> None:
     """Pantau perubahan file jadwal lalu picu auto-backup secara aman."""
     watched_files = [
         path
-        for path in (JADWAL_SPG_FILE, SCHEDULE_DETAIL_FILE)
+        for path in (JADWAL_SPG_FILE, SCHEDULE_DETAIL_FILE, SCHEDULE_AUDIT_FILE)
         if path and os.path.exists(path)
     ]
     if not watched_files:
@@ -8291,9 +8369,11 @@ def render_admin_sidebar():
                         "Master_Laporan",
                         "Upload_Data",
                         "Cross_Check_Omset_SPG",
+                        "Log_Perubahan_Jadwal",
                     },
                     [
                         ("📅 Jadwal & Shift", "Master_Jadwal_Excel", "admin_nav_schedule"),
+                        ("🕘 Log Perubahan Jadwal", "Log_Perubahan_Jadwal", "admin_nav_schedule_audit"),
                         ("🧾 Laporan Masuk", "Master_Laporan", "admin_nav_records"),
                         ("📤 Upload Data", "Upload_Data", "admin_nav_upload_data"),
                         ("🔎 Cross-check Omset SPG", "Cross_Check_Omset_SPG", "admin_nav_spg_sales_crosscheck"),
@@ -9233,41 +9313,70 @@ def load_locked_lkk_points() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _valid_lkk_coordinates(latitude, longitude):
+    """Validate optional WGS84 coordinates without accepting half a pair."""
+    if latitude is None and longitude is None:
+        return True
+    try:
+        lat, lon = float(latitude), float(longitude)
+        return math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _locked_lkk_file_guard():
+    # Reuse the cross-process file guard introduced in phase 2.
+    return _supabase_queue_guard(LOCKED_LKK_POINT_FILE)
+
+
 def save_locked_lkk_point(team_name: str, point_info: dict) -> bool:
-    today_str = (datetime.utcnow() + timedelta(hours=7)).strftime("%Y-%m-%d")
-    all_locked = load_locked_lkk_points()
     key = str(team_name or "").strip().casefold()
+    if not key or not isinstance(point_info, dict):
+        st.error("Team dan informasi titik LKK wajib diisi.")
+        return False
+    if not str(point_info.get("warkop") or "").strip():
+        st.error("Nama titik LKK tidak boleh kosong.")
+        return False
+    if not _valid_lkk_coordinates(point_info.get("latitude"), point_info.get("longitude")):
+        st.error("Koordinat LKK tidak valid. Periksa latitude dan longitude GPS.")
+        return False
+    today_str = (datetime.utcnow() + timedelta(hours=7)).strftime("%Y-%m-%d")
     payload = dict(point_info)
-    payload["team"] = str(team_name or "").strip()
+    payload["team"] = str(team_name).strip()
     payload["status_kunjungan"] = str(payload.get("status_kunjungan") or VISIT_STATUS_WAJIB).strip()
     payload["tanggal"] = today_str
     payload["locked_at"] = _format_waktu_wib(datetime.utcnow() + timedelta(hours=7))
-    history = all_locked.get(LOCKED_LKK_HISTORY_KEY)
-    if not isinstance(history, list):
-        history = []
-    history.append({"team": str(team_name or "").strip(), **payload})
-    all_locked[LOCKED_LKK_HISTORY_KEY] = history
-    all_locked[key] = payload
     try:
-        write_json_atomic(LOCKED_LKK_POINT_FILE, all_locked)
+        with _locked_lkk_file_guard():
+            all_locked = load_locked_lkk_points()
+            history = all_locked.get(LOCKED_LKK_HISTORY_KEY)
+            if not isinstance(history, list):
+                history = []
+            history.append({"team": str(team_name).strip(), **payload})
+            all_locked[LOCKED_LKK_HISTORY_KEY] = history
+            all_locked[key] = payload
+            write_json_atomic(LOCKED_LKK_POINT_FILE, all_locked)
         return True
-    except Exception as e:
-        st.error(f"Gagal menyimpan titik LKK aktif: {e}")
+    except Exception as exc:
+        st.error(f"Gagal menyimpan titik LKK aktif: {exc}")
         return False
 
 
 def clear_locked_lkk_point(team_name: str) -> bool:
-    """Membuka kunci titik LKK aktif setelah Supervisi menyelesaikan kunjungan & menyimpan kontak konsumen."""
-    all_locked = load_locked_lkk_points()
+    """Clear one team's lock without overwriting changes from other sessions."""
     key = str(team_name or "").strip().casefold()
-    if key in all_locked:
-        all_locked.pop(key, None)
-        try:
-            write_json_atomic(LOCKED_LKK_POINT_FILE, all_locked)
-            return True
-        except Exception:
-            return False
-    return True
+    if not key:
+        return False
+    try:
+        with _locked_lkk_file_guard():
+            all_locked = load_locked_lkk_points()
+            if key in all_locked:
+                all_locked.pop(key)
+                write_json_atomic(LOCKED_LKK_POINT_FILE, all_locked)
+        return True
+    except Exception as exc:
+        st.error(f"Gagal membuka kunci titik LKK: {exc}")
+        return False
 
 
 def get_active_locked_lkk_point_today(team_name: str, fallback_kota: str = "") -> dict | None:
@@ -9387,10 +9496,70 @@ def _sync_new_entry_to_supabase(entry_type, data, warning_key):
         )
 
 
+def append_spg_transaction_atomic(data: dict, db_path=None) -> None:
+    """Serialize read-modify-write for SPG transactions across local processes."""
+    path = db_path or DB_FILE
+    if not isinstance(data, dict):
+        raise ValueError("Transaksi SPG harus berupa dictionary.")
+    with _supabase_queue_guard(path):
+        if os.path.exists(path):
+            existing = pd.read_csv(path)
+        else:
+            existing = pd.DataFrame(columns=EXPECTED_COLUMNS)
+        for col in EXPECTED_COLUMNS:
+            if col not in existing.columns:
+                existing[col] = "-"
+        incoming = pd.DataFrame([data]).reindex(columns=EXPECTED_COLUMNS)
+        updated = pd.concat([existing[EXPECTED_COLUMNS], incoming], ignore_index=True)
+        write_dataframe_atomic(updated, path)
+    st.cache_data.clear()
+
+
+def import_transactions_atomic(incoming, mode, path, columns, dedupe_columns):
+    """Read, merge and write while holding the same lock as live appends."""
+    if mode not in ("Gabungkan & Hapus Duplikat", "Timpa Seluruh Data Lama"):
+        raise ValueError("Mode impor tidak dikenal")
+    if not isinstance(incoming, pd.DataFrame):
+        raise ValueError("Data impor harus berupa DataFrame")
+    # Overwrite is disabled while the application accepts live transactions.
+    # Locking alone cannot prevent overwriting already committed entries.
+    if mode == "Timpa Seluruh Data Lama":
+        raise RuntimeError("Mode Timpa dinonaktifkan selama transaksi aktif. Gunakan mode Gabungkan.")
+    with _supabase_queue_guard(path):
+        existing = pd.read_csv(path) if os.path.exists(path) else pd.DataFrame(columns=columns)
+        incoming = incoming.reindex(columns=columns)
+        if mode == "Gabungkan & Hapus Duplikat":
+            combined = pd.concat([existing.reindex(columns=columns), incoming], ignore_index=True)
+            final = combined.drop_duplicates(subset=dedupe_columns, keep="last")
+        else:
+            final = incoming.copy()
+        if os.path.exists(path):
+            import shutil
+            import datetime as _dt
+            backup_path = (path + ".pre_import_" +
+                           _dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f") +
+                           "_" + uuid.uuid4().hex[:8] + ".bak")
+            shutil.copy2(path, backup_path)
+        write_dataframe_atomic(final, path)
+    st.cache_data.clear()
+    return final
+
+
+def append_supervisi_transaction_atomic(data: dict, db_path=None) -> None:
+    """Append supervisor contact report under the same file lock."""
+    path = db_path or DB_SUPERVISI_KONTAK_FILE
+    if not isinstance(data, dict):
+        raise ValueError("Laporan Supervisi harus berupa dictionary.")
+    with _supabase_queue_guard(path):
+        existing = pd.read_csv(path) if os.path.exists(path) else pd.DataFrame(columns=EXPECTED_SUPERVISI_COLUMNS)
+        incoming = pd.DataFrame([data]).reindex(columns=EXPECTED_SUPERVISI_COLUMNS)
+        updated = pd.concat([existing.reindex(columns=EXPECTED_SUPERVISI_COLUMNS), incoming], ignore_index=True)
+        write_dataframe_atomic(updated, path)
+    st.cache_data.clear()
+
+
 def _save_spg_consumer_report(data: dict, form_nonce: int) -> None:
-    df_all = load_database()
-    df_all = pd.concat([df_all, pd.DataFrame([data])], ignore_index=True)
-    save_database(df_all)
+    append_spg_transaction_atomic(data)
     _sync_new_entry_to_supabase("spg_sale", data, "spg_sync_warning")
 
     st.session_state["draft_konsumen"] = ""
@@ -9538,6 +9707,7 @@ def _backup_restore_preview(source: str, payload: dict) -> pd.DataFrame:
             "management_fee_master": "Master Management Fee",
             "plat_kendaraan": "Plat kendaraan",
             "jadwal_detail": "Detail jadwal",
+            "jadwal_audit": "Log perubahan jadwal",
             "akses_user": "Akses user",
             "pengaturan_geotag": "Pengaturan geotag",
             "stok_supervisi": "Stok Supervisi",
@@ -9961,7 +10131,7 @@ def add_custom_week_columns(df, date_col="Waktu_Dt"):
     return df
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=8)
 def _cached_admin_dashboard_sales(path: str, mtime: int) -> pd.DataFrame:
     if not os.path.exists(path):
         sales = pd.DataFrame(columns=EXPECTED_COLUMNS)
@@ -11870,8 +12040,7 @@ def run_app():
                         "Latitude": saved_latitude,
                         "Longitude": saved_longitude,
                     }
-                    df_sup_db = pd.concat([df_sup_db, pd.DataFrame([new_sup_row])], ignore_index=True)
-                    save_supervisi_database(df_sup_db)
+                    append_supervisi_transaction_atomic(new_sup_row)
                     _sync_new_entry_to_supabase(
                         "supervisor_report",
                         new_sup_row,
@@ -13430,6 +13599,7 @@ def _render_admin_budget_evaluation():
 
 ADMIN_PAGES = {
     "Master_Akses": lambda: render_admin_access(),
+    "Log_Perubahan_Jadwal": lambda: render_schedule_audit(),
     "Hari_Ini": lambda: render_admin_today_schedule(),
     "Leaderboard_SPG": lambda: render_admin_spg_leaderboard(),
     "Pengaturan_Geotag": lambda: render_admin_geotag(),

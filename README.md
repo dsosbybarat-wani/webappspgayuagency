@@ -55,6 +55,7 @@ flowchart TB
 | Filter Dashboard Utama | Admin → Dashboard | Rentang tanggal dan dropdown brand dengan Pilih Semua untuk ringkasan, tabel penjualan, dan grafik batang |
 | Pengaturan geotag | Admin → Pengaturan Geotag | Mengatur apakah laporan penjualan SPG wajib berada di dalam poligon |
 | Jadwal hari ini | Admin → Hari Ini | Menambah jadwal mendadak untuk sektor yang belum terisi serta mengedit team, personel, supervisi, dan brand |
+| Log perubahan jadwal | Admin → Operasional → Log Perubahan Jadwal | Menampilkan penambahan, penghapusan, dan perubahan team/SPG/Supervisi beserta lokasi dan waktu; filter berdasarkan rentang tanggal, jenis, dan nama personel |
 | Evaluasi Budget | Admin → Evaluasi Budget | Rekap fee SPG, Supervisi, Management, dan Cost Ratio dengan filter tahun/bulan/team; omzet memakai jumlah bungkus × harga konsumen master |
 | Master Fee SPG & Supervisi | Admin → Master Data | Mengatur fee harian SPG dan Supervisi yang juga dipakai perhitungan tagihan |
 | Master Management Fee | Admin → Master Data | Memilih skema 15%/10% berdasarkan target atau default 10%; pilihan tersimpan di JSON dan dicadangkan |
@@ -118,6 +119,18 @@ kontak; data disimpan ke `rekap_kontak_supervisi.csv`.
    template sudah sesuai dengan validator upload jadwal. Kolom tanggal memakai
    `YYYY-MM-DD` (contoh `2026-11-30`), tanpa jam; format yang sama digunakan pada
    unduhan jadwal dan backup/restore Google Sheets.
+
+### Log Perubahan Jadwal
+
+Perubahan yang disimpan melalui entry jadwal, editor **Hari Ini**, penghapusan,
+dan penggantian jadwal melalui Excel dicatat pada `jadwal_perubahan_log.json`.
+Log menyimpan kondisi sebelum/sesudah, tanggal kerja, lokasi, team, SPG,
+Supervisi, kendaraan/brand bila tersedia, waktu perubahan, serta peran pelaku.
+Riwayat dimulai saat fitur log diterapkan; jadwal lama tidak diubah atau
+direkonstruksi. Login admin saat ini memakai kata sandi bersama, sehingga log
+hanya dapat menyebut peran **Admin**, bukan identitas orang tertentu.
+Log disertakan dalam snapshot backup Supabase. Perubahan langsung di luar form
+jadwal aplikasi dan kegagalan penyimpanan parsial tidak dapat dipastikan tercatat.
 
 ### Sinkronisasi Google Sheets
 

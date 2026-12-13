@@ -3,6 +3,7 @@ import hmac
 import json
 import os
 import re
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from typing import Callable
@@ -685,6 +686,7 @@ def get_scheduled_slots_for_date(target_date: date | None = None) -> list[dict]:
 # Source: schedule_entry.py
 SCHEDULE_FILE = JADWAL_SPG_FILE
 SCHEDULE_DETAIL_FILE = "jadwal_spg_detail.json"
+SCHEDULE_AUDIT_FILE = "jadwal_perubahan_log.json"
 TEAM_NAMES_FILE = "master_nama_team.json"
 TEAM_BRANDS_FILE = "master_team_brand.json"
 BRANDS_FILE = "master_brand_rokok.json"
@@ -735,7 +737,7 @@ def schedule_last_updated_label() -> str:
     return f"Terakhir diperbarui: {updated_at.strftime('%d-%m-%Y %H:%M WIB')}"
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=16)
 def _cached_read_excel_file(path: str, mtime: int) -> pd.DataFrame:
     frame = pd.read_excel(path)
     frame.columns = [str(column).strip() for column in frame.columns]
@@ -752,7 +754,7 @@ def _read_schedule_workbook() -> pd.DataFrame:
         return pd.DataFrame(columns=["Kota", "Kecamatan"])
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=16)
 def _cached_read_json_file(path: str, mtime: int):
     with open(path, "r", encoding="utf-8") as file:
         return json.load(file)
@@ -817,6 +819,65 @@ def save_details(details):
     _backup_schedule_change("Detail Jadwal SPG")
     return True
 
+
+
+def save_schedule_with_details(frame, details):
+    """Save schedule and details together; restore originals on write failure.
+
+    This protects against ordinary write errors, not abrupt power loss or
+    concurrent writers in separate server processes.
+    """
+    import tempfile
+    import threading
+    if not hasattr(save_schedule_with_details, "_lock"):
+        save_schedule_with_details._lock = threading.RLock()
+    with save_schedule_with_details._lock:
+        paths = (SCHEDULE_FILE, SCHEDULE_DETAIL_FILE)
+        originals = {}
+        try:
+            for path in paths:
+                with open(path, "rb") as source:
+                    originals[path] = source.read()
+        except FileNotFoundError:
+            for path in paths:
+                if path not in originals and not os.path.exists(path):
+                    originals[path] = None
+            for path in paths:
+                if path not in originals:
+                    with open(path, "rb") as source:
+                        originals[path] = source.read()
+        try:
+            write_dataframe_atomic(frame, SCHEDULE_FILE)
+            write_json_atomic(SCHEDULE_DETAIL_FILE, details)
+        except Exception as exc:
+            rollback_errors = []
+            for path in paths:
+                try:
+                    previous = originals[path]
+                    if previous is None:
+                        if os.path.exists(path):
+                            os.remove(path)
+                    else:
+                        directory = os.path.dirname(os.path.abspath(path))
+                        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as temp:
+                            temp.write(previous)
+                            temp_path = temp.name
+                        try:
+                            os.replace(temp_path, path)
+                        finally:
+                            if os.path.exists(temp_path):
+                                os.remove(temp_path)
+                except Exception as rollback_exc:
+                    rollback_errors.append(str(rollback_exc))
+            st.cache_data.clear()
+            message = f"Gagal menyimpan jadwal dan detail: {exc}"
+            if rollback_errors:
+                message += "; rollback juga gagal: " + "; ".join(rollback_errors)
+            st.error(message)
+            return False
+        st.cache_data.clear()
+        _backup_schedule_change("Jadwal dan Detail SPG")
+        return True
 
 def team_mapping():
     defaults = {f"Team SPG {number}": f"Team SPG {number}" for number in range(1, 21)}
@@ -1025,6 +1086,278 @@ def assignment_details(details, work_date, city, district, team):
         "vehicle": str(saved.get("vehicle", "")),
         "brands": saved.get("brands", []) if isinstance(saved.get("brands", []), list) else [],
     }
+
+
+def schedule_assignments_snapshot(schedule, details) -> dict:
+    """Return active assignments in a stable form for before/after auditing."""
+    if schedule is None or schedule.empty:
+        return {}
+
+    frame = schedule.copy()
+    city_col, district_col = find_meta_columns(frame)
+    date_columns = [
+        column
+        for column in frame.columns
+        if column not in {city_col, district_col}
+        and parse_schedule_date(column) is not None
+    ]
+    assignments = {}
+    for _, row in frame.iterrows():
+        city = clean_str_cell(row.get(city_col, ""))
+        district = clean_str_cell(row.get(district_col, ""))
+        if not city or not district:
+            continue
+        for date_col in date_columns:
+            team = clean_str_cell(row.get(date_col, ""))
+            if not is_active(team):
+                continue
+            work_date = parse_schedule_date(date_col)
+            saved = assignment_details(details, work_date, city, district, team)
+            assignments[assignment_key(work_date, city, district)] = {
+                "tanggal": work_date.isoformat(),
+                "kota": city,
+                "kecamatan": district,
+                "team": team,
+                "spg_1": clean_str_cell(saved["spg_1"]),
+                "spg_2": clean_str_cell(saved["spg_2"]),
+                "supervisi": clean_str_cell(saved["supervisi"]),
+                "vehicle": clean_str_cell(saved["vehicle"]),
+                "brands": [
+                    clean_str_cell(brand)
+                    for brand in saved["brands"]
+                    if clean_str_cell(brand)
+                ],
+            }
+    return assignments
+
+
+def _schedule_assignment_signature(assignment: dict) -> tuple:
+    fields = (
+        "tanggal",
+        "kota",
+        "kecamatan",
+        "team",
+        "spg_1",
+        "spg_2",
+        "supervisi",
+        "vehicle",
+    )
+    scalar_values = tuple(
+        str(assignment.get(field, "")).strip().casefold() for field in fields
+    )
+    brands = tuple(
+        sorted(
+            str(brand).strip().casefold()
+            for brand in assignment.get("brands", [])
+            if str(brand).strip()
+        )
+    )
+    return (*scalar_values, brands)
+
+
+def _schedule_audit_local_datetime(value: str) -> datetime:
+    parsed = datetime.fromisoformat(str(value))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone(timedelta(hours=7)))
+
+
+def build_schedule_audit_events(
+    before: dict,
+    after: dict,
+    actor: str = "Admin",
+    changed_at: str | None = None,
+) -> list[dict]:
+    """Build auditable additions, removals, and replacements without mutating inputs."""
+    timestamp = changed_at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    events = []
+    for key in sorted(set(before) | set(after)):
+        previous = before.get(key)
+        current = after.get(key)
+        if previous is None:
+            action = "added"
+        elif current is None:
+            action = "removed"
+        elif _schedule_assignment_signature(previous) != _schedule_assignment_signature(current):
+            action = "updated"
+        else:
+            continue
+        events.append(
+            {
+                "id": uuid.uuid4().hex,
+                "changed_at": timestamp,
+                "actor": str(actor or "Admin"),
+                "action": action,
+                "before": previous,
+                "after": current,
+            }
+        )
+    return events
+
+
+def load_schedule_audit() -> list[dict]:
+    if not os.path.exists(SCHEDULE_AUDIT_FILE):
+        return []
+    events = _cached_read_json_file(
+        SCHEDULE_AUDIT_FILE,
+        _file_mtime(SCHEDULE_AUDIT_FILE),
+    )
+    if not isinstance(events, list):
+        raise ValueError("Format log perubahan jadwal harus berupa daftar.")
+    return [event for event in events if isinstance(event, dict)]
+
+
+def record_schedule_audit(before: dict, after: dict, actor: str = "Admin") -> int:
+    events = build_schedule_audit_events(before, after, actor=actor)
+    if not events:
+        return 0
+    write_json_atomic(SCHEDULE_AUDIT_FILE, [*load_schedule_audit(), *events])
+    _backup_schedule_change("Log Perubahan Jadwal")
+    return len(events)
+
+
+def _record_schedule_audit_safely(before: dict, after: dict) -> None:
+    try:
+        record_schedule_audit(before, after, actor="Admin")
+    except (OSError, TypeError, ValueError) as exc:
+        st.warning(f"Jadwal tersimpan, tetapi log perubahan gagal disimpan: {exc}")
+
+
+def _assignment_summary(assignment: dict | None) -> str:
+    if not assignment:
+        return "—"
+    spg = " & ".join(
+        name for name in (assignment.get("spg_1"), assignment.get("spg_2")) if name
+    ) or "—"
+    brands = ", ".join(assignment.get("brands", [])) or "—"
+    return (
+        f"Team: {assignment.get('team') or '—'}; SPG: {spg}; "
+        f"Supervisi: {assignment.get('supervisi') or '—'}; "
+        f"Plat: {assignment.get('vehicle') or '—'}; Brand: {brands}"
+    )
+
+
+def render_schedule_audit() -> None:
+    st.markdown("## 🕘 Log Perubahan Jadwal SPG & Supervisi")
+    st.caption(
+        "Riwayat perubahan mulai dari fitur ini diterapkan. Akun admin saat ini "
+        "menggunakan kata sandi bersama, jadi log hanya dapat mengidentifikasi "
+        "peran Admin, bukan nama operator tertentu."
+    )
+    try:
+        audit_events = load_schedule_audit()
+    except (OSError, TypeError, ValueError) as exc:
+        st.error(f"Gagal membaca log perubahan jadwal: {exc}")
+        return
+    events = sorted(
+        audit_events,
+        key=lambda event: str(event.get("changed_at", "")),
+        reverse=True,
+    )
+    if not events:
+        st.info("Belum ada perubahan jadwal yang tercatat.")
+        return
+
+    event_dates = []
+    for event in events:
+        try:
+            event_dates.append(
+                _schedule_audit_local_datetime(event.get("changed_at", "")).date()
+            )
+        except (TypeError, ValueError):
+            continue
+    earliest = min(event_dates) if event_dates else date.today()
+    latest = max(event_dates) if event_dates else date.today()
+    col_start, col_end, col_action = st.columns(3)
+    with col_start:
+        start_date = st.date_input(
+            "Perubahan dari",
+            value=earliest,
+            key="schedule_audit_start",
+        )
+    with col_end:
+        end_date = st.date_input(
+            "Sampai",
+            value=latest,
+            key="schedule_audit_end",
+        )
+    with col_action:
+        action_labels = {
+            "Semua perubahan": "",
+            "Ditambahkan": "added",
+            "Diubah": "updated",
+            "Dihapus": "removed",
+        }
+        selected_action = st.selectbox(
+            "Jenis perubahan",
+            list(action_labels),
+            key="schedule_audit_action",
+        )
+    spg_query = st.text_input(
+        "Cari nama SPG atau Supervisi",
+        key="schedule_audit_personnel",
+    ).strip().casefold()
+    if start_date > end_date:
+        st.warning("Tanggal mulai harus sebelum atau sama dengan tanggal akhir.")
+        return
+
+    filtered = []
+    for event in events:
+        try:
+            changed_date = _schedule_audit_local_datetime(
+                event.get("changed_at", "")
+            ).date()
+        except (TypeError, ValueError):
+            continue
+        if not start_date <= changed_date <= end_date:
+            continue
+        if action_labels[selected_action] and event.get("action") != action_labels[selected_action]:
+            continue
+        if spg_query:
+            people = []
+            for side in ("before", "after"):
+                assignment = event.get(side)
+                if isinstance(assignment, dict):
+                    people.extend(
+                        str(assignment.get(field, ""))
+                        for field in ("spg_1", "spg_2", "supervisi")
+                    )
+            if not any(spg_query in person.casefold() for person in people):
+                continue
+        filtered.append(event)
+
+    st.caption(f"{len(filtered)} perubahan ditemukan.")
+    if not filtered:
+        st.info("Tidak ada perubahan yang sesuai dengan filter.")
+        return
+
+    action_names = {"added": "Ditambahkan", "updated": "Diubah", "removed": "Dihapus"}
+    rows = []
+    for event in filtered:
+        before = event.get("before") or {}
+        after = event.get("after") or {}
+        record = after or before
+        try:
+            changed_at = _schedule_audit_local_datetime(event.get("changed_at", ""))
+            timestamp_label = changed_at.strftime("%d-%m-%Y %H:%M WIB")
+        except (TypeError, ValueError):
+            timestamp_label = str(event.get("changed_at", ""))
+        rows.append(
+            {
+                "Waktu": timestamp_label,
+                "Tanggal kerja": record.get("tanggal", "—"),
+                "Kota / Sektor": " · ".join(
+                    value
+                    for value in (record.get("kota", ""), record.get("kecamatan", ""))
+                    if value
+                ),
+                "Aksi": action_names.get(event.get("action"), event.get("action", "")),
+                "Sebelum": _assignment_summary(before),
+                "Sesudah": _assignment_summary(after),
+                "Operator": event.get("actor", "Admin"),
+            }
+        )
+    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
 
 def get_scheduled_vehicles(schedule_rows, work_date):
@@ -1871,6 +2204,7 @@ def render_today_add_schedule_form(schedule, city_col, district_col, work_date, 
             + ", ".join(conflicts)
         )
         return
+    audit_before = schedule_assignments_snapshot(schedule, details)
     if save_schedule(updated):
         updated_details = store_assignment_details(
             details,
@@ -1885,6 +2219,10 @@ def render_today_add_schedule_form(schedule, city_col, district_col, work_date, 
             supervisi=supervisi_name,
         )
         if save_details(updated_details):
+            _record_schedule_audit_safely(
+                audit_before,
+                schedule_assignments_snapshot(updated, updated_details),
+            )
             st.success(
                 f"Jadwal mendadak tersimpan untuk {len(districts)} sektor."
             )
@@ -1902,6 +2240,7 @@ def render_today_schedule_editor(
         city_col, district_col = find_meta_columns(schedule)
     date_col = date_column(work_date)
     details = load_details()
+    audit_before = schedule_assignments_snapshot(schedule, details)
     st.markdown("### Jadwal yang Sudah Dibuat")
 
     teams = team_choices()
@@ -2026,7 +2365,11 @@ def render_today_schedule_editor(
                     "vehicle": entry["vehicle"],
                     "brands": list(edited_brands),
                 }
-                if save_schedule(schedule) and save_details(details):
+                if save_schedule_with_details(schedule, details):
+                    _record_schedule_audit_safely(
+                        audit_before,
+                        schedule_assignments_snapshot(schedule, details),
+                    )
                     st.success("Jadwal berhasil diperbarui.")
                     st.rerun()
 
@@ -2041,6 +2384,7 @@ def render_schedule_entry():
     schedule = load_schedule()
     city_col, district_col = find_meta_columns(schedule)
     details = load_details()
+    audit_before = schedule_assignments_snapshot(schedule, details)
     teams = team_choices()
     vehicles = vehicle_choices()
     spgs = spg_choices()
@@ -2136,6 +2480,10 @@ def render_schedule_entry():
                         spg_1=spg1_name, spg_2=spg2_name, supervisi=supervisi_name,
                     )
                     if save_details(details):
+                        _record_schedule_audit_safely(
+                            audit_before,
+                            schedule_assignments_snapshot(updated, details),
+                        )
                         st.success(f"Jadwal {team} tersimpan untuk {len(districts)} sektor, termasuk Supervisi, SPG & brand.")
                     st.rerun()
 
@@ -2343,14 +2691,22 @@ def render_schedule_entry():
                                     "vehicle": edited_vehicle,
                                     "brands": list(edited_brands),
                                 }
-                                if save_schedule(schedule) and save_details(details):
+                                if save_schedule_with_details(schedule, details):
+                                    _record_schedule_audit_safely(
+                                        audit_before,
+                                        schedule_assignments_snapshot(schedule, details),
+                                    )
                                     st.success("Jadwal, personel, kendaraan, dan brand berhasil diperbarui.")
                                     st.rerun()
 
                     if delete_clicked:
                         schedule.at[entry["row"], entry["date_col"]] = "-"
                         details.pop(assignment_key(entry["date"], entry["city"], entry["district"]), None)
-                        if save_schedule(schedule) and save_details(details):
+                        if save_schedule_with_details(schedule, details):
+                            _record_schedule_audit_safely(
+                                audit_before,
+                                schedule_assignments_snapshot(schedule, details),
+                            )
                             st.success("Jadwal berhasil dihapus.")
                             st.rerun()
 
@@ -2467,6 +2823,10 @@ def render_schedule_entry():
 
                     if save_schedule(upload_frame):
                         if save_details(updated_details):
+                            _record_schedule_audit_safely(
+                                audit_before,
+                                schedule_assignments_snapshot(upload_frame, updated_details),
+                            )
                             sync_ok, sync_info = sync_masters_from_schedule_upload(
                                 uploaded_team_names=uploaded_team_names,
                                 uploaded_vehicles=uploaded_vehicles,
