@@ -171,10 +171,20 @@ EXPECTED_COLUMNS = [
     "No_HP",
     "Instagram",
     "Jumlah_Bungkus",
+    "Harga_Konsumen",
+    "Omset_Rp",
+    "Target_SPG_Snapshot",
+    "Target_Team_Snapshot",
+    "Target_Group_Snapshot",
+    "Fee_SPG_Snapshot",
+    "Fee_Supervisi_Snapshot",
+    "Management_Fee_Mode_Snapshot",
     "Rokok_Asal_BUMO",
     "Latitude",
     "Longitude",
 ]
+
+SNAPSHOT_COLUMNS = ("Harga_Konsumen", "Omset_Rp", "Target_SPG_Snapshot", "Target_Team_Snapshot", "Target_Group_Snapshot", "Fee_SPG_Snapshot", "Fee_Supervisi_Snapshot", "Management_Fee_Mode_Snapshot")
 
 EXPECTED_SUPERVISI_COLUMNS = [
     "Waktu",
@@ -451,10 +461,14 @@ def parse_uploaded_sales_file(uploaded_file) -> pd.DataFrame:
     if "Usia" in df.columns and "Range_Umur" not in df.columns:
         df = df.rename(columns={"Usia": "Range_Umur"})
 
-    missing_cols = [col for col in EXPECTED_COLUMNS if col not in df.columns]
+    legacy_required = [c for c in EXPECTED_COLUMNS if c not in SNAPSHOT_COLUMNS]
+    missing_cols = [col for col in legacy_required if col not in df.columns]
     if missing_cols:
         raise ValueError(f"Kolom wajib tidak ditemukan: {', '.join(missing_cols)}")
 
+    for col in SNAPSHOT_COLUMNS:
+        if col not in df.columns:
+            df[col] = pd.NA
     df = df[EXPECTED_COLUMNS].copy()
     df["Jumlah_Bungkus"] = pd.to_numeric(df["Jumlah_Bungkus"], errors="coerce").fillna(0).astype(int)
     df["Waktu"] = df["Waktu"].astype(str).str.strip()
@@ -1776,7 +1790,10 @@ def validate_restore_csv_rows(rows, expected_columns, dataset_name):
     header = rows[0]
     if len(header) != len(set(map(str, header))):
         raise RuntimeError(f"Backup {dataset_name} memiliki kolom duplikat.")
-    missing = set(expected_columns) - set(header)
+    required = set(expected_columns)
+    if dataset_name == "rekap_laporan":
+        required -= set(SNAPSHOT_COLUMNS)
+    missing = required - set(header)
     if missing:
         raise RuntimeError(f"Backup {dataset_name} kehilangan kolom: {sorted(missing)}")
     for index, row in enumerate(rows[1:], start=2):
@@ -1938,6 +1955,11 @@ def restore_supabase_backup(snapshot, include_warkop_data: bool = True, skip_dat
         if file_type == "csv":
             validate_restore_csv_rows(rows, expected_columns, dataset_name)
         dataframe = sheet_rows_to_df(rows, expected_columns)
+        if dataset_name == "rekap_laporan":
+            for col in SNAPSHOT_COLUMNS:
+                if col not in dataframe.columns:
+                    dataframe[col] = pd.NA
+            dataframe = dataframe.reindex(columns=EXPECTED_COLUMNS)
         if file_type == "csv":
             file_contents[file_path] = dataframe.to_csv(index=False).encode("utf-8")
         else:
@@ -7043,8 +7065,8 @@ def _custom_week_ending(value):
     parsed = pd.to_datetime(value, errors="coerce")
     if pd.isna(parsed):
         return None
-    work_date = parsed.date()
-    return work_date + timedelta(days=(4 - work_date.weekday()) % 7)
+    from operational_calendar import operational_week
+    return operational_week(parsed)[1]
 
 
 def _get_spg_schedule_data():
@@ -7835,13 +7857,7 @@ def _prepare_spg_leaderboard_sales(sales: pd.DataFrame) -> pd.DataFrame:
         ].copy()
     prepared["Nama_SPG"] = prepared["_Nama_SPG_Clean"]
     prepared["Tanggal"] = prepared["Tanggal_Date"]
-    harga_map = load_harga_konsumen()
-    prepared["Harga_Konsumen"] = prepared["Brand_Rokok"].apply(
-        lambda brand: get_harga_konsumen_brand(brand, harga_map)
-    )
-    prepared["Omset_Rp"] = (
-        prepared["Jumlah_Bungkus"] * prepared["Harga_Konsumen"]
-    ).astype(int)
+    prepared = _apply_historical_price(prepared)
     return prepared[
         prepared["Minggu_Akhir"].notna()
         & ~prepared["SPG_Key"].isin({"", "-", "nan", "none"})
@@ -9506,7 +9522,7 @@ def get_visit_count_warkop_in_week(
     """Hitung jumlah kunjungan (baris kontak tersimpan) per (kota, kecamatan, warkop)
     dalam minggu yang sama dengan target_date, lintas semua team/supervisi.
 
-    Definisi minggu mengikuti _custom_week_ending (Sabtu–Jumat).
+    Definisi minggu mengikuti _custom_week_ending (Minggu–Sabtu).
     """
     if df_sup is None:
         df_sup = load_supervisi_database()
@@ -9550,11 +9566,48 @@ def _sync_new_entry_to_supabase(entry_type, data, warning_key):
         )
 
 
+def _snapshot_harga_transaksi(data: dict) -> dict:
+    """Harga wajib valid dan disimpan saat transaksi baru dibuat."""
+    data = dict(data)
+    brand = str(data.get("Brand_Rokok") or "").strip()
+    harga = get_harga_konsumen_brand(brand)
+    if harga <= 0:
+        raise ValueError(f"Harga brand {brand!r} belum tersedia/valid di Master Harga. Transaksi dibatalkan.")
+    jumlah = int(float(data.get("Jumlah_Bungkus") or 0))
+    if jumlah <= 0:
+        raise ValueError("Jumlah bungkus harus lebih dari nol.")
+    data["Harga_Konsumen"] = harga
+    data["Omset_Rp"] = harga * jumlah
+    rule = get_brand_target_rule(brand) or {}
+    data["Target_Group_Snapshot"] = rule.get("group")
+    data["Target_SPG_Snapshot"] = rule.get("target_spg")
+    data["Target_Team_Snapshot"] = rule.get("target_team")
+    # Snapshot fee hanya bila sumber master tersedia; tidak menebak target.
+    fees = load_fee_master()
+    data["Fee_SPG_Snapshot"] = fees.get("fee_spg_per_hari")
+    data["Fee_Supervisi_Snapshot"] = fees.get("fee_supervisi_per_hari")
+    data["Management_Fee_Mode_Snapshot"] = load_management_fee_master().get("mode")
+    return data
+
+
+def _apply_historical_price(frame: pd.DataFrame) -> pd.DataFrame:
+    """Snapshot prioritas utama; data lama tanpa snapshot ditandai, bukan diberi harga sekarang."""
+    frame = frame.copy()
+    harga = pd.to_numeric(frame.get("Harga_Konsumen", pd.Series(index=frame.index, dtype=float)), errors="coerce")
+    omset = pd.to_numeric(frame.get("Omset_Rp", pd.Series(index=frame.index, dtype=float)), errors="coerce")
+    qty = pd.to_numeric(frame["Jumlah_Bungkus"], errors="coerce").fillna(0)
+    frame["Harga_Konsumen"] = harga
+    frame["Omset_Rp"] = omset.where(omset.notna(), qty * harga)
+    frame["Harga_Historis_Belum_Verifikasi"] = harga.isna() | harga.le(0)
+    return frame
+
+
 def append_spg_transaction_atomic(data: dict, db_path=None) -> None:
     """Serialize read-modify-write for SPG transactions across local processes."""
     path = db_path or DB_FILE
     if not isinstance(data, dict):
         raise ValueError("Transaksi SPG harus berupa dictionary.")
+    data = _snapshot_harga_transaksi(data)
     with _supabase_queue_guard(path):
         if os.path.exists(path):
             existing = pd.read_csv(path)
@@ -9562,7 +9615,7 @@ def append_spg_transaction_atomic(data: dict, db_path=None) -> None:
             existing = pd.DataFrame(columns=EXPECTED_COLUMNS)
         for col in EXPECTED_COLUMNS:
             if col not in existing.columns:
-                existing[col] = "-"
+                existing[col] = pd.NA if col in SNAPSHOT_COLUMNS else "-"
         incoming = pd.DataFrame([data]).reindex(columns=EXPECTED_COLUMNS)
         updated = pd.concat([existing[EXPECTED_COLUMNS], incoming], ignore_index=True)
         write_dataframe_atomic(updated, path)
@@ -9611,6 +9664,7 @@ def append_supervisi_transaction_atomic(data: dict, db_path=None) -> None:
 
 
 def _save_spg_consumer_report(data: dict, form_nonce: int) -> None:
+    data = _snapshot_harga_transaksi(data)
     append_spg_transaction_atomic(data)
     _sync_new_entry_to_supabase("spg_sale", data, "spg_sync_warning")
 
@@ -10156,19 +10210,9 @@ def render_admin_data_backup():
 def get_custom_week_info(dt):
     if pd.isna(dt):
         return "-", "-"
-    d = pd.to_datetime(dt).date()
-    wd = d.weekday()
-
-    if wd == 5:
-        fri_date = d + timedelta(days=6)
-    elif wd == 6:
-        fri_date = d + timedelta(days=5)
-    else:
-        fri_date = d + timedelta(days=(4 - wd))
-
-    _, iso_w, _ = fri_date.isocalendar()
-    periode_label = f"Minggu ke-{iso_w}"
-    return periode_label, iso_w
+    from operational_calendar import operational_week
+    _, _, year, number = operational_week(dt)
+    return f"Minggu ke-{number} ({year})", (year, number)
 
 
 def add_custom_week_columns(df, date_col="Waktu_Dt"):
@@ -10630,9 +10674,7 @@ def render_rekapitulasi_penjualan_report(team_name: str, target_date_str: str, a
         df_team_spg_today["Jumlah_Bungkus"] = pd.to_numeric(
             df_team_spg_today["Jumlah_Bungkus"], errors="coerce"
         ).fillna(0)
-        df_team_spg_today["Harga_Konsumen"] = df_team_spg_today["Brand_Rokok"].apply(
-            lambda b: get_harga_konsumen_brand(b, harga_konsumen_map)
-        )
+        df_team_spg_today = _apply_historical_price(df_team_spg_today)
         df_team_spg_today["Total_Uang_Rp"] = (
             df_team_spg_today["Jumlah_Bungkus"] * df_team_spg_today["Harga_Konsumen"]
         ).astype(int)
@@ -12169,9 +12211,7 @@ def run_app():
             df_current_team_spg["Jumlah_Bungkus"] = pd.to_numeric(
                 df_current_team_spg["Jumlah_Bungkus"], errors="coerce"
             ).fillna(0)
-            df_current_team_spg["Harga_Konsumen"] = df_current_team_spg["Brand_Rokok"].apply(
-                lambda b: get_harga_konsumen_brand(b, harga_konsumen_map)
-            )
+            df_current_team_spg = _apply_historical_price(df_current_team_spg)
             df_current_team_spg["Total_Uang_Rp"] = (
                 df_current_team_spg["Jumlah_Bungkus"] * df_current_team_spg["Harga_Konsumen"]
             ).astype(int)
@@ -12864,18 +12904,14 @@ def run_app():
             )
 
         harga_konsumen_u = load_harga_konsumen()
-        df_user["Harga_Konsumen"] = df_user["Brand_Rokok"].apply(
-            lambda b: get_harga_konsumen_brand(b, harga_konsumen_u)
-        )
+        df_user = _apply_historical_price(df_user)
         df_user["Total_Uang_Rp"] = (
             df_user["Jumlah_Bungkus"] * df_user["Harga_Konsumen"]
         ).astype(int)
 
         df_today_u = df_today_u.copy()
         if not df_today_u.empty:
-            df_today_u["Harga_Konsumen"] = df_today_u["Brand_Rokok"].apply(
-                lambda b: get_harga_konsumen_brand(b, harga_konsumen_u)
-            )
+            df_today_u = _apply_historical_price(df_today_u)
             df_today_u["Total_Uang_Rp"] = (
                 df_today_u["Jumlah_Bungkus"] * df_today_u["Harga_Konsumen"]
             ).astype(int)
