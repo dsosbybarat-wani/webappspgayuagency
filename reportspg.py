@@ -13120,7 +13120,7 @@ def build_monthly_budget_report(
     work["Harga_Konsumen"] = pd.to_numeric(
         work["Harga_Konsumen"], errors="coerce"
     ).fillna(0)
-    work["Omset_Rp"] = work["Jumlah_Bungkus"] * work["Harga_Konsumen"]
+    work["Omset_Rp"] = pd.to_numeric(work.get("Omset_Rp"), errors="coerce").fillna(work["Jumlah_Bungkus"] * work["Harga_Konsumen"])
 
     team_names = work.groupby("_Team_Key", sort=False)["Nama_Team"].first().to_dict()
     daily_sales = work.groupby(
@@ -13151,6 +13151,27 @@ def build_monthly_budget_report(
 
         daily_targets, _ = build_daily_team_target_report(spg_rows)
         if not daily_targets.empty:
+            # Build fee snapshots per team/day from actual SPG transactions.
+            # One SPG is billed once per day, regardless of consumer count.
+            keys = ["Tanggal", "_Team_Key", "_SPG_Key"]
+            distinct = spg_rows.copy()
+            distinct["Tanggal"] = pd.to_datetime(distinct["Tanggal"], errors="coerce").dt.normalize()
+            distinct = distinct.sort_values("Tanggal").drop_duplicates(keys, keep="first")
+            daily_rates = []
+            for (date, team_key), grp in distinct.groupby(["Tanggal", "_Team_Key"], dropna=False):
+                row = {"Tanggal": date, "_Team_Key": team_key}
+                for col in ("Fee_SPG_Snapshot", "Fee_Supervisi_Snapshot", "Management_Fee_Mode_Snapshot"):
+                    if col not in grp.columns:
+                        row[col] = pd.NA
+                    else:
+                        values = grp[col].dropna().astype(str).str.strip()
+                        values = values[~values.isin(["", "-", "nan", "None"])]
+                        row[col] = values.iloc[0] if len(values) and values.nunique() == 1 and len(values) == len(grp) else pd.NA
+                daily_rates.append(row)
+            rate_df = pd.DataFrame(daily_rates)
+            daily_targets["Tanggal"] = pd.to_datetime(daily_targets["Tanggal"], errors="coerce").dt.normalize()
+            daily_targets["_Team_Key"] = daily_targets["Nama_Team"].fillna("").astype(str).str.strip().str.casefold().str.split().str.join(" ")
+            daily_targets = daily_targets.merge(rate_df, on=["Tanggal", "_Team_Key"], how="left", validate="many_to_one")
             daily_billing = build_daily_team_billing_df(daily_targets)
             daily_billing["Tanggal"] = pd.to_datetime(
                 daily_billing["Tanggal"],
@@ -13193,7 +13214,7 @@ def build_monthly_budget_report(
     daily[cost_columns] = daily[cost_columns].apply(
         pd.to_numeric,
         errors="coerce",
-    ).fillna(0)
+    )
     daily["Omset_Rp"] = pd.to_numeric(
         daily["Omset_Rp"],
         errors="coerce",
@@ -13207,10 +13228,10 @@ def build_monthly_budget_report(
         .agg(
             Hari_Team_Aktif=("Tanggal", "nunique"),
             SPG_Hari=("Jumlah_SPG", "sum"),
-            Fee_SPG=("Fee_SPG", "sum"),
-            Fee_Supervisi=("Fee_Supervisi", "sum"),
-            Management_Fee=("Management_Fee", "sum"),
-            Total_Biaya=("Total_Tagihan_Harian", "sum"),
+            Fee_SPG=("Fee_SPG", lambda x: x.sum(min_count=len(x))),
+            Fee_Supervisi=("Fee_Supervisi", lambda x: x.sum(min_count=len(x))),
+            Management_Fee=("Management_Fee", lambda x: x.sum(min_count=len(x))),
+            Total_Biaya=("Total_Tagihan_Harian", lambda x: x.sum(min_count=len(x))),
             Omset_Rp=("Omset_Rp", "sum"),
         )
         .sort_values(["Tahun", "Bulan", "Nama_Team"])
@@ -13290,7 +13311,7 @@ def build_spg_cost_ratio_report(
     work["Harga_Konsumen"] = pd.to_numeric(
         work["Harga_Konsumen"], errors="coerce"
     ).fillna(0)
-    work["Omset_Rp"] = work["Jumlah_Bungkus"] * work["Harga_Konsumen"]
+    work["Omset_Rp"] = pd.to_numeric(work.get("Omset_Rp"), errors="coerce").fillna(work["Jumlah_Bungkus"] * work["Harga_Konsumen"])
     spg_days = (
         work[["Tanggal", "_Team_Key", "_SPG_Key"]]
         .drop_duplicates()
@@ -13393,7 +13414,7 @@ def build_team_cost_ratio_report(
             as_index=False,
             sort=False,
         )[additive_columns]
-        .sum()
+        .sum(min_count=1)
         .rename(columns={"_Nama_Team_Canonical": "Nama_Team"})
     )
     grouped["Cost_Ratio"] = (
@@ -13543,11 +13564,6 @@ def _render_admin_budget_evaluation():
             f"{management_fee_description}"
         )
         sales = load_admin_dashboard_sales()
-        if not sales.empty:
-            price_map = load_harga_konsumen()
-            sales["Harga_Konsumen"] = sales["Brand_Rokok"].map(
-                lambda brand: get_harga_konsumen_brand(brand, price_map)
-            )
         report = build_monthly_budget_report(sales)
     except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
         st.error(f"Gagal memuat evaluasi budget: {exc}")
@@ -13607,13 +13623,13 @@ def _render_admin_budget_evaluation():
         month=selected_month,
         team=selected_team,
     )
-    total_cost = int(filtered["Total_Biaya"].sum()) if not filtered.empty else 0
+    total_cost = (int(filtered["Total_Biaya"].sum()) if not filtered.empty and filtered["Total_Biaya"].notna().all() else None)
     total_spg_days = int(filtered["SPG_Hari"].sum()) if not filtered.empty else 0
     tabs = st.tabs(list(BUDGET_EVALUATION_TABS))
 
     with tabs[0]:
         metric_cost, metric_spg_days = st.columns(2)
-        metric_cost.metric("Total Biaya", _format_budget_rupiah(total_cost))
+        metric_cost.metric("Total Biaya", _format_budget_rupiah(total_cost) if total_cost is not None else "Belum terverifikasi")
         metric_spg_days.metric(
             "SPG-Hari",
             f"{total_spg_days:,}".replace(",", "."),
@@ -13635,22 +13651,22 @@ def _render_admin_budget_evaluation():
         metric_cost, metric_revenue, metric_ratio = st.columns(3)
         team_total_cost = (
             int(team_cost_ratio["Total_Biaya"].sum())
-            if not team_cost_ratio.empty
-            else 0
+            if not team_cost_ratio.empty and team_cost_ratio["Total_Biaya"].notna().all()
+            else None
         )
         team_total_revenue = (
             int(team_cost_ratio["Omset_Rp"].sum())
             if not team_cost_ratio.empty
             else 0
         )
-        metric_cost.metric("Total Biaya", _format_budget_rupiah(team_total_cost))
+        metric_cost.metric("Total Biaya", _format_budget_rupiah(team_total_cost) if team_total_cost is not None else "Belum terverifikasi")
         metric_revenue.metric(
             "Omzet Penjualan",
             _format_budget_rupiah(team_total_revenue),
         )
         ratio = (
             team_total_cost / team_total_revenue
-            if team_total_revenue > 0
+            if team_total_cost is not None and team_total_revenue > 0
             else None
         )
         metric_ratio.metric(
