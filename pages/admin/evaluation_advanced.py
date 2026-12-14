@@ -1330,7 +1330,6 @@ def build_daily_team_billing_df(harian_df: pd.DataFrame) -> pd.DataFrame:
     - Total_Tagihan_Harian = Fee_SPG + Fee_Supervisi + Management_Fee
     - Baris terakhir = GRAND TOTAL TAGIHAN
     """
-    from reportspg import load_fee_master, load_management_fee_master
 
     base_cols = [
         "Minggu_Ke",
@@ -1342,27 +1341,32 @@ def build_daily_team_billing_df(harian_df: pd.DataFrame) -> pd.DataFrame:
         "Target_Tim",
         "Capaian_Tim_%",
         "Status_Tim",
+        "Fee_SPG_Snapshot",
+        "Fee_Supervisi_Snapshot",
+        "Management_Fee_Mode_Snapshot",
     ]
     available_cols = [c for c in base_cols if c in harian_df.columns]
     df_bill = harian_df[available_cols].copy()
 
-    fees = load_fee_master()
-    management_fee_mode = load_management_fee_master()["mode"]
+    # Fail closed: historical billing must never use today's master fees.
+    required = ("Fee_SPG_Snapshot", "Fee_Supervisi_Snapshot", "Management_Fee_Mode_Snapshot")
+    if any(col not in df_bill for col in required):
+        raise ValueError("Tagihan historis belum memiliki snapshot fee. Verifikasi tarif berdasarkan tanggal sebelum menghitung.")
+    spg_rate = pd.to_numeric(df_bill["Fee_SPG_Snapshot"], errors="coerce")
+    spv_rate = pd.to_numeric(df_bill["Fee_Supervisi_Snapshot"], errors="coerce")
+    modes = df_bill["Management_Fee_Mode_Snapshot"].astype("string")
+    if spg_rate.isna().any() or spv_rate.isna().any() or spg_rate.lt(0).any() or spv_rate.lt(0).any() or not modes.isin(["default_10", "target_based"]).all():
+        raise ValueError("Snapshot fee/mode belum valid. Tagihan dibatalkan agar tidak memakai master terkini.")
     jml_spg_series = pd.to_numeric(df_bill["Jumlah_SPG"], errors="coerce").fillna(0).astype(int)
-    df_bill["Fee_SPG"] = jml_spg_series * fees["fee_spg_per_hari"]
-
-    # 1 supervisi membawahi 2 SPG; nominal harian berasal dari Master Fee.
+    df_bill["Fee_SPG"] = jml_spg_series * spg_rate
     jml_spv_series = jml_spg_series.map(lambda n: math.ceil(n / 2) if n > 0 else 0)
-    df_bill["Fee_Supervisi"] = jml_spv_series * fees["fee_supervisi_per_hari"]
+    df_bill["Fee_Supervisi"] = jml_spv_series * spv_rate
 
     target_bill = pd.to_numeric(df_bill["Target_Tim"], errors="coerce")
     realisasi_bill = pd.to_numeric(df_bill["Realisasi_Tim"], errors="coerce")
     # A missing/zero target cannot qualify for the achievement-based higher fee.
     is_capai = target_bill.gt(0) & realisasi_bill.ge(target_bill)
-    if management_fee_mode == "default_10":
-        mgmt_rate = pd.Series(0.10, index=df_bill.index)
-    else:
-        mgmt_rate = is_capai.map(lambda ok: 0.15 if ok else 0.10)
+    mgmt_rate = pd.Series([0.10 if mode == "default_10" else (0.15 if hit else 0.10) for mode, hit in zip(modes, is_capai)], index=df_bill.index)
     df_bill["Management_Fee"] = (
         (df_bill["Fee_SPG"] + df_bill["Fee_Supervisi"]) * mgmt_rate
     ).map(_round_rupiah).astype(int)
