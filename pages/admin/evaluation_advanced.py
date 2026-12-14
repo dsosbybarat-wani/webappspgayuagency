@@ -1797,20 +1797,28 @@ def _build_billing_excel_bytes(harian_filt: pd.DataFrame) -> bytes:
         currency_cols = {"Fee_SPG", "Fee_Supervisi", "Management_Fee", "Total_Tagihan_Harian"}
         int_cols = {"Jumlah_SPG", "Target_SPG", "Realisasi_Tim", "Target_Tim"}
 
+        # xlsxwriter cannot serialize pandas.NA / NaN directly.
+        # Grand total styling is applied only to an actual grand-total row.
         for r_idx in range(len(df_out)):
-            is_grand = r_idx == len(df_out) - 1
+            is_grand = str(df_out.iloc[r_idx].get("Minggu_Ke", "")).strip() == "GRAND TOTAL TAGIHAN"
             for c_idx, col_name in enumerate(df_out.columns):
                 val = df_out.iloc[r_idx, c_idx]
-                if is_grand:
-                    if col_name in currency_cols or col_name in int_cols:
-                        ws.write(r_idx + 1, c_idx, val if val != "" else "", fmt_total_num)
-                    else:
-                        ws.write(r_idx + 1, c_idx, val, fmt_total_lbl)
+                is_missing = bool(pd.isna(val)) if not isinstance(val, (list, dict, tuple)) else False
+                numeric_col = col_name in currency_cols or col_name in int_cols
+                fmt = (fmt_total_num if numeric_col else fmt_total_lbl) if is_grand else (fmt_currency if numeric_col else fmt_text)
+                if is_missing or (isinstance(val, str) and not val.strip()):
+                    ws.write_blank(r_idx + 1, c_idx, None, fmt)
+                elif numeric_col:
+                    try:
+                        number = float(val)
+                        if not math.isfinite(number):
+                            ws.write_blank(r_idx + 1, c_idx, None, fmt)
+                        else:
+                            ws.write_number(r_idx + 1, c_idx, number, fmt)
+                    except (TypeError, ValueError, OverflowError):
+                        ws.write_string(r_idx + 1, c_idx, str(val), fmt)
                 else:
-                    if col_name in currency_cols or col_name in int_cols:
-                        ws.write(r_idx + 1, c_idx, val, fmt_currency)
-                    else:
-                        ws.write(r_idx + 1, c_idx, str(val) if pd.notna(val) else "", fmt_text)
+                    ws.write_string(r_idx + 1, c_idx, str(val), fmt)
 
         for c_idx, col_name in enumerate(df_out.columns):
             max_len = max(
@@ -1968,7 +1976,11 @@ def render_daily_team_target_report(
     )
 
     df_billing_preview = build_daily_team_billing_df(harian_filt)
-    billing_bytes = _build_billing_excel_bytes(harian_filt)
+    try:
+        billing_bytes = _build_billing_excel_bytes(harian_filt)
+    except (TypeError, ValueError, OverflowError) as exc:
+        st.warning(f"Ekspor Excel tagihan belum dapat dibuat: {exc}")
+        billing_bytes = None
     safe_team_tag = (
         "semua_team"
         if selected_team == "Semua Team"
@@ -1988,8 +2000,9 @@ def render_daily_team_target_report(
             width="stretch",
         )
     with col_dl:
-        st.download_button(
-            label="⬇️ Download Excel Tagihan Harian per Team (.xlsx)",
+        if billing_bytes is not None:
+            st.download_button(
+                label="⬇️ Download Excel Tagihan Harian per Team (.xlsx)",
             data=billing_bytes,
             file_name=f"tagihan_harian_{safe_team_tag}_{safe_week_tag}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -2097,14 +2110,32 @@ def render_heatmap(df_sales: pd.DataFrame) -> None:
 # POIN 7 — PERBANDINGAN PERIODE & TREN
 # ---------------------------------------------------------------------------
 def build_trend_daily(df_sales: pd.DataFrame) -> pd.DataFrame:
-    if df_sales is None or df_sales.empty:
-        return pd.DataFrame()
-    return (
-        df_sales.groupby(["Tanggal_Date", "Promotor"], dropna=False)
-        .agg(Total_Bungkus=("Jumlah_Bungkus", "sum"))
-        .reset_index()
-        .sort_values("Tanggal_Date")
-    )
+    """Aggregate valid transactions by calendar date and team, safely."""
+    columns = ["Tanggal_Date", "Promotor", "Total_Bungkus"]
+    if df_sales is None or df_sales.empty or not {"Tanggal_Date", "Promotor", "Jumlah_Bungkus"}.issubset(df_sales.columns):
+        return pd.DataFrame(columns=columns)
+    work = df_sales[["Tanggal_Date", "Promotor", "Jumlah_Bungkus"]].copy()
+    work["Tanggal_Date"] = pd.to_datetime(work["Tanggal_Date"], errors="coerce").dt.normalize()
+    work["Promotor"] = work["Promotor"].astype("string").str.strip().fillna("(Tanpa Tim)")
+    work.loc[work["Promotor"].eq(""), "Promotor"] = "(Tanpa Tim)"
+    work["Jumlah_Bungkus"] = pd.to_numeric(work["Jumlah_Bungkus"], errors="coerce").fillna(0)
+    work = work.dropna(subset=["Tanggal_Date"])
+    if work.empty:
+        return pd.DataFrame(columns=columns)
+    return (work.groupby(["Tanggal_Date", "Promotor"], as_index=False, dropna=False)
+            .agg(Total_Bungkus=("Jumlah_Bungkus", "sum"))
+            .sort_values(["Tanggal_Date", "Promotor"]).reset_index(drop=True))
+
+
+def build_trend_calendar(df_trend: pd.DataFrame) -> pd.DataFrame:
+    """Daily series including zero-sales days; 3-day MA means 3 calendar days."""
+    if df_trend is None or df_trend.empty:
+        return pd.DataFrame(columns=["Total_Bungkus", "MA_3_Hari"])
+    dates = pd.date_range(df_trend["Tanggal_Date"].min(), df_trend["Tanggal_Date"].max(), freq="D")
+    totals = df_trend.groupby("Tanggal_Date")["Total_Bungkus"].sum().reindex(dates, fill_value=0)
+    result = pd.DataFrame({"Total_Bungkus": totals})
+    result["MA_3_Hari"] = totals.rolling(window=3, min_periods=3).mean()
+    return result
 
 
 def build_period_comparison(df_sales: pd.DataFrame) -> pd.DataFrame:
@@ -2140,7 +2171,7 @@ def build_period_comparison(df_sales: pd.DataFrame) -> pd.DataFrame:
             "Periode": label,
             "Total_Bungkus": int(qty.sum()),
             "Total_Transaksi": len(subset),
-            "SPG_Aktif": subset["Nama_SPG"].nunique(),
+            "SPG_Aktif": subset["Nama_SPG"].nunique() if "Nama_SPG" in subset.columns else 0,
             "Hari": days_per_period,
         })
     df = pd.DataFrame(rows)
@@ -2156,37 +2187,28 @@ def build_period_comparison(df_sales: pd.DataFrame) -> pd.DataFrame:
 
 def render_trend_comparison(df_sales: pd.DataFrame) -> None:
     st.markdown("### 📈 Perbandingan Periode & Tren")
-    st.caption(
-        "Tren harian per tim + perbandingan dua rentang kalender berdurasi sama "
-        "(jika jumlah hari ganjil, hari pertama tidak dihitung)."
-    )
-
+    st.caption("Tren berdasarkan hari kalender; minggu operasional Minggu–Sabtu (7 hari). Moving Average menggunakan 3 hari kalender termasuk hari tanpa penjualan.")
     df_trend = build_trend_daily(df_sales)
     if df_trend.empty:
-        st.info("Tidak ada data tren.")
+        st.info("Tidak ada data penjualan valid untuk tren pada periode ini.")
         return
-
     st.markdown("#### 📊 Tren Harian per Tim")
-    pivot = df_trend.pivot_table(
-        index="Tanggal_Date", columns="Promotor",
-        values="Total_Bungkus", aggfunc="sum", fill_value=0,
-    )
+    pivot = df_trend.pivot_table(index="Tanggal_Date", columns="Promotor", values="Total_Bungkus", aggfunc="sum", fill_value=0)
+    dates = pd.date_range(pivot.index.min(), pivot.index.max(), freq="D")
+    pivot = pivot.reindex(dates, fill_value=0)
     st.line_chart(pivot, width="stretch")
-
     st.markdown("#### 〰️ Moving Average 3 Hari (semua tim)")
-    ma = df_trend.groupby("Tanggal_Date")["Total_Bungkus"].sum().rolling(3).mean()
-    st.line_chart(ma, width="stretch")
-
+    calendar = build_trend_calendar(df_trend)
+    if len(calendar) < 3:
+        st.info("Moving Average 3 hari membutuhkan minimal 3 hari kalender.")
+    else:
+        st.line_chart(calendar[["Total_Bungkus", "MA_3_Hari"]], width="stretch")
     st.markdown("#### ⚖️ Perbandingan Periode Awal vs Akhir")
     df_cmp = build_period_comparison(df_sales)
     if df_cmp.empty:
         st.info("Periode terlalu pendek untuk perbandingan.")
     else:
-        _render_toggle_table(
-            df_cmp, "eval_adv_tbl_perbandingan",
-            "Tabel Perbandingan Periode",
-            width="stretch", hide_index=True,
-        )
+        _render_toggle_table(df_cmp, "eval_adv_tbl_perbandingan", "Tabel Perbandingan Periode", width="stretch", hide_index=True)
 
 
 # ---------------------------------------------------------------------------
