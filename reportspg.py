@@ -13432,8 +13432,16 @@ def _format_budget_month(month: int) -> str:
 
 
 def _format_budget_rupiah(value) -> str:
-    amount = int(round(float(value or 0)))
-    return f"Rp {amount:,}".replace(",", ".")
+    """Format rupiah without coercing missing historical costs into zero."""
+    if pd.isna(value):
+        return "Belum terverifikasi"
+    try:
+        amount = float(value)
+        if not math.isfinite(amount):
+            return "Belum terverifikasi"
+        return f"Rp {int(round(amount)):,}".replace(",", ".")
+    except (TypeError, ValueError, OverflowError):
+        return "Belum terverifikasi"
 
 
 def _prepare_budget_display_table(
