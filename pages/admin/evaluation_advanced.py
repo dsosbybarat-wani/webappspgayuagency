@@ -1350,8 +1350,25 @@ def build_daily_team_billing_df(harian_df: pd.DataFrame) -> pd.DataFrame:
 
     # Fail closed: historical billing must never use today's master fees.
     required = ("Fee_SPG_Snapshot", "Fee_Supervisi_Snapshot", "Management_Fee_Mode_Snapshot")
-    if any(col not in df_bill for col in required):
-        raise ValueError("Tagihan historis belum memiliki snapshot fee. Verifikasi tarif berdasarkan tanggal sebelum menghitung.")
+    missing_columns = [col for col in required if col not in df_bill]
+    if missing_columns:
+        # Older sales have no snapshot; show evaluation, but never invent billing amounts.
+        for col in missing_columns:
+            df_bill[col] = pd.NA
+    if df_bill.empty:
+        return df_bill
+    invalid_snapshot = bool(missing_columns)
+    if not invalid_snapshot:
+        rate_spg = pd.to_numeric(df_bill["Fee_SPG_Snapshot"], errors="coerce")
+        rate_spv = pd.to_numeric(df_bill["Fee_Supervisi_Snapshot"], errors="coerce")
+        modes_check = df_bill["Management_Fee_Mode_Snapshot"].astype("string")
+        invalid_snapshot = bool(rate_spg.isna().any() or rate_spv.isna().any() or rate_spg.lt(0).any() or rate_spv.lt(0).any() or not modes_check.isin(["default_10", "target_based"]).all())
+    if invalid_snapshot:
+        for col in ("Fee_SPG", "Fee_Supervisi", "Management_Fee", "Total_Tagihan_Harian"):
+            df_bill[col] = pd.Series(pd.NA, index=df_bill.index, dtype="Int64")
+        df_bill["Status_Verifikasi_Fee"] = "BELUM TERVERIFIKASI - snapshot tarif historis tidak tersedia"
+        # Do not append a misleading grand total when some fees are unknown.
+        return df_bill
     spg_rate = pd.to_numeric(df_bill["Fee_SPG_Snapshot"], errors="coerce")
     spv_rate = pd.to_numeric(df_bill["Fee_Supervisi_Snapshot"], errors="coerce")
     modes = df_bill["Management_Fee_Mode_Snapshot"].astype("string")
