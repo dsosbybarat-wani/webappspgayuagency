@@ -1284,6 +1284,31 @@ def build_daily_team_target_report(
         selisih_tim = int(realisasi_tim - target_tim)
         capaian_pct = round((realisasi_tim / target_tim) * 100, 1) if target_tim else 0.0
 
+        # Ambil snapshot dari transaksi asli pada tanggal dan team yang sama.
+        # Jangan menggunakan master fee saat ini untuk transaksi historis.
+        source_rows = work.loc[
+            (work["Minggu_Ke"] == m_ke)
+            & (work["Tanggal_Date"] == tgl)
+            & (work["Promotor"] == prom)
+        ]
+        snapshot_values = {}
+        for snapshot_col in (
+            "Fee_SPG_Snapshot", "Fee_Supervisi_Snapshot",
+            "Management_Fee_Mode_Snapshot",
+        ):
+            if snapshot_col not in source_rows.columns or source_rows.empty:
+                snapshot_values[snapshot_col] = pd.NA
+                continue
+            vals = source_rows[snapshot_col].dropna()
+            if snapshot_col == "Management_Fee_Mode_Snapshot":
+                vals = vals.astype(str).str.strip()
+                vals = vals[vals.ne("")]
+            else:
+                vals = pd.to_numeric(vals, errors="coerce").dropna()
+            unique_vals = vals.unique()
+            # Missing or conflicting tariffs must be reviewed, not guessed.
+            snapshot_values[snapshot_col] = unique_vals[0] if len(unique_vals) == 1 and len(vals) == len(source_rows) else pd.NA
+
         team_rows.append(
             {
                 "_minggu_sort": m_sort,
@@ -1297,6 +1322,7 @@ def build_daily_team_target_report(
                 "Selisih_Tim": selisih_tim,
                 "Capaian_Tim_%": capaian_pct,
                 "Status_Tim": "✅ Capai Target" if realisasi_tim >= target_tim else "❌ Tidak Capai",
+                **snapshot_values,
             }
         )
 
@@ -1460,10 +1486,28 @@ def _build_billing_invoice_png_bytes(
         .map(lambda n: math.ceil(int(n) / 2) if int(n) > 0 else 0)
         .sum()
     )
-    total_fee_spg = int(grand_row["Fee_SPG"]) if grand_row is not None and grand_row.get("Fee_SPG", "") != "" else 0
-    total_fee_spv = int(grand_row["Fee_Supervisi"]) if grand_row is not None and grand_row.get("Fee_Supervisi", "") != "" else 0
-    total_mgmt = int(grand_row["Management_Fee"]) if grand_row is not None and grand_row.get("Management_Fee", "") != "" else 0
-    grand_total = int(grand_row["Total_Tagihan_Harian"]) if grand_row is not None and grand_row.get("Total_Tagihan_Harian", "") != "" else 0
+    def _safe_invoice_total(row, column):
+        """Treat missing invoice amounts as zero, without evaluating pd.NA as bool."""
+        if row is None or column not in row:
+            return 0
+        value = row[column]
+        try:
+            if value is None or bool(pd.isna(value)):
+                return 0
+        except (TypeError, ValueError):
+            return 0
+        if isinstance(value, str) and not value.strip():
+            return 0
+        try:
+            amount = float(value)
+            return int(amount) if math.isfinite(amount) else 0
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    total_fee_spg = _safe_invoice_total(grand_row, "Fee_SPG")
+    total_fee_spv = _safe_invoice_total(grand_row, "Fee_Supervisi")
+    total_mgmt = _safe_invoice_total(grand_row, "Management_Fee")
+    grand_total = _safe_invoice_total(grand_row, "Total_Tagihan_Harian")
 
     try:
         from PIL import Image, ImageDraw, ImageFont
@@ -1758,77 +1802,65 @@ def _open_billing_preview_modal(
 
 
 def _build_billing_excel_bytes(harian_filt: pd.DataFrame) -> bytes:
-    """Membangun file Excel tagihan harian per team lengkap dengan Grand Total."""
+    """Ekspor tagihan dengan penulisan sel eksplisit dan aman terhadap NaN/float.
+
+    Perhitungan dan aturan snapshot tetap di build_daily_team_billing_df().
+    """
     df_out = build_daily_team_billing_df(harian_filt)
-
     buffer = BytesIO()
+
+    currency_cols = {"Fee_SPG", "Fee_Supervisi", "Management_Fee", "Total_Tagihan_Harian", "Fee_SPG_Snapshot", "Fee_Supervisi_Snapshot"}
+    numeric_cols = currency_cols | {"Jumlah_SPG", "Target_SPG", "Realisasi_Tim", "Target_Tim", "Capaian_Tim_%", "Fee_SPG_Snapshot", "Fee_Supervisi_Snapshot"}
+    # All quantitative columns, including future additions, use integer display.
+    numeric_cols |= {col for col in df_out.columns if pd.api.types.is_numeric_dtype(df_out[col])}
+
     with pd.ExcelWriter(buffer, engine="xlsxwriter") as writer:
-        sheet_name = "Tagihan_Harian_Team"
-        df_out.to_excel(writer, sheet_name=sheet_name, index=False)
-
         wb = writer.book
-        ws = writer.sheets[sheet_name]
-
-        fmt_header = wb.add_format({
-            "bold": True,
-            "bg_color": "#1F2937",
-            "font_color": "#FFFFFF",
-            "border": 1,
-            "align": "center",
-            "valign": "vcenter",
-        })
-        fmt_currency = wb.add_format({"num_format": '"Rp" #,##0',  "border": 1})
+        ws = wb.add_worksheet("Tagihan_Harian_Team")
+        writer.sheets["Tagihan_Harian_Team"] = ws
+        fmt_header = wb.add_format({"bold": True, "bg_color": "#1F2937", "font_color": "#FFFFFF", "border": 1, "align": "center", "valign": "vcenter"})
         fmt_text = wb.add_format({"border": 1})
-        fmt_total_lbl = wb.add_format({
-            "bold": True,
-            "bg_color": "#FEF3C7",
-            "border": 1,
-        })
-        fmt_total_num = wb.add_format({
-            "bold": True,
-            "bg_color": "#FEF3C7",
-            "num_format": '"Rp" #,##0', 
-            "border": 1,
-        })
+        fmt_number = wb.add_format({"num_format": "@", "border": 1})
+        fmt_currency = wb.add_format({"num_format": '@', "border": 1})
+        fmt_total_lbl = wb.add_format({"bold": True, "bg_color": "#FEF3C7", "border": 1})
+        fmt_total_num = wb.add_format({"bold": True, "bg_color": "#FEF3C7", "num_format": "@", "border": 1})
+        fmt_total_currency = wb.add_format({"bold": True, "bg_color": "#FEF3C7", "num_format": '@', "border": 1})
 
         for col_idx, col_name in enumerate(df_out.columns):
-            ws.write(0, col_idx, col_name, fmt_header)
-
-        currency_cols = {"Fee_SPG", "Fee_Supervisi", "Management_Fee", "Total_Tagihan_Harian"}
-        int_cols = {"Jumlah_SPG", "Target_SPG", "Realisasi_Tim", "Target_Tim"}
-
-        # xlsxwriter cannot serialize pandas.NA / NaN directly.
-        # Grand total styling is applied only to an actual grand-total row.
-        for r_idx in range(len(df_out)):
-            is_grand = str(df_out.iloc[r_idx].get("Minggu_Ke", "")).strip() == "GRAND TOTAL TAGIHAN"
-            for c_idx, col_name in enumerate(df_out.columns):
-                val = df_out.iloc[r_idx, c_idx]
-                is_missing = bool(pd.isna(val)) if not isinstance(val, (list, dict, tuple)) else False
-                numeric_col = col_name in currency_cols or col_name in int_cols
-                fmt = (fmt_total_num if numeric_col else fmt_total_lbl) if is_grand else (fmt_currency if numeric_col else fmt_text)
-                if is_missing or (isinstance(val, str) and not val.strip()):
-                    ws.write_blank(r_idx + 1, c_idx, None, fmt)
-                elif numeric_col:
+            ws.write_string(0, col_idx, str(col_name), fmt_header)
+            lengths = [len(str(col_name))]
+            for row_idx, value in enumerate(df_out[col_name].tolist(), start=1):
+                is_grand = str(df_out.iloc[row_idx - 1].get("Minggu_Ke", "")).strip() == "GRAND TOTAL TAGIHAN"
+                is_numeric = col_name in numeric_cols
+                fmt = (fmt_total_currency if col_name in currency_cols else fmt_total_num if is_numeric else fmt_total_lbl) if is_grand else (fmt_currency if col_name in currency_cols else fmt_number if is_numeric else fmt_text)
+                try:
+                    missing = value is None or bool(pd.isna(value))
+                except (TypeError, ValueError):
+                    missing = False
+                if missing or (isinstance(value, str) and not value.strip()):
+                    ws.write_blank(row_idx, col_idx, None, fmt)
+                    continue
+                if is_numeric:
                     try:
-                        number = float(val)
-                        if not math.isfinite(number):
-                            ws.write_blank(r_idx + 1, c_idx, None, fmt)
-                        else:
-                            ws.write_number(r_idx + 1, c_idx, number, fmt)
+                        number = float(value)
+                        if math.isfinite(number):
+                            rounded = math.floor(number + 0.5) if number >= 0 else math.ceil(number - 0.5)
+                            if col_name in currency_cols:
+                                rupiah_text = "Rp " + f"{rounded:,}".replace(",", ".")
+                                ws.write_string(row_idx, col_idx, rupiah_text, fmt)
+                                lengths.append(len(rupiah_text))
+                            else:
+                                ws.write_string(row_idx, col_idx, str(rounded), fmt)
+                                lengths.append(len(str(rounded)))
+                            continue
                     except (TypeError, ValueError, OverflowError):
-                        ws.write_string(r_idx + 1, c_idx, str(val), fmt)
-                else:
-                    ws.write_string(r_idx + 1, c_idx, str(val), fmt)
-
-        for c_idx, col_name in enumerate(df_out.columns):
-            max_len = max(
-                len(str(col_name)),
-                df_out[col_name].astype(str).map(len).max() if not df_out.empty else 0,
-            )
-            ws.set_column(c_idx, c_idx, min(max(max_len + 4, 13), 36))
-
+                        pass
+                text = str(value)
+                ws.write_string(row_idx, col_idx, text, fmt)
+                lengths.append(len(text))
+            ws.set_column(col_idx, col_idx, min(max(max(lengths) + 4, 13), 36))
         ws.freeze_panes(1, 0)
-
+        ws.set_row(0, 28)
     return buffer.getvalue()
 
 
