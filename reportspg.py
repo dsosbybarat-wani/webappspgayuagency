@@ -4113,6 +4113,30 @@ def render_admin_geotag():
 # ADMIN: ANALISIS MARKET ATTRACTIVENESS
 # ====================================================
 # Source: pages/admin/analytics.py
+def _render_market_donut(counts, chart_key: str):
+    """Donut persentase dengan legenda dan tooltip, tanpa mengubah data transaksi."""
+    import altair as alt
+    values = pd.to_numeric(counts, errors="coerce").fillna(0)
+    values = values[values > 0]
+    if values.empty:
+        st.info("Belum ada data untuk grafik ini.")
+        return
+    chart_data = values.rename("Jumlah").rename_axis("Kategori").reset_index()
+    chart_data["Kategori"] = chart_data["Kategori"].astype(str)
+    chart_data["Persentase"] = chart_data["Jumlah"] / chart_data["Jumlah"].sum()
+    chart = (alt.Chart(chart_data)
+        .mark_arc(innerRadius=70, outerRadius=125)
+        .encode(
+            theta=alt.Theta("Jumlah:Q", stack=True),
+            color=alt.Color("Kategori:N", legend=alt.Legend(title="Kategori")),
+            tooltip=[alt.Tooltip("Kategori:N"), alt.Tooltip("Jumlah:Q", format=",.0f"),
+                     alt.Tooltip("Persentase:Q", format=".1%")],
+        ).properties(height=310))
+    st.altair_chart(chart, use_container_width=True, key=chart_key)
+    st.dataframe(chart_data.assign(Persentase=chart_data["Persentase"].map(lambda v: f"{v:.1%}")),
+                 hide_index=True, use_container_width=True)
+
+
 def render_admin_analytics():
     st.markdown("## 📊 Market Attractiveness")
     st.caption("Analisis daya tarik pasar melalui demografi konsumen, performa tim, dan sebaran wilayah.")
@@ -4125,19 +4149,19 @@ def render_admin_analytics():
         with c1:
             st.markdown("#### 👥 Demografi Konsumen (Gender)")
             gender_count = df_all_users["Gender"].value_counts()
-            st.bar_chart(gender_count)
+            _render_market_donut(gender_count, "market_donut_gender")
         with c2:
             st.markdown("#### 📊 Sebaran Range Umur Konsumen")
             if "Range_Umur" in df_all_users.columns:
                 age_count = df_all_users["Range_Umur"].value_counts()
-                st.bar_chart(age_count)
+                _render_market_donut(age_count, "market_donut_age")
             else:
                 st.info("Data Range Umur belum tersedia.")
 
         st.markdown("---")
         st.markdown("#### 🏙️ Sebaran per Wilayah (Kota/Kab)")
         kota_count = df_all_users["Kota_Kab"].value_counts()
-        st.bar_chart(kota_count)
+        _render_market_donut(kota_count, "market_donut_kota")
 
         st.markdown("---")
         st.markdown("#### 🗺️ Sebaran Kunjungan & Omset per Kecamatan")
@@ -13151,27 +13175,9 @@ def build_monthly_budget_report(
 
         daily_targets, _ = build_daily_team_target_report(spg_rows)
         if not daily_targets.empty:
-            # Build fee snapshots per team/day from actual SPG transactions.
-            # One SPG is billed once per day, regardless of consumer count.
-            keys = ["Tanggal", "_Team_Key", "_SPG_Key"]
-            distinct = spg_rows.copy()
-            distinct["Tanggal"] = pd.to_datetime(distinct["Tanggal"], errors="coerce").dt.normalize()
-            distinct = distinct.sort_values("Tanggal").drop_duplicates(keys, keep="first")
-            daily_rates = []
-            for (date, team_key), grp in distinct.groupby(["Tanggal", "_Team_Key"], dropna=False):
-                row = {"Tanggal": date, "_Team_Key": team_key}
-                for col in ("Fee_SPG_Snapshot", "Fee_Supervisi_Snapshot", "Management_Fee_Mode_Snapshot"):
-                    if col not in grp.columns:
-                        row[col] = pd.NA
-                    else:
-                        values = grp[col].dropna().astype(str).str.strip()
-                        values = values[~values.isin(["", "-", "nan", "None"])]
-                        row[col] = values.iloc[0] if len(values) and values.nunique() == 1 and len(values) == len(grp) else pd.NA
-                daily_rates.append(row)
-            rate_df = pd.DataFrame(daily_rates)
+              # Snapshot berasal dari SEMUA transaksi harian, bukan baris pertama.
+            # build_daily_team_target_report sudah menyiapkan snapshot per team/hari.
             daily_targets["Tanggal"] = pd.to_datetime(daily_targets["Tanggal"], errors="coerce").dt.normalize()
-            daily_targets["_Team_Key"] = daily_targets["Nama_Team"].fillna("").astype(str).str.strip().str.casefold().str.split().str.join(" ")
-            daily_targets = daily_targets.merge(rate_df, on=["Tanggal", "_Team_Key"], how="left", validate="many_to_one")
             daily_billing = build_daily_team_billing_df(daily_targets)
             daily_billing["Tanggal"] = pd.to_datetime(
                 daily_billing["Tanggal"],
@@ -13250,101 +13256,53 @@ def build_spg_cost_ratio_report(
     month: int | None = None,
     team: str | None = None,
 ) -> pd.DataFrame:
+    """Cost Ratio SPG: satu snapshot per SPG/team/tanggal, tidak membaca master aktif."""
     if sales_df is None or sales_df.empty:
         return pd.DataFrame(columns=SPG_COST_RATIO_COLUMNS)
-
-    required_columns = {
-        "Promotor",
-        "Nama_SPG",
-        "Jumlah_Bungkus",
-        "Harga_Konsumen",
-    }
-    missing_columns = required_columns - set(sales_df.columns)
-    if missing_columns:
-        raise ValueError(
-            "Data penjualan tidak memiliki kolom yang diperlukan: "
-            + ", ".join(sorted(missing_columns))
-        )
-
+    required = {"Promotor", "Nama_SPG", "Jumlah_Bungkus", "Fee_SPG_Snapshot"}
+    missing = required - set(sales_df.columns)
+    if missing:
+        raise ValueError("Kolom laporan SPG tidak tersedia: " + ", ".join(sorted(missing)))
     work = sales_df.copy()
     if "Tanggal_Date" in work.columns:
-        work["Tanggal"] = pd.to_datetime(work["Tanggal_Date"], errors="coerce")
+        dates = pd.to_datetime(work["Tanggal_Date"], errors="coerce")
     else:
-        work["Tanggal"] = pd.Series(pd.NaT, index=work.index, dtype="datetime64[ns]")
+        dates = pd.Series(pd.NaT, index=work.index, dtype="datetime64[ns]")
     if "Waktu" in work.columns:
-        timestamps = work["Waktu"].astype(str).str.replace(
-            r"\s*\(WIB\)$", "", case=False, regex=True
-        )
-        work["Tanggal"] = work["Tanggal"].fillna(
-            pd.to_datetime(timestamps, errors="coerce")
-        )
-    work["Tanggal"] = work["Tanggal"].dt.normalize()
-    work["Nama_Team"] = work["Promotor"].fillna("").astype(str).str.strip()
-    work["_Team_Key"] = work["Nama_Team"].str.casefold().str.split().str.join(" ")
-    spg_column = (
-        "_Nama_SPG_Clean"
-        if "_Nama_SPG_Clean" in work.columns
-        else "Nama_SPG"
-    )
-    work["Nama_SPG"] = work[spg_column].fillna("").astype(str).str.strip()
+        fallback = pd.to_datetime(work["Waktu"].astype(str).str.replace(r"\s*\(WIB\)$", "", case=False, regex=True), errors="coerce")
+        dates = dates.fillna(fallback)
+    work["Tanggal"] = dates.dt.normalize()
+    work["_Team_Key"] = work["Promotor"].fillna("").astype(str).str.strip().str.casefold().str.split().str.join(" ")
+    work["Nama_SPG"] = work["Nama_SPG"].fillna("").astype(str).str.strip()
     work["_SPG_Key"] = work["Nama_SPG"].str.casefold().str.split().str.join(" ")
-    work = work[
-        work["Tanggal"].notna()
-        & work["_Team_Key"].ne("")
-        & ~work["_Team_Key"].isin({"-", "nan", "none"})
-        & work["_SPG_Key"].ne("")
-        & ~work["_SPG_Key"].isin({"-", "nan", "none"})
-    ].copy()
+    work = work.loc[work["Tanggal"].notna() & ~work["_Team_Key"].isin(["", "-", "nan", "none"]) & ~work["_SPG_Key"].isin(["", "-", "nan", "none"])].copy()
     if year is not None:
-        work = work[work["Tanggal"].dt.year == year]
+        work = work.loc[work["Tanggal"].dt.year == year]
     if month is not None:
-        work = work[work["Tanggal"].dt.month == month]
+        work = work.loc[work["Tanggal"].dt.month == month]
     if team is not None:
-        selected_team = " ".join(str(team).casefold().split())
-        work = work[work["_Team_Key"] == selected_team]
+        work = work.loc[work["_Team_Key"] == " ".join(str(team).casefold().split())]
     if work.empty:
         return pd.DataFrame(columns=SPG_COST_RATIO_COLUMNS)
-
-    work["Jumlah_Bungkus"] = pd.to_numeric(
-        work["Jumlah_Bungkus"], errors="coerce"
-    ).fillna(0)
-    work["Harga_Konsumen"] = pd.to_numeric(
-        work["Harga_Konsumen"], errors="coerce"
-    ).fillna(0)
-    work["Omset_Rp"] = pd.to_numeric(work.get("Omset_Rp"), errors="coerce").fillna(work["Jumlah_Bungkus"] * work["Harga_Konsumen"])
-    spg_days = (
-        work[["Tanggal", "_Team_Key", "_SPG_Key"]]
-        .drop_duplicates()
-        .groupby("_SPG_Key")
-        .size()
-    )
-    report = (
-        work.groupby("_SPG_Key", as_index=False)
-        .agg(
-            Nama_SPG=("Nama_SPG", "first"),
-            Omset_Rp=("Omset_Rp", "sum"),
-        )
-    )
-    report["Hari_SPG_Aktif"] = report["_SPG_Key"].map(spg_days).fillna(0).astype(int)
-    report["Fee_SPG"] = report["Hari_SPG_Aktif"] * max(
-        float(fee_spg_per_day or 0),
-        0,
-    )
-    report["Cost_Ratio"] = (report["Fee_SPG"] / report["Omset_Rp"]).where(
-        report["Omset_Rp"] > 0
-    )
-    report["Peringkat"] = report["Cost_Ratio"].rank(
-        method="min",
-        ascending=True,
-    ).astype("Int64")
-    return (
-        report.sort_values(
-            ["Cost_Ratio", "Omset_Rp", "Nama_SPG"],
-            ascending=[True, False, True],
-            na_position="last",
-        )[SPG_COST_RATIO_COLUMNS]
-        .reset_index(drop=True)
-    )
+    work["Jumlah_Bungkus"] = pd.to_numeric(work["Jumlah_Bungkus"], errors="coerce").fillna(0)
+    price = pd.to_numeric(work.get("Harga_Konsumen", pd.Series(index=work.index, dtype=float)), errors="coerce")
+    revenue = pd.to_numeric(work.get("Omset_Rp", pd.Series(index=work.index, dtype=float)), errors="coerce")
+    work["Omset_Rp"] = revenue.fillna(work["Jumlah_Bungkus"] * price)
+    rate = pd.to_numeric(work["Fee_SPG_Snapshot"], errors="coerce")
+    if rate.isna().any() or rate.lt(0).any() or not rate.mod(1).eq(0).all():
+        raise ValueError("Fee SPG historis kosong atau tidak valid. Verifikasi snapshot transaksi.")
+    work["_Rate"] = rate
+    keys = ["Tanggal", "_Team_Key", "_SPG_Key"]
+    grouped = work.groupby(keys, dropna=False)["_Rate"]
+    if grouped.nunique(dropna=False).gt(1).any():
+        raise ValueError("Fee SPG berbeda pada SPG/team/tanggal yang sama. Verifikasi snapshot.")
+    daily = grouped.first().reset_index()
+    fees = daily.groupby("_SPG_Key").agg(Hari_SPG_Aktif=("Tanggal", "size"), Fee_SPG=("_Rate", "sum")).reset_index()
+    report = work.groupby("_SPG_Key", as_index=False).agg(Nama_SPG=("Nama_SPG", "first"), Omset_Rp=("Omset_Rp", lambda x: x.sum(min_count=len(x))))
+    report = report.merge(fees, on="_SPG_Key", how="left", validate="one_to_one")
+    report["Cost_Ratio"] = (report["Fee_SPG"] / report["Omset_Rp"]).where(report["Omset_Rp"] > 0)
+    report["Peringkat"] = report["Cost_Ratio"].rank(method="min", ascending=True).astype("Int64")
+    return report.sort_values(["Cost_Ratio", "Omset_Rp", "Nama_SPG"], ascending=[True, False, True], na_position="last")[SPG_COST_RATIO_COLUMNS].reset_index(drop=True)
 
 
 def filter_budget_report(
@@ -13566,12 +13524,42 @@ def _render_admin_budget_evaluation():
             else "Management Fee 15% jika target tercapai dan 10% jika belum."
         )
         st.caption(
-            "Tarif Master Fee yang digunakan: "
+            "Tarif Master untuk transaksi baru (bukan untuk laporan historis): "
             f"SPG {_format_budget_rupiah(fees['fee_spg_per_hari'])}/orang/hari • "
             f"Supervisi {_format_budget_rupiah(fees['fee_supervisi_per_hari'])}/unit/hari. "
             f"{management_fee_description}"
         )
         sales = load_admin_dashboard_sales()
+        # Filter tanggal berlaku SEBELUM agregasi agar hari parsial dihitung tepat.
+        if sales is not None and not sales.empty:
+            if "Tanggal_Date" in sales.columns:
+                _budget_dates = pd.to_datetime(sales["Tanggal_Date"], errors="coerce")
+            else:
+                _budget_dates = pd.Series(pd.NaT, index=sales.index, dtype="datetime64[ns]")
+            if "Waktu" in sales.columns:
+                _waktu = sales["Waktu"].astype(str).str.replace(
+                    r"\s*\(WIB\)$", "", case=False, regex=True
+                )
+                _budget_dates = _budget_dates.fillna(pd.to_datetime(_waktu, errors="coerce"))
+            _budget_dates = _budget_dates.dt.date
+            _available_dates = _budget_dates.dropna()
+            if not _available_dates.empty:
+                _first, _last = _available_dates.min(), _available_dates.max()
+                _start_default = max(_first, _last - timedelta(days=29))
+                st.session_state.setdefault("budget_start_date_v2", _start_default)
+                st.session_state.setdefault("budget_end_date_v2", _last)
+                _date_col1, _date_col2 = st.columns(2)
+                with _date_col1:
+                    _budget_start = st.date_input("Dari Tanggal", key="budget_start_date_v2")
+                with _date_col2:
+                    _budget_end = st.date_input("Sampai Tanggal", key="budget_end_date_v2")
+                if _budget_start > _budget_end:
+                    st.warning("Tanggal awal tidak boleh melewati tanggal akhir.")
+                    return
+                sales = sales.loc[_budget_dates.between(_budget_start, _budget_end)].copy()
+                st.caption(f"Periode Evaluasi Budget: {_budget_start:%d-%m-%Y} s.d. {_budget_end:%d-%m-%Y} (termasuk kedua tanggal)")
+            else:
+                st.warning("Tanggal transaksi tidak tersedia untuk filter tanggal.")
         report = build_monthly_budget_report(sales)
     except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
         st.error(f"Gagal memuat evaluasi budget: {exc}")
@@ -13608,7 +13596,7 @@ def _render_admin_budget_evaluation():
         )
 
     st.caption(
-        "Filter Tahun, Bulan, dan Nama Team berlaku untuk semua tab. "
+        "Filter rentang tanggal, Tahun, Bulan, dan Nama Team berlaku untuk semua tab. "
         "Pada Cost Ratio Team, pilihan team mencakup varian suffix dalam "
         "keluarga brand yang sama."
     )
@@ -13624,13 +13612,19 @@ def _render_admin_budget_evaluation():
         month=selected_month,
         team=selected_team,
     )
-    spg_cost_ratio = build_spg_cost_ratio_report(
-        sales,
-        fee_spg_per_day=fees["fee_spg_per_hari"],
-        year=selected_year,
-        month=selected_month,
-        team=selected_team,
-    )
+    try:
+        spg_cost_ratio = build_spg_cost_ratio_report(
+            sales,
+            fee_spg_per_day=fees["fee_spg_per_hari"],
+            year=selected_year,
+            month=selected_month,
+            team=selected_team,
+        )
+        spg_fee_warning = None
+    except ValueError as exc:
+        # Data tidak valid tetap perlu diverifikasi; jangan isi tarif master.
+        spg_cost_ratio = pd.DataFrame(columns=SPG_COST_RATIO_COLUMNS)
+        spg_fee_warning = str(exc)
     total_cost = (int(filtered["Total_Biaya"].sum()) if not filtered.empty and filtered["Total_Biaya"].notna().all() else None)
     total_spg_days = int(filtered["SPG_Hari"].sum()) if not filtered.empty else 0
     tabs = st.tabs(list(BUDGET_EVALUATION_TABS))
@@ -13693,9 +13687,11 @@ def _render_admin_budget_evaluation():
                 hide_index=True,
             )
     with tabs[2]:
+        if spg_fee_warning:
+            st.warning("Cost Ratio per SPG belum dapat dihitung: " + spg_fee_warning)
         st.caption(
-            "Cost Ratio = fee SPG per hari × hari aktif ÷ omzet SPG "
-            "(jumlah bungkus × harga Master Harga). Peringkat 1 adalah rasio "
+            "Cost Ratio = jumlah snapshot Fee SPG harian ÷ omzet historis SPG. "
+            "Peringkat 1 adalah rasio "
             "terendah dan paling efisien; fee supervisi dan management fee "
             "tidak termasuk. SPG tanpa omzet ditampilkan tanpa peringkat."
         )
