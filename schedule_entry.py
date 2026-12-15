@@ -629,7 +629,7 @@ def get_scheduled_slots_for_date(target_date: date | None = None) -> list[dict]:
             seen.add(key)
             slots.append({
                 "tanggal": parsed_date,
-                "tanggal_str": parsed_date.strftime("%d %b %Y"),
+                "tanggal_str": schedule_date_label(parsed_date),
                 "team": team_value,
                 "kota": city_value,
                 "kecamatan": district_value,
@@ -672,7 +672,7 @@ def get_scheduled_slots_for_date(target_date: date | None = None) -> list[dict]:
             seen.add(key)
             slots.append({
                 "tanggal": parsed_date,
-                "tanggal_str": parsed_date.strftime("%d %b %Y"),
+                "tanggal_str": schedule_date_label(parsed_date),
                 "team": team_value,
                 "kota": city_value,
                 "kecamatan": district_value,
@@ -999,15 +999,41 @@ def is_active(value):
     return str(value).strip().lower() not in {"", "-", "nan", "none"}
 
 
+SCHEDULE_DISPLAY_DATE_FORMAT = "%d-%m-%Y"
+
+
 def parse_schedule_date(value):
-    if pd.isna(value):
+    """Read Excel dates and legacy internal keys without month/day ambiguity."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (datetime, date, pd.Timestamp)):
+        return value.date() if isinstance(value, datetime) else value
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
         return None
     text = str(value).strip()
-    dayfirst = not bool(re.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}", text))
-    parsed = pd.to_datetime(value, dayfirst=dayfirst, errors="coerce")
-    if pd.isna(parsed):
+    if not text or text.casefold() in {"nan", "nat", "none", "-"}:
         return None
-    return parsed.date()
+    # Existing matrix headers: YYYY-MM-DD 00:00:00; Excel: DD-MM-YYYY.
+    for pattern, fmt in (
+        (r"\d{4}-\d{1,2}-\d{1,2}(?:[ T]00:00:00)?", "%Y-%m-%d"),
+        (r"\d{4}/\d{1,2}/\d{1,2}", "%Y/%m/%d"),
+        (r"\d{1,2}-\d{1,2}-\d{4}", "%d-%m-%Y"),
+        (r"\d{1,2}/\d{1,2}/\d{4}", "%d/%m/%Y"),
+    ):
+        if re.fullmatch(pattern, text):
+            try:
+                return datetime.strptime(text[:10] if fmt == "%Y-%m-%d" else text, fmt).date()
+            except ValueError:
+                return None
+    return None
+
+
+def schedule_date_label(value):
+    parsed = parse_schedule_date(value)
+    return parsed.strftime(SCHEDULE_DISPLAY_DATE_FORMAT) if parsed else ""
 
 
 def clean_str_cell(value) -> str:
@@ -1274,12 +1300,14 @@ def render_schedule_audit() -> None:
             "Perubahan dari",
             value=earliest,
             key="schedule_audit_start",
+            format="DD-MM-YYYY",
         )
     with col_end:
         end_date = st.date_input(
             "Sampai",
             value=latest,
             key="schedule_audit_end",
+            format="DD-MM-YYYY",
         )
     with col_action:
         action_labels = {
@@ -1345,7 +1373,7 @@ def render_schedule_audit() -> None:
         rows.append(
             {
                 "Waktu": timestamp_label,
-                "Tanggal kerja": record.get("tanggal", "—"),
+                "Tanggal kerja": schedule_date_label(record.get("tanggal")) or "—",
                 "Kota / Sektor": " · ".join(
                     value
                     for value in (record.get("kota", ""), record.get("kecamatan", ""))
@@ -1804,9 +1832,9 @@ def retain_matching_schedule_details(details, frame, city_col, district_col, dat
             team = row.get(date_col)
             if not is_active(team):
                 continue
-            work_date = pd.to_datetime(date_col, errors="coerce")
-            if not pd.isna(work_date):
-                assignments[assignment_key(work_date.date(), city, district)] = str(team).strip()
+            work_date = parse_schedule_date(date_col)
+            if work_date is not None:
+                assignments[assignment_key(work_date, city, district)] = str(team).strip()
 
     retained = {}
     for key, saved in details.items():
@@ -1972,7 +2000,7 @@ def build_schedule_preview(frame, details, city_col, district_col, date_cols, up
         preview_rows = []
         for _, item in flat_details.items():
             preview_rows.append({
-                "Tanggal": format_date_for_display(item.get("tanggal", "")),
+                "Tanggal": schedule_date_label(item.get("tanggal", "")),
                 "Nama Team": item.get("team", ""),
                 "Nama SPG 1": item.get("spg_1", "") or "-",
                 "Nama SPG 2": item.get("spg_2", "") or "-",
@@ -1984,7 +2012,8 @@ def build_schedule_preview(frame, details, city_col, district_col, date_cols, up
             })
         df_prev = pd.DataFrame(preview_rows)
         if not df_prev.empty:
-            df_prev = df_prev.sort_values(by=["Tanggal", "Kota", "Sektor"]).reset_index(drop=True)
+            df_prev = df_prev.assign(_sort_date=df_prev["Tanggal"].map(parse_schedule_date))
+            df_prev = df_prev.sort_values(by=["_sort_date", "Kota", "Sektor"]).drop(columns="_sort_date").reset_index(drop=True)
         return df_prev
 
     preview_rows = []
@@ -2503,7 +2532,7 @@ def render_schedule_entry():
         st.caption("Data team, personel SPG/Supervisi, merek rokok, dan kendaraan tersimpan otomatis.")
         col_date, col_city, col_team = st.columns(3)
         with col_date:
-            work_date = st.date_input("Tanggal kerja", value=_today_wib(), key="new_workday_date")
+            work_date = st.date_input("Tanggal kerja", value=_today_wib(), key="new_workday_date", format="DD-MM-YYYY")
         with col_city:
             city = st.selectbox("Kota / Kabupaten", CITIES, key="new_workday_city")
         with col_team:
@@ -2574,16 +2603,16 @@ def render_schedule_entry():
         entries = []
         for row_index, row in schedule.iterrows():
             for date_col in date_cols:
-                parsed_date = pd.to_datetime(date_col, errors="coerce")
-                if pd.isna(parsed_date) or not is_active(row.get(date_col, "")):
+                parsed_date = parse_schedule_date(date_col)
+                if parsed_date is None or not is_active(row.get(date_col, "")):
                     continue
                 label, sort_key = week_info(parsed_date)
                 city_value = str(row.get(city_col, "") if pd.notna(row.get(city_col, "")) else "").strip()
                 district_value = str(row.get(district_col, "") if pd.notna(row.get(district_col, "")) else "").strip()
                 team_value = str(row.get(date_col, "")).strip()
-                saved = assignment_details(details, parsed_date.date(), city_value, district_value, team_value)
+                saved = assignment_details(details, parsed_date, city_value, district_value, team_value)
                 entries.append({
-                    "row": row_index, "date_col": date_col, "date": parsed_date.date(),
+                    "row": row_index, "date_col": date_col, "date": parsed_date,
                     "week": label, "week_sort": sort_key, "city": city_value,
                     "district": district_value, "team": team_value,
                     "spg_1": saved["spg_1"], "spg_2": saved["spg_2"], "supervisi": saved["supervisi"],
@@ -2658,7 +2687,7 @@ def render_schedule_entry():
                     with st.form(f"edit_schedule_{entry_id}"):
                         col_date_edit, col_city_edit = st.columns(2)
                         with col_date_edit:
-                            edited_date = st.date_input("Tanggal kerja", value=entry["date"], key=f"date_{entry_id}")
+                            edited_date = st.date_input("Tanggal kerja", value=entry["date"], key=f"date_{entry_id}", format="DD-MM-YYYY")
                         with col_city_edit:
                             city_index = CITIES.index(entry["city"]) if entry["city"] in CITIES else 0
                             edited_city = st.selectbox("Kota / Kabupaten", CITIES, index=city_index, key=f"city_{entry_id}")
@@ -2805,6 +2834,7 @@ def render_schedule_entry():
             "Tanggal acuan minggu template",
             value=_today_wib(),
             key="schedule_template_week",
+            format="DD-MM-YYYY",
         )
         st.download_button(
             "📄 Download Template Jadwal SPG (Format Baru)",
@@ -2870,7 +2900,7 @@ def render_schedule_entry():
                 if changes:
                     st.warning("Ada jadwal berbeda. Pilih mode timpa hanya setelah memeriksa perubahan.")
                     st.dataframe(pd.DataFrame([
-                        {"Tanggal": eligible[k]["tanggal"], "Kota": eligible[k]["kota"],
+                        {"Tanggal": schedule_date_label(eligible[k]["tanggal"]), "Kota": eligible[k]["kota"],
                          "Kecamatan": eligible[k]["kecamatan"],
                          "Sebelum": _assignment_summary(before[k]),
                          "Dari Excel": _assignment_summary(eligible[k])}
