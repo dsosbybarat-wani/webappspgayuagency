@@ -590,6 +590,7 @@ def _render_geotag_compliance_table(
     metric_columns[2].metric("Tidak Terverifikasi", f"{unverified:,}")
 
     display = filtered.copy()
+    display = display.drop(columns=["Team"], errors="ignore")
     display["Tanggal"] = pd.to_datetime(
         display["Tanggal"], errors="coerce"
     ).dt.strftime("%d-%m-%Y").fillna(display["Tanggal"])
@@ -628,7 +629,7 @@ def _render_geotag_compliance_table(
                 "Tidak Patuh": "Jumlah Tidak Patuh",
                 "Tidak Terverifikasi": "Jumlah Tidak Terverifikasi",
             }[summary_status_filter]
-            summary_columns = [summary_person_column, "Team", status_column]
+            summary_columns = [summary_person_column, status_column]
         st.dataframe(
             summary[summary_columns],
             width="stretch",
@@ -644,52 +645,22 @@ def _render_geotag_compliance_table(
         )
 
 
-def _build_noncompliance_summary(
-    dataframe: pd.DataFrame,
-    person_column: str,
-) -> pd.DataFrame:
-    columns = [
-        person_column,
-        "Team",
-        "Jumlah Patuh",
-        "Jumlah Tidak Patuh",
-        "Jumlah Tidak Terverifikasi",
-    ]
-    if dataframe is None or dataframe.empty:
+def _build_noncompliance_summary(dataframe: pd.DataFrame, person_column: str) -> pd.DataFrame:
+    """Satu rekap per orang lintas team, tanpa mengubah catatan detail geotag."""
+    columns = [person_column, "Jumlah Patuh", "Jumlah Tidak Patuh", "Jumlah Tidak Terverifikasi"]
+    if dataframe is None or dataframe.empty or person_column not in dataframe.columns:
         return pd.DataFrame(columns=columns)
-
     work = dataframe.copy()
-    work[person_column] = work[person_column].fillna("-").astype(str).str.strip()
-    work["Team"] = work["Team"].fillna("-").astype(str).str.strip()
-    work.loc[work[person_column].eq(""), person_column] = "-"
-    work.loc[work["Team"].eq(""), "Team"] = "-"
-    unverified = ~work["Status"].isin(["Patuh", "Tidak Patuh"])
+    work[person_column] = work[person_column].fillna("-").astype(str).str.strip().replace("", "-")
     work["_Patuh"] = work["Status"].eq("Patuh").astype(int)
     work["_Tidak_Patuh"] = work["Status"].eq("Tidak Patuh").astype(int)
-    work["_Tidak_Terverifikasi"] = unverified.astype(int)
-    summary = (
-        work.groupby([person_column, "Team"], dropna=False, as_index=False)[
-            ["_Patuh", "_Tidak_Patuh", "_Tidak_Terverifikasi"]
-        ]
-        .sum()
-        .rename(
-            columns={
-                "_Patuh": "Jumlah Patuh",
-                "_Tidak_Patuh": "Jumlah Tidak Patuh",
-                "_Tidak_Terverifikasi": "Jumlah Tidak Terverifikasi",
-            }
-        )
-    )
-    return summary.sort_values(
-        [
-            "Jumlah Tidak Patuh",
-            "Jumlah Patuh",
-            "Jumlah Tidak Terverifikasi",
-            person_column,
-            "Team",
-        ],
-        ascending=[False, False, False, True, True],
-    ).reset_index(drop=True)
+    work["_Tidak_Terverifikasi"] = (~work["Status"].isin(["Patuh", "Tidak Patuh"])).astype(int)
+    summary = (work.groupby(person_column, dropna=False, as_index=False)
+               [["_Patuh", "_Tidak_Patuh", "_Tidak_Terverifikasi"]].sum()
+               .rename(columns={"_Patuh": "Jumlah Patuh", "_Tidak_Patuh": "Jumlah Tidak Patuh",
+                                "_Tidak_Terverifikasi": "Jumlah Tidak Terverifikasi"}))
+    return summary.sort_values(["Jumlah Tidak Patuh", "Jumlah Tidak Terverifikasi", person_column],
+                               ascending=[False, False, True]).reset_index(drop=True)
 
 
 def _filter_noncompliance_summary(
@@ -2379,24 +2350,26 @@ def build_brand_performance(df_sales: pd.DataFrame) -> pd.DataFrame:
 
 
 def build_bumo_analysis(df_sales: pd.DataFrame) -> pd.DataFrame:
-    """Analisis Rokok_Asal_BUMO — insight kompetitif."""
-    if df_sales is None or df_sales.empty or "Rokok_Asal_BUMO" not in df_sales.columns:
-        return pd.DataFrame()
+    """Top-5 rokok asal BUMO per merek terjual, berdasar jumlah catatan transaksi."""
+    columns = ["Brand_Rokok", "Peringkat", "Rokok_Asal_BUMO", "Total_Transaksi", "Total_Bungkus", "Persentase_%"]
+    required = {"Brand_Rokok", "Rokok_Asal_BUMO", "Jumlah_Bungkus"}
+    if df_sales is None or df_sales.empty or not required.issubset(df_sales.columns):
+        return pd.DataFrame(columns=columns)
     work = df_sales.copy()
-    work["Rokok_Asal_BUMO"] = work["Rokok_Asal_BUMO"].astype(str).str.strip()
-    work = work[~work["Rokok_Asal_BUMO"].str.casefold().isin({"", "nan", "-", "none"})]
+    for col in ("Brand_Rokok", "Rokok_Asal_BUMO"):
+        work[col] = work[col].astype("string").str.strip()
+        work = work.loc[work[col].notna() & ~work[col].str.casefold().isin(["", "nan", "none", "-"])]
     if work.empty:
-        return pd.DataFrame()
-    grouped = (
-        work.groupby(["Rokok_Asal_BUMO", "Brand_Rokok"], dropna=False)
-        .agg(
-            Total_Bungkus=("Jumlah_Bungkus", "sum"),
-            Total_Transaksi=("Nama_Konsumen", "count"),
-        )
-        .reset_index()
-        .sort_values("Total_Bungkus", ascending=False)
-    )
-    return grouped
+        return pd.DataFrame(columns=columns)
+    work["Jumlah_Bungkus"] = pd.to_numeric(work["Jumlah_Bungkus"], errors="coerce").fillna(0)
+    grouped = (work.groupby(["Brand_Rokok", "Rokok_Asal_BUMO"], as_index=False)
+               .agg(Total_Transaksi=("Rokok_Asal_BUMO", "size"), Total_Bungkus=("Jumlah_Bungkus", "sum")))
+    grouped = grouped.sort_values(["Brand_Rokok", "Total_Transaksi", "Total_Bungkus", "Rokok_Asal_BUMO"],
+                                  ascending=[True, False, False, True])
+    grouped["Peringkat"] = grouped.groupby("Brand_Rokok").cumcount() + 1
+    totals = grouped.groupby("Brand_Rokok")["Total_Transaksi"].transform("sum")
+    grouped["Persentase_%"] = (100 * grouped["Total_Transaksi"] / totals).round(2)
+    return grouped.loc[grouped["Peringkat"] <= 5, columns].reset_index(drop=True)
 
 
 def render_brand_performance(df_sales: pd.DataFrame) -> None:
@@ -2438,6 +2411,11 @@ def render_brand_performance(df_sales: pd.DataFrame) -> None:
     if df_bumo.empty:
         st.info("Kolom `Rokok_Asal_BUMO` kosong / tidak tersedia.")
     else:
+        st.caption("Top 5 rokok asal BUMO untuk setiap merek terjual, diurutkan berdasarkan jumlah transaksi. Persentase dihitung dari seluruh transaksi BUMO valid pada merek tersebut.")
+        for brand, group in df_bumo.groupby("Brand_Rokok", sort=True):
+            entries = [f"No. {int(row["Peringkat"])} - {row["Rokok_Asal_BUMO"]} ({int(row["Total_Transaksi"])} transaksi; {row["Persentase_%"]:.1f}%)"
+                       for _, row in group.iterrows()]
+            st.markdown(f"**{brand}**: " + "; ".join(entries) + ".")
         _render_toggle_table(
             df_bumo, "eval_adv_tbl_bumo",
             "Tabel Analisis BUMO",
@@ -2567,8 +2545,8 @@ EVALUATION_ADVANCED_TAB_CATEGORIES = {
     "Productivity": "personal",
     "Target per SPG": "personal",
     "Target Harian per Team": "team",
-    "Kesesuaian Lokasi SPG": "team",
-    "Kesesuaian Lokasi Supervisi": "team",
+    "Kesesuaian Lokasi SPG": "personal",
+    "Kesesuaian Lokasi Supervisi": "personal",
     "Heatmap": "market",
     "Tren": "team",
     "Demografi × Brand": "market",
