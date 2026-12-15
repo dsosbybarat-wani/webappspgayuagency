@@ -1383,23 +1383,18 @@ def build_daily_team_billing_df(harian_df: pd.DataFrame) -> pd.DataFrame:
             df_bill[col] = pd.NA
     if df_bill.empty:
         return df_bill
-    invalid_snapshot = bool(missing_columns)
-    if not invalid_snapshot:
-        rate_spg = pd.to_numeric(df_bill["Fee_SPG_Snapshot"], errors="coerce")
-        rate_spv = pd.to_numeric(df_bill["Fee_Supervisi_Snapshot"], errors="coerce")
-        modes_check = df_bill["Management_Fee_Mode_Snapshot"].astype("string")
-        invalid_snapshot = bool(rate_spg.isna().any() or rate_spv.isna().any() or rate_spg.lt(0).any() or rate_spv.lt(0).any() or not modes_check.isin(["default_10", "target_based"]).all())
-    if invalid_snapshot:
-        for col in ("Fee_SPG", "Fee_Supervisi", "Management_Fee", "Total_Tagihan_Harian"):
-            df_bill[col] = pd.Series(pd.NA, index=df_bill.index, dtype="Int64")
-        df_bill["Status_Verifikasi_Fee"] = "BELUM TERVERIFIKASI - snapshot tarif historis tidak tersedia"
-        # Do not append a misleading grand total when some fees are unknown.
-        return df_bill
     spg_rate = pd.to_numeric(df_bill["Fee_SPG_Snapshot"], errors="coerce")
     spv_rate = pd.to_numeric(df_bill["Fee_Supervisi_Snapshot"], errors="coerce")
-    modes = df_bill["Management_Fee_Mode_Snapshot"].astype("string")
-    if spg_rate.isna().any() or spv_rate.isna().any() or spg_rate.lt(0).any() or spv_rate.lt(0).any() or not modes.isin(["default_10", "target_based"]).all():
-        raise ValueError("Snapshot fee/mode belum valid. Tagihan dibatalkan agar tidak memakai master terkini.")
+    modes = df_bill["Management_Fee_Mode_Snapshot"].astype("string").str.strip()
+    valid = (spg_rate.notna() & spv_rate.notna() & spg_rate.ge(0) & spv_rate.ge(0)
+             & spg_rate.mod(1).eq(0) & spv_rate.mod(1).eq(0)
+             & modes.isin(["default_10", "target_based"]))
+    if not bool(valid.all()):
+        for col in ("Fee_SPG", "Fee_Supervisi", "Management_Fee", "Total_Tagihan_Harian"):
+            df_bill[col] = pd.Series(pd.NA, index=df_bill.index, dtype="Int64")
+        df_bill["Status_Verifikasi_Fee"] = "BELUM TERVERIFIKASI - periksa snapshot harian"
+        return df_bill
+    df_bill["Status_Verifikasi_Fee"] = "TERVERIFIKASI"
     jml_spg_series = pd.to_numeric(df_bill["Jumlah_SPG"], errors="coerce").fillna(0).astype(int)
     df_bill["Fee_SPG"] = jml_spg_series * spg_rate
     jml_spv_series = jml_spg_series.map(lambda n: math.ceil(n / 2) if n > 0 else 0)
@@ -1417,6 +1412,10 @@ def build_daily_team_billing_df(harian_df: pd.DataFrame) -> pd.DataFrame:
         df_bill["Fee_SPG"] + df_bill["Fee_Supervisi"] + df_bill["Management_Fee"]
     ).astype(int)
 
+    if not bool(valid.all()):
+        for col in ("Fee_SPG", "Fee_Supervisi", "Management_Fee", "Total_Tagihan_Harian"):
+            df_bill.loc[~valid, col] = float("nan")
+        return df_bill
     grand_row = {col: "" for col in df_bill.columns}
     grand_row["Minggu_Ke"] = "GRAND TOTAL TAGIHAN"
     if "Jumlah_SPG" in grand_row:
@@ -1467,6 +1466,8 @@ def _build_billing_invoice_png_bytes(
     menggunakan Pillow (PIL) dengan fallback matplotlib jika PIL tidak tersedia.
     """
     if df_bill is None or df_bill.empty:
+        return b""
+    if "Total_Tagihan_Harian" in df_bill and pd.to_numeric(df_bill["Total_Tagihan_Harian"], errors="coerce").isna().any():
         return b""
 
     from reportspg import load_fee_master, load_management_fee_master
