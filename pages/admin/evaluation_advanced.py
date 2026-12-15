@@ -2372,6 +2372,57 @@ def build_bumo_analysis(df_sales: pd.DataFrame) -> pd.DataFrame:
     return grouped.loc[grouped["Peringkat"] <= 5, columns].reset_index(drop=True)
 
 
+def _render_bumo_top5_donut(df_sales):
+    """One donut per sold brand; five origins and combined other origins."""
+    import altair as alt
+    required = {"Brand_Rokok", "Rokok_Asal_BUMO"}
+    if df_sales is None or df_sales.empty or not required.issubset(df_sales.columns):
+        st.info("Belum ada data asal BUMO untuk ditampilkan.")
+        return
+    work = df_sales[list(required)].copy()
+    for column in required:
+        work[column] = work[column].astype("string").str.strip()
+        work = work.loc[work[column].notna() & ~work[column].str.casefold().isin(["", "-", "nan", "none", "<na>"])]
+    if work.empty:
+        st.info("Belum ada data asal BUMO yang valid.")
+        return
+    counts = (work.groupby(["Brand_Rokok", "Rokok_Asal_BUMO"], as_index=False)
+              .size().rename(columns={"size": "Jumlah"}))
+    brands = sorted(counts["Brand_Rokok"].astype(str).unique().tolist(), key=str.casefold)
+    selected_brand = st.selectbox(
+        "Pilih merek rokok untuk grafik BUMO",
+        options=["Semua Merek"] + brands,
+        index=0,
+        key="bumo_donut_brand_filter_v2",
+    )
+    if selected_brand != "Semua Merek":
+        counts = counts.loc[counts["Brand_Rokok"].eq(selected_brand)].copy()
+    for number, (brand, rows) in enumerate(counts.groupby("Brand_Rokok", sort=True)):
+        rows = rows.sort_values(["Jumlah", "Rokok_Asal_BUMO"], ascending=[False, True]).reset_index(drop=True)
+        top = rows.head(5).copy()
+        top["Kategori"] = top["Rokok_Asal_BUMO"].astype(str)
+        chart_rows = top[["Kategori", "Jumlah"]].copy()
+        other = int(rows.iloc[5:]["Jumlah"].sum())
+        if other:
+            chart_rows = pd.concat([chart_rows, pd.DataFrame([{"Kategori": "Lain-lain", "Jumlah": other}])], ignore_index=True)
+        total = int(chart_rows["Jumlah"].sum())
+        chart_rows["Persentase"] = chart_rows["Jumlah"] / total
+        st.markdown(f"##### {brand}")
+        chart = (alt.Chart(chart_rows)
+                 .mark_arc(innerRadius=65, outerRadius=120)
+                 .encode(theta=alt.Theta("Jumlah:Q"),
+                         color=alt.Color("Kategori:N", legend=alt.Legend(title="Rokok asal")),
+                         tooltip=[alt.Tooltip("Kategori:N", title="Asal BUMO"),
+                                  alt.Tooltip("Jumlah:Q", title="Transaksi", format=",.0f"),
+                                  alt.Tooltip("Persentase:Q", title="Persentase", format=".1%")])
+                 .properties(height=295))
+        st.altair_chart(chart, use_container_width=True, key=f"bumo_donut_{number}")
+        top_text = "; ".join(f"No. {i+1} {row['Kategori']} ({row['Persentase']:.1%})"
+                             for i, (_, row) in enumerate(chart_rows.head(5).iterrows()))
+        suffix = f"; Lain-lain ({other/total:.1%})" if other else ""
+        st.caption(f"Dari {total:,} transaksi dengan asal BUMO valid: {top_text}{suffix}.")
+
+
 def render_brand_performance(df_sales: pd.DataFrame) -> None:
     st.markdown("### 🚬 Brand Performance")
     st.caption(
@@ -2408,6 +2459,7 @@ def render_brand_performance(df_sales: pd.DataFrame) -> None:
 
     st.markdown("#### 🔄 Analisis Rokok Asal BUMO")
     df_bumo = build_bumo_analysis(df_sales)
+    _render_bumo_top5_donut(df_sales)
     if df_bumo.empty:
         st.info("Kolom `Rokok_Asal_BUMO` kosong / tidak tersedia.")
     else:
