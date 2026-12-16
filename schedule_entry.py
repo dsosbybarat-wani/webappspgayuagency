@@ -1589,6 +1589,7 @@ def _parse_flat_row_schedule_upload(uploaded_file):
         if not any([pd.notna(raw_date), team, spg1, spg2, spv, plat, kota, sektor]):
             continue
 
+        # Strict day-month-year interpretation for workbook text values.
         work_date = parse_schedule_date(raw_date)
         if work_date is None:
             return None, None, None, None, None, None, f"Baris {row_num}: Format Tanggal tidak valid ({raw_date})."
@@ -2886,6 +2887,10 @@ def render_schedule_entry():
                     width="stretch",
                     hide_index=True,
                 )
+                # The uploaded workbook is the authority for incoming schedule dates.
+                # Past dates are shown for review but remain protected by the existing
+                # historical lock; never silently swap or rewrite persisted dates.
+                st.caption("Tanggal sumber: Excel (DD-MM-YYYY). Tanggal yang telah tersimpan tidak dikoreksi otomatis.")
                 batas_tanggal = _today_wib()
                 st.info(f"Jadwal sebelum {batas_tanggal:%d-%m-%Y} terkunci. "
                         "Jadwal hari ini dan setelahnya dapat ditimpa setelah konfirmasi.")
