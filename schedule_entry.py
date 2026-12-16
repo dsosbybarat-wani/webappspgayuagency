@@ -805,8 +805,13 @@ def load_details():
             if not isinstance(saved, dict):
                 details[key] = record
             else:
+                # For flat workbooks the Excel row is authoritative, including
+                # its date and personnel. Preserve non-Excel metadata such as brands.
                 for field, value in record.items():
-                    saved.setdefault(field, value)
+                    if field == "brands":
+                        saved.setdefault(field, value)
+                    else:
+                        saved[field] = value
     return details
 
 
@@ -1069,8 +1074,10 @@ def _flat_schedule_as_matrix(frame):
         team = clean_str_cell(row.get(column_map["nama team"]))
         city = clean_str_cell(row.get(column_map["kota"]))
         district = clean_str_cell(row.get(column_map["sektor"]))
-        if work_date is None or not team or not city or not district:
-            continue
+        if work_date is None:
+            raise ValueError(f"Tanggal Excel tidak valid: {row.get(column_map['tanggal'])!r}. Gunakan DD-MM-YYYY.")
+        if not team or not city or not district:
+            raise ValueError("Baris jadwal Excel wajib berisi Nama Team, Kota, dan Sektor.")
 
         date_col = date_column(work_date)
         date_columns.add(date_col)
